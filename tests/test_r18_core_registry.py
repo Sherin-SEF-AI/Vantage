@@ -616,7 +616,7 @@ def test_rotation_vectors_round_trip():
     W = rng.normal(0, 1, (800, 3)) * rng.uniform(0, 3, (800, 1))
     R = MU.rotvec_to_matrix(W)
     assert R.shape == (800, 3, 3) and MU.rotvec_to_matrix(W.reshape(8, 100, 3)).shape == (8, 100, 3, 3)
-    assert max(np.abs(R[i] - MU.rotvec_to_matrix(W[i])).max() for i in range(800)) < 1e-15
+    assert max(np.abs(R[i] - MU.rotvec_to_matrix(W[i])).max() for i in range(800)) < 1e-14   # a few ulp: BLAS
     assert np.allclose(R @ np.swapaxes(R, -1, -2), np.eye(3), atol=1e-13)
     Wn = W[np.linalg.norm(W, axis=1) < math.pi - 1e-3]
     assert np.abs(MU.matrix_to_rotvec(MU.rotvec_to_matrix(Wn)) - Wn).max() < 1e-12

@@ -142,7 +142,9 @@ class View:
             if self.cuda:
                 self._maps[k] = (cv2.cuda_GpuMat(mx), cv2.cuda_GpuMat(my))
             else:
-                self._maps[k] = cv2.convertMaps(mx, my, cv2.CV_16SC2)        # fixed point: same result, faster
+                # fixed point (1/32 px): faster. OpenCV 4 rounds float maps to this grid anyway; OpenCV 5 samples
+                # them exactly, a grey level or two away on sharp detail
+                self._maps[k] = cv2.convertMaps(mx, my, cv2.CV_16SC2)
         return self._maps[k]
 
     def _remap(self, frame, m1, m2):

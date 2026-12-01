@@ -20,12 +20,23 @@ from vantage.core.lens import r_of_theta, dr_dtheta
 from vantage.core.mathutil import rot_zyx
 
 FAST = dict(stages=3, iterations=25)
+try:                                                     # torch is optional (pip install vantage[torch])
+    import torch as _torch                               # noqa: F401
+    HAS_TORCH = True
+except ImportError:
+    HAS_TORCH = False
+needs_torch = pytest.mark.skipif(not HAS_TORCH, reason='needs torch (an optional extra)')
 
 
 @pytest.fixture(scope='module', autouse=True)
 def _torch_one_thread():
-    """The gradient checks call the surrogate directly: one intra-op thread, as DO.run uses."""
-    import torch
+    """The gradient checks call the surrogate directly: one intra-op thread, as DO.run uses. (torch is optional:
+    without it the tests that need it skip.)"""
+    try:
+        import torch
+    except ImportError:
+        yield
+        return
     n = torch.get_num_threads()
     torch.set_num_threads(1)
     yield
@@ -74,6 +85,7 @@ def test_settings_are_tolerant_and_clamped():
 # ------------------------------------------------------------------ the maths against numpy references
 @pytest.mark.parametrize('proj', ['rectilinear', 'equidistant', 'equisolid', 'stereographic', 'orthographic',
                                   'kannala_brandt'])
+@needs_torch
 def test_torch_lens_matches_the_lens_model(proj):
     import torch
     kb = (0.02, -0.01, 0.003, -0.0004)
@@ -83,6 +95,7 @@ def test_torch_lens_matches_the_lens_model(proj):
     assert np.allclose(DO._dr_t(torch, t, 1.7, proj, kb).numpy(), dr_dtheta(th, 1.7, proj, kb), rtol=1e-12)
 
 
+@needs_torch
 def test_torch_rotation_matches_rot_zyx():
     import torch
     for ypr in ((0, 0, 0), (65, 45, 0), (-105, 55, 3), (180, 40, -7.5)):
@@ -91,6 +104,7 @@ def test_torch_rotation_matches_rot_zyx():
     assert DO.mirror((1, 0.9, 0.5, 65, 45, 2)) == (1, -0.9, 0.5, -65, 45, -2)
 
 
+@needs_torch
 def test_the_surrogate_at_a_sharp_tau_agrees_with_the_exact_engine(eng):
     p, v = _sample()
     sur, x = DO.surrogate_at(p, eng, v, DO.DiffSettings(), sharp=0.05)
@@ -114,6 +128,7 @@ def _with_target_on_a_seam(p, v, eng):
 
 
 @pytest.mark.parametrize('sharp,seams', [(1.0, False), (0.2, True)])
+@needs_torch
 def test_the_gradient_matches_finite_differences(eng, sharp, seams):
     """Every term (ground, a critical target, the seam proximity, seam variables, the surface penalty) against
     central differences of the same surrogate."""
@@ -135,6 +150,7 @@ def test_the_gradient_matches_finite_differences(eng, sharp, seams):
 
 
 # ------------------------------------------------------------------ refining the sample
+@needs_torch
 def test_refining_the_4cam_variant_improves_the_exact_check(refined, eng):
     p, v, st, res = refined
     r = res.refinements[0]
@@ -150,6 +166,7 @@ def test_refining_the_4cam_variant_improves_the_exact_check(refined, eng):
     assert r.history and all(h['objective'] == h['objective'] for h in r.history)
 
 
+@needs_torch
 def test_the_refined_layout_keeps_bounds_mount_zones_and_mirrored_pairs(refined, eng):
     p, v, st, res = refined
     r = res.refinements[0]
@@ -174,6 +191,7 @@ def test_the_refined_layout_keeps_bounds_mount_zones_and_mirrored_pairs(refined,
 
 
 @pytest.mark.slow
+@needs_torch
 def test_refinement_is_deterministic(refined):
     p, v, st, res = refined
     again = DO.run(p, Engine(), st, v)
@@ -188,6 +206,7 @@ def test_refinement_is_deterministic(refined):
     assert json.dumps(d0, sort_keys=True) == json.dumps(d1, sort_keys=True)
 
 
+@needs_torch
 def test_locked_and_hidden_cameras_stay_and_unpaired_links_move_apart(eng):
     p, v = _sample()
     v.by_tag('F').locked = True
@@ -209,6 +228,7 @@ def test_locked_and_hidden_cameras_stay_and_unpaired_links_move_apart(eng):
 
 
 @pytest.mark.slow
+@needs_torch
 def test_seam_angles_as_variables_move_a_seam_off_a_critical_target(eng):
     p, v = _sample()
     _with_target_on_a_seam(p, v, eng)
@@ -229,6 +249,7 @@ def test_seam_angles_as_variables_move_a_seam_off_a_critical_target(eng):
 
 
 @pytest.mark.slow
+@needs_torch
 def test_pareto_candidates_are_refined_and_never_made_worse(eng):
     from vantage.core.optimiser import Optimiser, OptSettings
     p, v = _sample()
@@ -243,6 +264,7 @@ def test_pareto_candidates_are_refined_and_never_made_worse(eng):
         assert r.exact_after['objective'] <= r.exact_before['objective'] + 1e-12
 
 
+@needs_torch
 def test_cancel_stops_and_says_so(eng):
     import torch
     p, v = _sample()
@@ -262,6 +284,7 @@ def test_cancel_stops_and_says_so(eng):
     assert res.refinements[0].exact_after['objective'] <= res.refinements[0].exact_before['objective']
 
 
+@needs_torch
 def test_to_doc_files_and_batch(refined, eng):
     p, v, st, res = refined
     doc = DO.to_doc(res, p)
@@ -299,6 +322,7 @@ def _wait(app, cond, timeout):
 
 
 @pytest.mark.gui
+@needs_torch
 def test_the_optimiser_page_refines_with_gradients(app, win, tmp_path):
     from vantage.ui.workspaces.optimiser_ws import OptimiserPage
     store = win.store
@@ -358,6 +382,7 @@ def test_the_optimiser_page_refines_with_gradients(app, win, tmp_path):
 
 
 @pytest.mark.gui
+@needs_torch
 def test_refining_selected_pareto_candidates_from_the_page(app, win):
     from vantage.ui.workspaces.optimiser_ws import OptimiserPage
     store = win.store

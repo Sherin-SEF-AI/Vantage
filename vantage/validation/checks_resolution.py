@@ -22,7 +22,17 @@ from .suite import Outcome, check, figure, rel_err, series
 MODEL = 'resolution'
 
 
+def undistort_points_iter(cv2, pts, K, D, criteria):
+    """OpenCV's iterated undistortion: cv2.undistortPointsIter in OpenCV 4, folded into cv2.undistortPoints (its
+    criteria argument) in OpenCV 5."""
+    f = getattr(cv2, 'undistortPointsIter', None)
+    if f is not None:
+        return f(pts, K, D, None, None, criteria)
+    return cv2.undistortPoints(pts, K, D, R=None, P=None, criteria=criteria)
+
+
 # ============================================================================ the pinhole camera over flat ground
+
 def _pinhole_ground(f_px, h, pitch_deg, x, y, z=0.0):
     """∂(u, v)/∂(x, y, z) of a pinhole camera at (0, 0, h) looking along +x, pitched down by p, at the world point
     (x, y, z); u to the image's right, v down. Derived from the camera's axes, not from the app's frames:
@@ -402,7 +412,7 @@ def _radtan_opencv(ctx):
             e_p = float(np.hypot(up - 0.5 - uv[:, 0], vp - 0.5 - uv[:, 1]).max())
             pts = np.c_[u - 0.5, v - 0.5].reshape(-1, 1, 2)
             crit = (cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, 1000, 1e-14)
-            n = cv2.undistortPointsIter(pts, np.asarray(K, float), np.asarray(D, float), None, None, crit)
+            n = undistort_points_iter(cv2, pts, np.asarray(K, float), np.asarray(D, float), crit)
             n = n.reshape(-1, 2)
             # OpenCV's fixed-point iteration is a reference only where its answer maps back onto the pixel
             back, _ = cv2.projectPoints(np.c_[n, np.ones(len(n))].reshape(-1, 1, 3), np.zeros(3), np.zeros(3),

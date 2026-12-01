@@ -20,6 +20,9 @@ from vantage.core.project import Camera, Variant
 from vantage.core.samples import tigor_sample_project
 from vantage.core import synth
 
+# a pixel's tolerance between a live stitcher's fixed-point maps and ST.stitch: see test_r20_s1_views.LIVE_TOL
+LIVE_TOL = 8
+
 WIDE = {'F': (1.700, 0.045, 1.58, 0.0, 3.6, 0.0), 'ML': (1.000, 0.560, 1.58, 90.0, 13.4, 0.0),
         'R': (0.300, -0.045, 1.58, -179.2, -5.0, 5.4), 'MR': (1.000, -0.560, 1.58, -90.0, 12.6, 0.0)}
 NARROW = {'FN': (1.750, 0.0, 1.50, 0.0, 5.0, 0.0), 'RN': (0.250, 0.0, 1.50, 180.0, 5.0, 0.0)}
@@ -137,7 +140,7 @@ def test_view_stitch_py_matches_the_core_stitcher(setup, tmp_path):
     assert len([ln for ln in r.stdout.splitlines() if ln.startswith('stitch ') and 'ms per frame' in ln]) == 2
     for out, lut in (('a.png', pano), ('b.png', bowl)):
         d = np.abs(_read(tmp_path / out) - ST.stitch(lut, imgs).astype(int))
-        assert d.max() <= 1 and d.mean() < 0.05, (out, d.max(), d.mean())
+        assert d.max() <= LIVE_TOL and d.mean() < 0.05, (out, d.max(), d.mean())
     # the defaults: every table folder next to the stitcher's, the car laid over a bowl view, gains balanced
     r = subprocess.run([sys.executable, str(st / 'view_stitch.py'), '--frames', str(tmp_path / 'frames'), '--out',
                         f'bowl_front_left={tmp_path / "c.png"}', '--balance'], capture_output=True, text=True,
@@ -203,7 +206,7 @@ def test_the_cpp_stitcher_reads_any_views_tables(setup, tmp_path):
         r = subprocess.run([sys.executable, str(st / 'view_stitch.py'), '--tables', str(tmp_path / 'qpano'), '--frames',
                             str(tmp_path / 'qframes'), '--out', str(out)] + flag, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
-        assert np.abs(_read(out) - ref).max() <= 1
+        assert np.abs(_read(out) - ref).max() <= LIVE_TOL
     # the bird's-eye tables with the old command line
     bev = SV.build(p, eng, res, 'bev')
     ST.export_lut(bev, str(tmp_path / 'bev_lut'), p)

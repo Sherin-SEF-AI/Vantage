@@ -140,8 +140,9 @@ def test_radtan_matches_opencv_both_ways():
         up, vp, _, _ = it.project_dirs(P)
         assert np.hypot(up - 0.5 - uv[:, 0], vp - 0.5 - uv[:, 1]).max() < 1e-9      # OpenCV counts centres at integers
         crit = (cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, 1000, 1e-14)
-        n = cv2.undistortPointsIter(np.c_[u - 0.5, v - 0.5].reshape(-1, 1, 2), KITTI_K, np.array(D), None, None,
-                                    crit).reshape(-1, 2)
+        from vantage.validation.checks_resolution import undistort_points_iter
+        n = undistort_points_iter(cv2, np.c_[u - 0.5, v - 0.5].reshape(-1, 1, 2), KITTI_K, np.array(D),
+                                  crit).reshape(-1, 2)
         assert np.hypot(*(ray[:, :2] / ray[:, 2:3] - n).T).max() * it.f_px < ROUND_TRIP_PX
 
 

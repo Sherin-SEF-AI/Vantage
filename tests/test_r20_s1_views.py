@@ -411,6 +411,13 @@ def test_tables_are_cached_on_the_design_the_view_and_the_poses(setup):
     assert SV.build(p, eng, None, SV.preset('pano:1280')) is not a
 
 
+# The live stitchers sample through fixed-point maps (1/32 px, cv2.convertMaps). OpenCV 4 rounds float maps to the
+# same grid, so they matched ST.stitch within a grey level; OpenCV 5 samples float maps exactly, and a pixel then
+# differs by up to the image's gradient / 32 (8 grey levels at a black-to-white edge; 2 to 4 seen on the rendered
+# scene and on random noise). The mean difference stays under 0.01 and is what the parity checks hold.
+LIVE_TOL = 8
+
+
 def test_the_live_stitcher_is_the_runtimes_and_matches_the_core(setup):
     p, eng, res = setup
     for spec in (SV.preset('pano:1024'), SV.ViewSpec.from_dict({'kind': 'bowl', 'width': 320, 'height': 180,
@@ -421,10 +428,10 @@ def test_the_live_stitcher_is_the_runtimes_and_matches_the_core(setup):
         got = live.stitch(imgs, car=False).astype(int)
         ref = ST.stitch(lut, imgs).astype(int)
         d = np.abs(got - ref)
-        assert d.max() <= 1 and d.mean() < 0.05, (spec.name, d.max(), d.mean())
+        assert d.max() <= LIVE_TOL and d.mean() < 0.05, (spec.name, d.max(), d.mean())
         with_car = live.stitch(imgs)
         assert np.array_equal(with_car, SV.composite_car(ST.stitch(lut, imgs), lut)) or \
-            np.abs(with_car.astype(int) - SV.composite_car(ST.stitch(lut, imgs), lut).astype(int)).max() <= 1
+            np.abs(with_car.astype(int) - SV.composite_car(ST.stitch(lut, imgs), lut).astype(int)).max() <= LIVE_TOL
 
 
 # ============================================================================ lead review: bowl surface, soft fall-backs, the car
@@ -575,7 +582,8 @@ def test_a_panorama_from_inside_the_car_paints_the_body_by_default():
     assert (shown[lut.body & ~lut.covered] == body).all()          # no camera there: painted either way
     live = SV.live_stitcher(lut)
     assert (live.stitch(imgs)[lut.body] == body).all()
-    assert np.abs(live.stitch(imgs, paint_body=False).astype(int) - shown.astype(int)).max() <= 1
+    d = np.abs(live.stitch(imgs, paint_body=False).astype(int) - shown.astype(int))
+    assert d.max() <= LIVE_TOL and d.mean() < 0.3, (d.max(), d.mean())             # random noise: see LIVE_TOL
     # the owner's roof rig: the centre over the roof is outside, the roof is shown
     r = rig()
     out = SV.build(r, eng, None, SV.preset('pano:1024'))

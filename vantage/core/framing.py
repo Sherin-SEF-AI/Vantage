@@ -1054,6 +1054,17 @@ def _ear_clip(P) -> list:
     return tris
 
 
+def _inside(poly, pts) -> np.ndarray:
+    """Which of pts (n, 2) lie inside the closed polygon poly (m, 2), by the even-odd rule."""
+    x, y = pts[:, :1], pts[:, 1:2]
+    x0, y0 = poly[None, :, 0], poly[None, :, 1]
+    x1, y1 = np.roll(poly[:, 0], -1)[None], np.roll(poly[:, 1], -1)[None]
+    crosses = (y0 > y) != (y1 > y)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        xc = x0 + (y - y0) * (x1 - x0) / (y1 - y0)
+    return np.count_nonzero(crosses & (x < xc), axis=1) % 2 == 1
+
+
 def _cap_triangles(loops) -> tuple[np.ndarray, np.ndarray]:
     """(2D points (n, 2), triangles (m, 3) counter-clockwise) covering the outline loops[0] minus the holes
     loops[1:]. One loop: ear clipping. With holes (a convex outline): Delaunay of every loop vertex, the triangles
@@ -1066,8 +1077,7 @@ def _cap_triangles(loops) -> tuple[np.ndarray, np.ndarray]:
     cen = pts[tri].mean(axis=1)
     keep = np.ones(len(tri), bool)
     for h in loops[1:]:
-        from matplotlib.path import Path as _P
-        keep &= ~_P(h).contains_points(cen)
+        keep &= ~_inside(np.asarray(h, float), cen)     # (matplotlib's Path did this; it is not a dependency)
     tri = tri[keep]
     a = pts[tri]
     cr = (a[:, 1, 0] - a[:, 0, 0]) * (a[:, 2, 1] - a[:, 0, 1]) - (a[:, 1, 1] - a[:, 0, 1]) * (a[:, 2, 0] - a[:, 0, 0])
