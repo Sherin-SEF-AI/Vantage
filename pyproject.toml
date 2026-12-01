@@ -23,7 +23,7 @@ dependencies = [
     "scipy>=1.10,<2",
     "PyOpenGL>=3.1,<4",
     "PyYAML>=6.0,<7",
-    "opencv-python>=4.7,<6",
+    "opencv-python>=5.1.0.95,<6",
     "certifi",
     "tzdata; sys_platform == 'win32'",     # named time zones (sun glare studies): Windows has no system database
 ]

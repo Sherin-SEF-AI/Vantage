@@ -3,7 +3,7 @@ numpy>=1.24,<3
 scipy>=1.10,<2
 PyOpenGL>=3.1,<4          # GL viewport; without it the 3D view falls back to QPainter
 PyYAML>=6.0,<7            # extrinsics.yaml export
-opencv-python>=4.7,<6     # reference-photo calibration (solvePnP / calibrateCamera)
+opencv-python>=5.1.0.95,<6     # reference-photo calibration (solvePnP / calibrateCamera)
 certifi                # the assistant's HTTPS to Groq, also inside the bundles
 tzdata; sys_platform == "win32"   # named time zones for the sun glare study (Windows has no system database)
 # optional: keyring    # keeps the assistant's API key in the system keyring
