@@ -218,6 +218,12 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 .pair-mark { width: 56px; height: 56px; }
 .pair h1 { font-size: 22px; font-weight: 600; margin: 14px 0 6px; }
 .pair p { color: var(--ink2); }
+.pair-form { display: flex; gap: 8px; margin: 18px 0 6px; }
+.pair-form input { flex: 1; min-width: 0; background: var(--raised); border: 1px solid var(--strong); border-radius: 6px;
+  padding: 10px 12px; color: var(--ink); font: inherit; font-size: 16px; }
+.pair-form input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px rgba(var(--seq), .25); }
+.pair-msg { color: var(--critical) !important; font-size: 14px; margin: 4px 0 10px; }
+.pair .code { overflow-x: auto; }
 .code { background: var(--raised); border: 1px solid var(--hair); border-radius: 6px; padding: 10px; font: 12px 'IBM Plex Mono', monospace;
   overflow-x: auto; text-align: left; color: var(--ink2); }
 .toast { position: fixed; left: 50%; bottom: calc(var(--tabs-h) + var(--actions-h) + var(--safe-b) + 12px); transform: translate(-50%, 20px);

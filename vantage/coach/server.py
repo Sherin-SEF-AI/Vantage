@@ -5,8 +5,8 @@ Run it on the machine the cameras are wired to (the Jetson), or one that reads t
     vantage --coach-server PROJECT.vantage --host 0.0.0.0           then scan the QR code it prints with the phone
     python -m vantage.coach --template sedan --host 0.0.0.0         a try-out: a template project, synthetic footage
 
-Pairing: the server makes a random token at start (or takes --token / VANTAGE_COACH_TOKEN) and prints the page's
-address with it, as text and as a QR code. Opening /pair?t=TOKEN sets a cookie (HttpOnly, SameSite=Strict, 30 days)
+Pairing: the server makes a random token at start (or takes --token / VANTAGE_COACH_TOKEN, or keeps one in
+--token-file so a restart leaves the phone paired) and prints the page's address with it, as text and as a QR code. Opening /pair?t=TOKEN sets a cookie (HttpOnly, SameSite=Strict, 30 days)
 and every /api/ request needs that cookie or "Authorization: Bearer TOKEN" (401 without). The page's own files carry
 no project data and are served to anyone, so the phone can install the app and open it offline.
 
@@ -1032,6 +1032,31 @@ def load(path='', template='', sample=False):
     raise SystemExit('give a .vantage project, --template KEY or --sample')
 
 
+
+TOKEN_RE = re.compile(r'[A-Za-z0-9_-]{16,128}')
+
+
+def token_from_file(path) -> tuple[str, bool]:
+    """(the token kept in path, whether it was made now). A missing file gets a new random token, written readable only
+    by the user (its folder made 0700); an existing one must hold a token of 16 to 128 URL-safe characters, and is
+    made readable only by the user when it was not."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8') as fh:
+            t = fh.read(4096).strip()
+        if not TOKEN_RE.fullmatch(t):
+            raise ValueError(f'{path} does not hold a token (16 to 128 letters, digits, - or _): delete it for a new one')
+        if os.stat(path).st_mode & 0o077:
+            os.chmod(path, 0o600)
+        return t, False
+    os.makedirs(os.path.dirname(path) or '.', mode=0o700, exist_ok=True)
+    t = secrets.token_urlsafe(18)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+        fh.write(t + '\n')
+    return t, True
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog='vantage --coach-server', description='The calibration coach: automatic '
                                  'calibration from a phone or tablet beside the car (a PWA served by this machine).')
@@ -1043,6 +1068,9 @@ def main(argv=None) -> int:
     ap.add_argument('--cert', default='', help='TLS certificate chain (PEM): the page then installs as an app')
     ap.add_argument('--key', default='', help='TLS private key (PEM)')
     ap.add_argument('--token', default='', help='the pairing token (default: VANTAGE_COACH_TOKEN, else a random one)')
+    ap.add_argument('--token-file', default='',
+                    help='keep the pairing token in this file (made on the first start, readable only by you), so a '
+                         'restart leaves the phone paired; delete the file for a new token')
     ap.add_argument('--sources', default='', help='a folder of videos / frame folders the phone may pick as sources')
     ap.add_argument('--pace', type=float, default=0.0,
                     help='play files and synthetic footage at this many frames a second (0: as fast as read)')
@@ -1070,9 +1098,17 @@ def main(argv=None) -> int:
             st.pattern()
         except ValueError as e:
             ap.error(str(e))
-    token = a.token or os.environ.get('VANTAGE_COACH_TOKEN', '') or secrets.token_urlsafe(18)
+    token, token_note = a.token or os.environ.get('VANTAGE_COACH_TOKEN', ''), ''
+    if not token and a.token_file:
+        try:
+            token, made = token_from_file(a.token_file)
+        except (OSError, ValueError) as e:
+            ap.error(f'--token-file: {e}')
+        token_note = (f'A new pairing token, kept in {a.token_file}: restarts keep the phone paired (delete the file '
+                      'for a new one).') if made else f'The pairing token kept in {a.token_file}.'
+    token = token or secrets.token_urlsafe(18)
     coach = Coach(project, path, a.sources, a.pace, st)
-    child, notes, url_base = None, [], ''
+    child, notes, url_base = None, [token_note] if token_note else [], ''
     host_bind = a.host
     if a.tailscale:
         if a.cert:

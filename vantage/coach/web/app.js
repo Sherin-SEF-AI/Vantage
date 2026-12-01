@@ -582,6 +582,36 @@ document.addEventListener('visibilitychange', () => {
   } else stopStitch();
 });
 $('pair-retry').onclick = () => { document.body.classList.remove('pairing'); $('pane-pair').hidden = true; connect(); };
+// a pasted pairing link (or its token alone): only the token is used, against this page's own server, and it is
+// checked before the page goes to /pair, so an old or another coach's link says so here
+function pairToken(text) {
+  const s = (text || '').trim();
+  const m = s.match(/[?&]t=([A-Za-z0-9_-]{16,128})/);
+  if (m) return m[1];
+  return /^[A-Za-z0-9_-]{16,128}$/.test(s) ? s : '';
+}
+function pairMsg(text) { $('pair-msg').textContent = text; $('pair-msg').hidden = !text; }
+$('pair-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const t = pairToken($('pair-link').value);
+  if (!t) { pairMsg('That is not a pairing link: it ends in /pair?t= and a code.'); return; }
+  $('pair-go').disabled = true;
+  pairMsg('');
+  try {
+    const r = await fetch('/api/state', { headers: { Authorization: 'Bearer ' + t }, cache: 'no-store' });
+    if (r.status === 401) {
+      pairMsg('This coach does not know that link: it is an old one (the coach makes a new link each time it ' +
+              'starts, unless it keeps one with --token-file) or another coach\'s.');
+      return;
+    }
+    if (!r.ok) { pairMsg('The coach answered HTTP ' + r.status + ': try again.'); return; }
+    location.replace('/pair?t=' + encodeURIComponent(t));
+  } catch (e) {
+    pairMsg('Cannot reach the coach: check the phone is on its network (or Tailscale is on).');
+  } finally {
+    $('pair-go').disabled = false;
+  }
+};
 
 if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 setTheme();

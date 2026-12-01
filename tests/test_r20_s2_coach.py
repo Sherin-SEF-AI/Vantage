@@ -201,7 +201,7 @@ def test_the_page_has_the_stitched_card_and_a_new_shell(coach):
     assert 'id="stitch-box"' in page and 'id="st-view"' in page and 'id="st-img"' in page
     assert "'/api/stitch/'" in js and 'renderStitch' in js and 'stopStitch' in js
     assert 'Paused while a calibration runs' in js                   # never opened during a run
-    assert "'vantage-coach-v2'" in sw                                # phones fetch the new shell
+    assert "'vantage-coach-v3'" in sw                                # phones fetch the new shell
     assert '.st-view' in css and 'var(--viewport)' in css
 
 

@@ -304,6 +304,7 @@ vantage --coach-server rig.vantage --tailscale    # the calibration coach for a 
 | `--cert FULLCHAIN.pem`, `--key PRIVKEY.pem` | HTTPS (TLS 1.2 or newer): the phone then installs the page as an app |
 | `--tailscale [serve\|ip\|auto]` (`--ts-port 8443`) | reach it over Tailscale: `serve` gives HTTPS with the tailnet's certificate through `tailscale serve` (run as a child, stops with the coach), `ip` plain HTTP on the tailnet address (WireGuard-encrypted), `auto` (the default) serve when the tailnet has HTTPS certificates |
 | `--token TOKEN` | the pairing token (default `VANTAGE_COACH_TOKEN`, else a random one printed in the QR code's address) |
+| `--token-file PATH` | keep the pairing token in this file (made on the first start, readable only by you), so a restart leaves the phone paired; delete the file for a new token |
 | `--sources DIR` | videos and frame folders in DIR the phone may pick as a camera's source |
 | `--pace FPS` | files and synthetic footage played at this many frames a second (0: as fast as they are read) |
 | `--board TEXT`, `--square MM` | the board the runs look for (default ChArUco 10 × 7 of 40 mm; the phone can change it) |

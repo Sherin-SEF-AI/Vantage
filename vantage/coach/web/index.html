@@ -33,10 +33,16 @@
     <div class="pair">
       <img src="/icons/mark.svg" alt="" class="pair-mark">
       <h1>Pair with the rig</h1>
-      <p>Scan the QR code the coach printed on the Jetson's terminal, or open the address it printed. The link pairs
-        this phone for 30 days.</p>
+      <p>Scan the QR code the coach printed where it runs (the Jetson's terminal, or its log), open the address it
+        printed, or paste that address here. It pairs this phone for 30 days.</p>
+      <form class="pair-form" id="pair-form" autocomplete="off">
+        <input id="pair-link" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false"
+               placeholder="Paste the pairing link" aria-label="Pairing link">
+        <button class="btn primary" id="pair-go" type="submit">Pair</button>
+      </form>
+      <p class="pair-msg" id="pair-msg" hidden></p>
       <pre class="code">vantage --coach-server rig.vantage --tailscale</pre>
-      <button class="btn" id="pair-retry">Try again</button>
+      <button class="btn ghost" id="pair-retry">Try again</button>
     </div>
   </section>
 

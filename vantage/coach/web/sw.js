@@ -1,6 +1,6 @@
 // The coach's service worker: the page's own files cached so the app opens offline (it then waits for the rig);
 // the API is never cached. Network first, so a new server's page is picked up at once.
-const CACHE = 'vantage-coach-v2';         // v2: the Stitched card (round 20)
+const CACHE = 'vantage-coach-v3';         // v3: pairing by a pasted link
 const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/mark.svg',
   '/icons/icon-192.png', '/icons/icon-512.png', '/fonts/IBMPlexSans-Regular.ttf', '/fonts/IBMPlexSans-Medium.ttf',
   '/fonts/IBMPlexSans-SemiBold.ttf', '/fonts/IBMPlexMono-Regular.ttf', '/fonts/IBMPlexMono-Medium.ttf'];

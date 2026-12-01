@@ -348,3 +348,66 @@ def test_behind_tailscale_serve_the_cookie_is_secure(coach):
     except urllib.error.HTTPError:
         pass
     assert srv_cookie and '; Secure' in srv_cookie
+
+
+# =========================================================================== a token kept across restarts, pairing by paste
+def test_a_token_file_keeps_the_pairing_across_restarts(tmp_path):
+    """--token-file: made on the first start (readable only by the user, its folder 0700), the same token after a
+    restart, so the cookie the phone holds (the token itself) still opens the API of the restarted coach."""
+    import stat
+    f = tmp_path / 'state' / 'coach' / 'token'
+    t1, made1 = CS.token_from_file(str(f))
+    t2, made2 = CS.token_from_file(str(f))
+    assert made1 and not made2 and t1 == t2 and CS.TOKEN_RE.fullmatch(t1)
+    assert stat.S_IMODE(os.stat(f).st_mode) == 0o600 and stat.S_IMODE(os.stat(f.parent).st_mode) == 0o700
+    os.chmod(f, 0o644)                                      # loosened by hand: made private again
+    assert CS.token_from_file(str(f))[0] == t1 and stat.S_IMODE(os.stat(f).st_mode) == 0o600
+    for junk in ('', 'short', 'has spaces in it but long', 'x' * 129):
+        f.write_text(junk)
+        with pytest.raises(ValueError, match='delete it for a new one'):
+            CS.token_from_file(str(f))
+    # two coaches one after the other with the kept token: the first one's cookie opens the second
+    p = samples.template_project('sedan')
+    path = str(tmp_path / 'rig.vantage')
+    p.save(path)
+    cookie = None
+    for _ in range(2):
+        project, path = CS.load(path)
+        c = CS.Coach(project, path)
+        srv = CS.CoachServer(('127.0.0.1', 0), c, t1, quiet=True)
+        th = threading.Thread(target=srv.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+        th.start()
+        base = f'http://127.0.0.1:{srv.server_address[1]}'
+        try:
+            if cookie is None:
+                try:
+                    urllib.request.build_opener(_NoRedirect).open(base + '/pair?t=' + t1, timeout=10)
+                except urllib.error.HTTPError as e:
+                    cookie = e.headers['Set-Cookie'].split(';')[0]
+            assert req(base, '/api/state', auth=False, cookie=cookie)[0] == 200
+        finally:
+            c.cancel()
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_the_pairing_screen_takes_a_pasted_link(coach):
+    c, base, _ = coach
+    page = req(base, '/', auth=False)[2].decode()
+    js = req(base, '/app.js', auth=False)[2].decode()
+    assert 'id="pair-form"' in page and 'id="pair-link"' in page and 'id="pair-msg"' in page
+    assert "'Bearer ' + t" in js and "location.replace('/pair?t='" in js      # checked first, then paired
+    import re
+    import shutil
+    import subprocess
+    if not shutil.which('node'):
+        pytest.skip('no node to run the page\'s parser')
+    fn = re.search(r'function pairToken\(text\) \{.*?\n\}', js, re.S).group(0)
+    cases = {'https://coach.example.ts.net:8443/pair?t=abcdefghijklmnop_-12': 'abcdefghijklmnop_-12',
+             '  Open on the phone: http://192.0.2.20:8770/pair?t=ABCDEFGHIJKLMNOPQRST \n': 'ABCDEFGHIJKLMNOPQRST',
+             'Zz09-example-token_only': 'Zz09-example-token_only',
+             'https://example.com/pair?t=short': '', 'not a link': '', '': ''}
+    script = fn + '\nconst cases = ' + json.dumps(list(cases)) + ';\nconsole.log(JSON.stringify(cases.map(pairToken)));'
+    r = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == list(cases.values())

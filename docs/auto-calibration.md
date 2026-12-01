@@ -161,8 +161,11 @@ it opens the coach, a web app in Vantage's look that installs to the home screen
 The cameras never leave the machine they are wired to: the server reads their frames (`auto_calib.Session`, its
 `on_frame` preview hook) and sends the phone JPEG previews (MJPEG) and the state (server-sent events). Nothing commands
 the cameras or other hardware. Pairing: a random token in the QR code's address sets a cookie (HttpOnly,
-SameSite=Strict, 30 days); every `/api/` request needs it. The request log never shows the token (`/pair?t=***`). A project open in a Vantage window is refused (the coach
-writes the file). The pose (installation check) and stitcher methods stay on the desktop page.
+SameSite=Strict, 30 days); every `/api/` request needs it. The request log never shows the token (`/pair?t=***`).
+Without the QR code at hand, paste the printed address into the pairing screen: it checks the link with the coach
+first, and says so when it is an old one or another coach's. Each start makes a new token, so a restarted coach unpairs
+the phone; `--token-file PATH` keeps one token in a file instead (made on the first start, readable only by you; delete
+it for a new token). A project open in a Vantage window is refused (the coach writes the file). The pose (installation check) and stitcher methods stay on the desktop page.
 
 Plain HTTP works for the coach, but a phone installs the page as an app, keeps it offline and keeps the screen on only
 over HTTPS: `--cert FULLCHAIN.pem --key PRIVKEY.pem` with a certificate the phone trusts (for example from mkcert,
