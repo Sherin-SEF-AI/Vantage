@@ -49,8 +49,6 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 
-from .. import JETSON
-
 SCHEMA = 'vantage.automation_run/1'              # vantage_summary.json and a run's JSON export
 HISTORY_SCHEMA = 'vantage.automation_history/1'
 SUMMARY_NAME = 'vantage_summary.json'
@@ -1028,20 +1026,18 @@ class History:
 
     def _key(self):
         st = os.stat(self.path)
-        if JETSON:
-            return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-        return (st.st_mtime_ns, st.st_size)
+        return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
 
     def _save(self, projects: dict):
-        """Write the file. On a Jetson, also keep what was written as the cache: the file's times tick coarsely (a few
-        ms on ext4), and an AGX Orin adds runs fast enough that two writes of the same size land in one tick, which
-        would leave the cache holding the earlier one."""
+        """Write the file and keep what was written as the cache: file times tick coarsely (a few ms on ext4), and two
+        writes of the same size in one tick (a rename can even reuse the inode number) would leave the cache holding
+        the earlier one and lose a run. First seen on a Jetson AGX Orin, then on a GitHub runner, so on every
+        machine."""
         _write_private(self.path, (json.dumps({'schema': HISTORY_SCHEMA, 'projects': projects}) + '\n').encode('utf-8'))
-        if JETSON:
-            try:
-                self._cache = (self._key(), projects)
-            except OSError:
-                self._cache = (None, {})
+        try:
+            self._cache = (self._key(), projects)
+        except OSError:
+            self._cache = (None, {})
 
     def _load(self) -> dict:
         try:
