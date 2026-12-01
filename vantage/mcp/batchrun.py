@@ -45,6 +45,10 @@ DENY = {'--carla-run': 'starts CARLA: propose a Copilot plan (propose_plan) for 
         '--assistant-ledger': 'not a job on the project: assistant_spend reads the ledger',
         # round 19: TAG=SOURCE hides its path from check_paths, and 'stream' opens a live camera
         '--pan-calib': 'reads a video or a live stream: pan_calibrate checks the file\'s path; a stream is the user\'s',
+        '--drive-extrinsics': 'reads a recording of the user\'s drive and can take minutes: the user runs it',
+        '--drive-scale': 'goes with --drive-extrinsics',
+        '--drive-extrinsics-out': 'goes with --drive-extrinsics',
+        '--drive-apply': 'goes with --drive-extrinsics',
         '--pan-calib-out': 'goes with --pan-calib',
         '--auto-calib': 'reads live streams or files named in TAG=SOURCE (paths hidden from check_paths): '
                         'auto_calibrate checks its paths and never opens a stream',

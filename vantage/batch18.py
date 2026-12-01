@@ -207,6 +207,24 @@ OPTIONS = (
     ('auto_calib_out', dict(metavar='DIR', help='with --auto-calib: write the report (JSON, PDF) and per camera '
                                                 'OpenCV YAML, ROS camera_info and a Kalibr camchain'),
      'auto_calib'),
+    # ---- extrinsics from a drive: every camera's position and angles, no board (core/drive_extrinsics.py)
+    ('drive_extrinsics', dict(
+        metavar='RECORDING',
+        help='every camera\'s position and angles on the vehicle from a drive (a figure of eight in a flat car '
+             'park, no board): RECORDING is a ROS 2 bag, a nuScenes folder, a folder of images per camera or '
+             '"synthetic" (a demonstration); the lenses must be calibrated first; prints the poses with their '
+             'standard errors and the difference from the plan as JSON; exit 3 when the drive lacked turns or road '
+             'texture or its two halves disagree, 4 when it fails or the recording cannot be read'),
+     'vantage.core.drive_extrinsics:batch'),
+    ('drive_scale', dict(metavar='SPEC',
+                         help='with --drive-extrinsics: the scale: auto (GNSS, else odometry in the recording), '
+                              'gnss, odometry, length:A-B=METRES (between two lenses) or height:A=METRES (a lens '
+                              'above the floor)'), 'drive_extrinsics'),
+    ('drive_extrinsics_out', dict(metavar='FILE.json', help='with --drive-extrinsics: write the result here'),
+     'drive_extrinsics'),
+    ('drive_apply', dict(nargs='?', const='', metavar='NAME',
+                         help='with --drive-extrinsics: add the measured rig as a new variant (--save keeps it)'),
+     'drive_extrinsics'),
     # ---- round 20: stitch still frames into a view offline (core/stitch_views.py)
     ('stitch_frames', dict(
         metavar='DIR',

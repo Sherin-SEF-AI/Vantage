@@ -319,6 +319,7 @@ class Frame:
     grey: np.ndarray                   # uint8 (ha, wa) at the analysis size
     size: tuple                        # (w, h) of the recorded image
     travel_m: float | None = None      # displacement from the stream's first kept frame (odometry / GNSS)
+    pos: tuple | None = None           # the vehicle's position then (odometry, or GNSS east-north-up metres)
 
 
 @dataclass
@@ -542,7 +543,8 @@ def _keep_frame(ss: StreamScan, pk: _Picker, a_rgb, t_s, small):
     if ss.size is None:
         ss.size = (int(w), int(h))
     pk.keep(small)
-    ss.frames.append(Frame(float(t_s), g, (int(w), int(h)), pk.travel()))
+    pos = None if pk.mover.pos is None else tuple(float(v) for v in pk.mover.pos)
+    ss.frames.append(Frame(float(t_s), g, (int(w), int(h)), pk.travel(), pos))
     n = len(pk.tt)
     if len(ss.frames) == (n + 1) // 2 or not ss.jpeg:  # the colour thumbnail of a frame near the middle
         ss.jpeg, ss.tsize = _thumb(a_rgb)
