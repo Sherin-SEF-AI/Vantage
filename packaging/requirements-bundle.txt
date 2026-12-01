@@ -13,7 +13,7 @@ PyQt6==6.7.1; platform_machine == "aarch64"
 PyQt6-Qt6==6.11.2; platform_machine != "aarch64"
 PyQt6-Qt6==6.7.3; platform_machine == "aarch64"
 PyQt6-sip==13.13.0
-numpy==2.5.4
+numpy==2.5.5
 scipy==1.18.1
 PyOpenGL==3.1.10
 PyYAML==6.0.3
