@@ -1380,7 +1380,6 @@ def lights_from_detections(drive: SP.Drive, scene: SP.Scene, detector, nst: Neur
     box's would be. Ids from DETECTED_ID0 (not the drive's objects: not scored)."""
     import cv2
     from . import detection as DT
-    from .lens import theta_of_r
     stop = cancel or (lambda: False)
     tl = DT.CLASSES.index('traffic_light')
     Ps = scene.means[scene.actor < 0].astype(float)
@@ -1414,13 +1413,7 @@ def lights_from_detections(drive: SP.Drive, scene: SP.Scene, detector, nst: Neur
             r = float(np.percentile(rng[m], 20))
             uu = np.full(3, 0.5 * (b[0] + b[2]))
             vv = np.array([b[1], 0.5 * (b[1] + b[3]), b[3]])
-            x = (uu - cam.model.cx) / cam.model.fx
-            y = (vv - cam.model.cy) / cam.model.fy
-            rr = np.hypot(x, y)
-            th = theta_of_r(rr, 1.0, cam.model.projection, cam.model.kb)
-            s_ = np.where(rr > 1e-12, np.sin(th) / np.where(rr > 1e-12, rr, 1.0), 0.0)
-            dirs = np.stack([x * s_, y * s_, np.cos(th)], 1)
-            dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+            dirs, _ = cam.model.pixel_dirs(uu, vv)          # (through the lens's distortion terms where it has them)
             X = o + O2W @ (dirs[1] * r)
             hgt = float(np.arccos(np.clip(dirs[0] @ dirs[2], -1, 1))) * r
             for h in heads:

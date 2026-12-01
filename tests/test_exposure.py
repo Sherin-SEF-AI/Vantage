@@ -469,6 +469,7 @@ def _type_into(app, w, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_page_runs_edits_undoes_selects_and_exports(app, win, tmp_path):
     from PyQt6.QtCore import QPoint, Qt
     from PyQt6.QtTest import QTest

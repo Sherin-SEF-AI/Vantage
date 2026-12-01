@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import json
 import os
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
                              QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
@@ -20,8 +18,9 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLay
 
 from ...core import drivelog as DL
 from ...core import online_calib as OC
+from ..pagebase import PageBase, Section as S, study
 from ..theme import THEME, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, StatusLine, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, StatusLine, ToggleSwitch, button, label
 
 JOB = 'online_calib'
 EMPTY = 'Open a recorded drive (a ROS 2 bag or a nuScenes folder), then Run.'
@@ -216,65 +215,44 @@ class TimelinePlot(QWidget):
         p.end()
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
+class OnlineCalibPage(PageBase):
+    title = 'Online self-calibration'
+    subtitle = 'extrinsics over a whole drive'
+    blurb = ('Follow every camera\'s rotation relative to the lidar through a recorded drive, window by window, from '
+             'what the drive itself shows: depth edges against image edges, the own vehicle\'s outline and the ground '
+             'two cameras share. Steps that stay (a knock) are told from flex that comes and goes with speed, braking '
+             'or turning.')
+    # what the key (_inputs_key) reads: the plan's variant, the library, and three other studies' settings
+    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, study('drivelog'), study('asbuilt'), study('timing')}
+    settings_key = 'online_calib'
+    auto = False                # reading and calibrating a whole drive takes minutes: only from its button
+    job_kind = JOB
+    stale_suffix = 'stale: the plan or the settings changed since'
+    run_tip = 'Read the drive and follow the extrinsics through it'
+    export_tip = ('The calibration as JSON (segments and interpolated, with σ), the timeline as CSV and PNG, a '
+                  'nuScenes folder with one calibrated_sensor row per segment (nuScenes input) and a ROS 2 sidecar '
+                  'bag with /tf over time')
+    export_caption = 'Export the online self-calibration into'
+    exported_text = 'Exported the online self-calibration to {folder}'
+    side_min_width = 340
+    split_sizes = (380, 1220)
 
-
-class OnlineCalibPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: OC.OnlineCalibResult | None = None
-        self._scan = None
-        self._for = None
-        self._gen = 0
-        self._cancel = threading.Event()
-        self.busy = False
-        self.status_text = ''
-        self._dirty = True
-        self._shown = False
+    def init_state(self):
+        self._scan = None                   # the drive as read by the last run: the next run on it reads nothing again
+        self._drawn = False                 # the result the right-hand side shows (False: draw whatever is held)
         self.plots = []
         self.findings = []
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f, t: self._progress(f, t) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([380, 1220])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self.switches, self.fields = {}, {}
+
+    def build_main(self):
+        return self._right()
 
     # ------------------------------------------------------------------ left: the drive and the settings
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Online self-calibration'))
-        top.addStretch(1)
-        top.addWidget(label('extrinsics over a whole drive', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Follow every camera\'s rotation relative to the lidar through a recorded drive, window by '
-                           'window, from what the drive itself shows: depth edges against image edges, the own '
-                           'vehicle\'s outline and the ground two cameras share. Steps that stay (a knock) are told '
-                           'from flex that comes and goes with speed, braking or turning.', muted=True, small=True,
-                           wrap=True))
-        ll.addSpacing(4)
         ll.addWidget(label('Drive', bold=True))
         self.path_label = label('No drive open', mono_=True, small=True)
         self.path_label.setMinimumWidth(10)
@@ -302,7 +280,6 @@ class OnlineCalibPage(QWidget):
         ll.addLayout(vr)
         ll.addSpacing(4)
         ll.addWidget(label('Measurements', bold=True))
-        self.switches = {}
         for key, text, tip in SWITCHES:
             sw = ToggleSwitch(text)
             sw.setToolTip(tip)
@@ -316,7 +293,6 @@ class OnlineCalibPage(QWidget):
         g.setVerticalSpacing(2)
         g.setHorizontalSpacing(6)
         g.setColumnStretch(2, 1)
-        self.fields = {}
         for i, (key, text, unit, dec, step, tip) in enumerate(FIELDS):
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=110)
             f.setToolTip(tip)
@@ -329,45 +305,19 @@ class OnlineCalibPage(QWidget):
             self.fields[key] = f
         ll.addLayout(g)
         ll.addWidget(label(OC.ASSUMPTIONS, muted=True, small=True, wrap=True))
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         b_def = button('Defaults', 'ghost', None, 'Back to the default settings (the drive and the plan stay)')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_cancel = button('Cancel', None, None, 'Stop the calibration that is running')
-        self.b_cancel.clicked.connect(self.cancel)
-        bl.addWidget(self.b_cancel)
-        self.b_run = button('Run', 'primary', None, 'Read the drive and follow the extrinsics through it')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        b2 = QHBoxLayout()
+        row.addWidget(b_def)
         self.b_apply = button('Apply final segment', None, None,
                               'A new variant with the last segment\'s precise corrections (one undo step)')
-        self.b_apply.clicked.connect(lambda: self.apply_final())
-        b2.addWidget(self.b_apply)
-        b2.addStretch(1)
-        self.b_export = button('Export…', None, 'export',
-                               'The calibration as JSON (segments and interpolated, with σ), the timeline as CSV and '
-                               'PNG, a nuScenes folder with one calibrated_sensor row per segment (nuScenes input) and '
-                               'a ROS 2 sidecar bag with /tf over time')
-        self.b_export.clicked.connect(lambda: self.export())
-        b2.addWidget(self.b_export)
-        ll.addLayout(b2)
-        ll.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(340)
-        return sc
+        self.b_apply.clicked.connect(self._apply_clicked)
+        row.addWidget(self.b_apply)
+
+    def _apply_clicked(self, *_):
+        self.apply_final()
 
     # ------------------------------------------------------------------ right: timelines, events, findings
     def _right(self):
@@ -387,12 +337,14 @@ class OnlineCalibPage(QWidget):
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setWidget(tl)
+        sc.setMinimumHeight(220)
         split.addWidget(sc)
         bottom = QWidget()
         bl = QVBoxLayout(bottom)
         bl.setContentsMargins(0, 0, 0, 0)
         bl.addWidget(label('Events', bold=True))
         self.events = _table(EVENT_COLS)
+        self.events.setMinimumHeight(ROW_H * 5)
         bl.addWidget(self.events, 1)
         bl.addWidget(label('Findings', bold=True))
         fw = QWidget()
@@ -402,6 +354,7 @@ class OnlineCalibPage(QWidget):
         fs = QScrollArea()
         fs.setWidgetResizable(True)
         fs.setWidget(fw)
+        fs.setMinimumHeight(70)
         bl.addWidget(fs, 1)
         split.addWidget(bottom)
         split.setSizes([620, 300])
@@ -414,15 +367,14 @@ class OnlineCalibPage(QWidget):
         return OC.settings_of(self.ctx.store.project)
 
     def _store(self, st: OC.OnlineCalibSettings, text) -> bool:
+        if self._syncing:
+            return False
         new = OC.OnlineCalibSettings.from_dict(st.to_dict()).to_dict()
         if new == self.settings.to_dict():
             self._sync_fields()
             return False
 
-        def fn(p):
-            p.analysis.online_calib = new
-        self.ctx.store.edit('analysis', fn, f'Online self-calibration · {text}')
-        return True
+        return self.edit_settings(new, f'Online self-calibration · {text}')
 
     def _set(self, text, **kw):
         st = self.settings
@@ -441,7 +393,7 @@ class OnlineCalibPage(QWidget):
             self.ctx.msg(f'Not found: {path}', 5000)
             return False
         self._set(f'drive {os.path.basename(p)}', path=p)
-        self.refresh()
+        self.refresh_status()
         return True
 
     def _pick_file(self):
@@ -461,6 +413,9 @@ class OnlineCalibPage(QWidget):
         if uid != self.settings.variant_uid:
             v = self.ctx.store.project.variant_by_uid(uid)
             self._set(f'relative to {v.name if v else "the active variant"}', variant_uid=uid)
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
         st = self.settings
@@ -496,149 +451,78 @@ class OnlineCalibPage(QWidget):
                            'dl': p.analysis.drivelog, 'ab': p.analysis.asbuilt, 'timing': p.analysis.timing},
                           sort_keys=True, default=str)
 
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for != self._inputs_key()
+    def key(self):
+        return self._inputs_key()
 
-    def _on_change(self, *_):
-        if self.isVisible():
-            self._sync_fields()
-            self.refresh()
-        else:
-            self._dirty = True
+    def _project_replaced(self, *_):
+        self._scan, self._drawn = None, False
+        super()._project_replaced(*_)
 
-    def _on_replaced(self, *_):
-        self._gen += 1
-        self.result, self._scan, self._for, self.busy = None, None, None, False
-        self.status_text = ''
-        self._shown = False
-        self._sync_fields()
-        self.refresh()
-
-    def _retheme(self, *_):
-        self._shown = False
-        self.refresh()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.activate()
-
-    def activate(self):
-        self._dirty = False
-        self._sync_fields()
-        self.refresh()
+    def _theme_changed(self, *_):
+        self._drawn = False                         # the plots and the event colours are drawn again
+        super()._theme_changed(*_)
 
     # ------------------------------------------------------------------ run and cancel
-    def run(self) -> bool:
-        st = self.settings
-        if not st.path:
+    def run(self, quiet=False) -> bool:
+        if not self.settings.path:
             self.ctx.msg('Open a ROS 2 bag or a nuScenes folder first.', 4000)
             return False
-        win = self.ctx.window
         if self.busy:
-            return False
-        p = self.ctx.store.project
-        project = p.snapshot()
-        eng = win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else \
-            self.ctx.analysis.engine.share()
-        scan = self._scan if self._scan is not None and self._scan.key[0] == DL.norm_path(st.path) else None
-        self._gen += 1
-        gen = self._gen
-        self._cancel = threading.Event()
-        cancel_ev = self._cancel
-        key = (p, self._inputs_key(p))
-        self.busy = True
-        self.status_text = 'Reading the drive…' if scan is None else 'Calibrating…'
+            return False                            # cancel the one that is running first
+        return super().run(quiet)
 
-        def work(progress, cancel):
-            return OC.run(project, eng, OC.settings_of(project), None, progress,
-                          lambda: cancel() or cancel_ev.is_set(), scan=scan)
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Online self-calibration', work, lambda out: self._done(gen, (key, out)),
-                             lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.status_text = ''
-                self.ctx.msg('An online self-calibration is still running: cancel it first.', 4000)
-            self.refresh()
-            return ok
+    def _scan_for(self, snapshot):
+        """The drive as the last run read it, when this run is on the same drive."""
+        st = OC.settings_of(snapshot)
+        return self._scan if self._scan is not None and self._scan.key[0] == DL.norm_path(st.path) else None
 
-        def thread():
-            try:
-                out = work(lambda f, text='': self.sig.progress.emit(gen, f, text), lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, out))
-            except RuntimeError:
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        self.refresh()
-        return True
+    def running_text(self, snapshot):
+        return 'Reading the drive…' if self._scan_for(snapshot) is None else 'Calibrating…'
 
-    def cancel(self):
-        """Stop the run in progress (its result is dropped)."""
-        if not self.busy:
-            return
-        self._cancel.set()
-        win = self.ctx.window
-        job = getattr(win, '_jobs', {}).get(JOB) if win is not None else None
-        if job is not None:
-            job['cancel'].set()
-        self.status_text = 'Cancelling…'
-        self.refresh()
+    def engine_for(self, snapshot):
+        return super().engine_for(snapshot), self._scan_for(snapshot)
 
-    def _progress(self, f, text):
-        self.bar.setValue(int(f * 1000))
-        if text:
+    def compute(self, snapshot, engine, progress, cancel):
+        eng, scan = engine
+        return OC.run(snapshot, eng, OC.settings_of(snapshot), None, progress, cancel, scan=scan)
+
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if gen == self._gen and text and not self._gone():
             self.status_text = f'{text[:1].upper()}{text[1:]}…'
             self.status.setText(self.status_text)
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._scan, self._for = res, getattr(res, '_scan', None), key[1]
+    def describe(self, res):
         m = res.metrics
-        self.status_text = (f'{m["knocks"]} knock{"s" * (m["knocks"] != 1)}, {m["excursions"]} '
-                            f'excursion{"s" * (m["excursions"] != 1)}, {m["flex"]} flex · {m["windows"]} windows over '
-                            f'{OC.clock(m["duration_s"])} · {m["seconds"]:.1f} s')
-        self.refresh()
-        self.ctx.msg(f'Online self-calibration: {self.status_text}', 5000)
+        return (f'{m["knocks"]} knock{"s" * (m["knocks"] != 1)}, {m["excursions"]} '
+                f'excursion{"s" * (m["excursions"] != 1)}, {m["flex"]} flex · {m["windows"]} windows over '
+                f'{OC.clock(m["duration_s"])} · {m["seconds"]:.1f} s')
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
+    def _done(self, gen, key, variant, res):
+        mine = gen == self._gen and res is not None and not self._gone()
+        if mine:
+            self._scan = getattr(res, '_scan', None)
+        super()._done(gen, key, variant, res)
+        if mine:
+            self.ctx.msg(f'Online self-calibration: {self.status_text}', 5000)
 
     # ------------------------------------------------------------------ show
-    def refresh(self):
+    def refresh_status(self):
+        super().refresh_status()
         st = self.settings
         self.b_run.setEnabled(bool(st.path) and not self.busy)
-        self.b_cancel.setEnabled(self.busy)
-        win = self.ctx.window
-        self.bar.setVisible(self.busy and (win is None or not hasattr(win, 'run_job')))
         res = self.result
-        self.b_export.setEnabled(res is not None)
         n = len(OC.final_corrections(res)) if res is not None else 0
         alive = res is not None and self.ctx.store.project.variant_by_uid(res.variant_uid) is not None
         self.b_apply.setEnabled(n > 0 and alive)
         self.b_apply.setText(f'Apply final segment ({n})' if n else 'Apply final segment')
-        text = self.status_text or (EMPTY if not st.path else 'Ready: Run reads the drive and calibrates it.')
-        self.status.setText(text + (' · stale: the plan or the settings changed since' if self.stale else ''))
-        if res is self._shown:
+        if not self.status_text:
+            self.status.setText(EMPTY if not st.path else 'Ready: Run reads the drive and calibrates it.')
+
+    def show_result(self, res):
+        if res is self._drawn:
             return
-        self._shown = res
+        self._drawn = res
         self._fill_plots(res)
         self._fill_events(res)
         self._fill_findings(res)
@@ -726,20 +610,11 @@ class OnlineCalibPage(QWidget):
         self.ctx.msg(f'Added {v.name}: {v.note}', 6000)
         return v.uid
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the online self-calibration into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
         try:
             paths = OC.export(res, self.ctx.store.project, folder)
         except (OSError, ValueError) as e:
             self.ctx.msg(f'Export failed: {e}', 6000)
             return []
-        paths = PV.stamp_paths(paths, self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the online self-calibration to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(paths, self.ctx.store.project, folder)

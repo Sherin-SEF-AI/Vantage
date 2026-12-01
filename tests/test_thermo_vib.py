@@ -391,6 +391,7 @@ def _wait(app, pg, t=30.0):
         pump(app, 0.05)
 
 
+@pytest.mark.gui
 def test_page_runs_edits_and_exports(app, win, tmp_path):
     from vantage.ui.workspaces.thermo_vib_ws import ThermoVibPage
     p = win.ctx.store.project

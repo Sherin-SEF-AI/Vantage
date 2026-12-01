@@ -1005,7 +1005,10 @@ def build(project, settings: SimSettings | None = None, variant=None, progress=N
         ch = by_uid[c.uid]
         intr = resolve(p.module_for(c), p.lens_for(c))
         w, h, K, dmodel, dcoef = DSET._camera_setup(p, cm, st.image_scale, st.undistort)
-        d, ok = output_rays(intr, w, h, K if (st.undistort and intr.projection != 'rectilinear') else None)
+        # rectified images are an exact pinhole through K: a fisheye's, and a rectilinear lens's when it has radial
+        # or tangential terms (without them its own image is that pinhole already)
+        rectify = bool(st.undistort and (intr.projection != 'rectilinear' or intr.distorted))
+        d, ok = output_rays(intr, w, h, K if rectify else None)
         f_out = float(intr.f_px) * w / intr.width
         views = plan_views(d, ok, f_out, st.face_oversample)
         key = ctags[c.uid]
@@ -1021,7 +1024,7 @@ def build(project, settings: SimSettings | None = None, variant=None, progress=N
                     remaps[f'{key}__blend_{name}'] = arr
         R_cam = rot_zyx(c.yaw, c.pitch, c.roll)
         O2V = R_cam @ BODY_TO_OPTICAL.T                         # optical -> vehicle
-        if st.undistort and intr.projection != 'rectilinear':
+        if rectify:
             lens_doc = {'model': 'pinhole', 'K': _m4(K), 'max_theta_deg': math.degrees(intr.max_theta),
                         'image_size': [w, h]}
         else:
@@ -1029,6 +1032,8 @@ def build(project, settings: SimSettings | None = None, variant=None, progress=N
                         'kb': [float(x) for x in intr.kb], 'cx': float(intr.cx), 'cy': float(intr.cy),
                         'aspect': float(intr.aspect), 'max_theta_deg': math.degrees(intr.max_theta),
                         'sensor_size': [int(intr.width), int(intr.height)], 'image_size': [w, h]}
+            if intr.distorted:          # k1 k2 p1 p2 k3 (OpenCV's order): the bridge projects its boxes through them
+                lens_doc['radtan'] = [float(x) for x in intr.radtan]
         doc_views = []
         for vw in views:
             R_body = O2V @ vw.F @ BODY_TO_OPTICAL               # the view's body frame (x along it) -> vehicle
@@ -1046,8 +1051,9 @@ def build(project, settings: SimSettings | None = None, variant=None, progress=N
             vd = dict(row.get('vantage_distortion', {}))
             vd['image_size'] = [w, h]
             vd['image_scale'] = [EX._r(w / cm.intr.width, 9), EX._r(h / cm.intr.height, 9)]
-            if st.undistort and dmodel == 'plumb_bob' and vd.get('model') == 'kannala_brandt':
-                vd['rectified_from'] = {'model': 'kannala_brandt', 'coefficients': vd.get('coefficients', [])}
+            # (plumb_bob: a rectilinear lens with radial and tangential terms, rectified like a fisheye)
+            if st.undistort and dmodel == 'plumb_bob' and vd.get('model') in ('kannala_brandt', 'plumb_bob'):
+                vd['rectified_from'] = {'model': vd['model'], 'coefficients': vd.get('coefficients', [])}
                 vd['model'] = 'none (rectified pinhole images)'
                 vd['coefficients'] = []
             row['vantage_distortion'] = vd

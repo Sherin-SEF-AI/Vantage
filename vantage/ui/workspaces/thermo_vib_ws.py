@@ -4,24 +4,24 @@ Left: the sun and heat inputs, the calibration tolerance, the road and the event
 drift from its calibration over the day (turn, move, or the pairs' drift in pixels), and per device the acceleration
 PSD at its mount and the transfer functions. Right: the devices (first mode, shaking, blur, worst drift), the pairs and
 the findings. The study (core.thermo_vib.run) takes a fraction of a second: it runs in a background thread after every
-edit while the page shows, with a progress bar and Cancel."""
+edit while the page shows, with a progress bar and Cancel (ui.pagebase.PageBase: the shell, the run, the out-of-date
+mark and the export)."""
 from __future__ import annotations
 
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
-                             QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QScrollArea,
+                             QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import thermo_vib as TV
 from ..charts import ChartBase, nice_ticks, tick_label
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, StatusLine, label
+from .event_ws import Note
 
 AUTO_DELAY_MS = 300
 # key, label, decimals, unit, scrub step, tooltip
@@ -77,12 +77,6 @@ PAIR_COLS = (('Pair', 'Devices that share a calibration'),
              ('Vib px', 'RMS relative flex of their mounts on the road, in the camera\'s image'),
              ('Baseline mm', 'RMS change of the distance between them on the road (stereo baseline flex)'))
 METRICS = (('angle', 'Turn °'), ('move', 'Move mm'), ('pairs', 'Pairs px'))
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
 
 
 def device_color(d, i=0) -> QColor:
@@ -324,40 +318,27 @@ def _f(v, dp=2):
 
 
 # =========================================================================== the page
-class ThermoVibPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: TV.ThermoVibResult | None = None
-        self.status_text = ''
-        self.busy = False
-        self.stale = False
-        self._gen = 0
-        self._for = None
-        self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._centre())
-        split.addWidget(self._right())
-        split.setSizes([300, 720, 620])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(AUTO_DELAY_MS)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
-        ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+class ThermoVibPage(PageBase):
+    title = 'Thermal and vibration drift'
+    blurb = ('The midday sun warps the rig and the road shakes it. Every camera and sensor is checked against its '
+             'calibration from the garage: hour by hour in full sun, on the road class at speed, and over a bump.')
+    # the record of what core.thermo_vib.inputs_key (the page's key) reads
+    depends = {S.VARIANT, S.VEHICLE, S.RIG, S.LIBRARY, study('suspension'), study('terrain'), study('exposure'),
+               study('timing'), study('observability')}
+    study_id = 'thermo_vib'
+    auto_delay_ms = AUTO_DELAY_MS
+    stale_suffix = 'out of date'            # the status line said so before the badge did: both now
+    export_tip = ('The study as JSON (vehicle frame, mm and degrees), the hour-by-hour drift, pairs, vibration and '
+                  'PSD as CSV and a PNG')
+    export_caption = 'Export the thermal and vibration study into'
+    exported_text = 'Exported the thermal and vibration study to {folder}'
+    split_sizes = (300, 720, 620)
+
+    def init_state(self):
+        self.fields, self.combos, self.segs = {}, {}, {}
+
+    def build_main(self):
+        return [self._centre(), self._right()]
 
     # ------------------------------------------------------------------ settings panel
     def _spin(self, key, dec, unit, step, tip):
@@ -376,42 +357,14 @@ class ThermoVibPage(QWidget):
         self.combos[key] = c
         return c
 
-    def _left(self):
-        outer = QWidget()
-        outer.setObjectName('panel')
-        outer.setMinimumWidth(280)
-        ol = QVBoxLayout(outer)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(0)
-        head = QWidget()
-        hl = QVBoxLayout(head)
-        hl.setContentsMargins(8, 6, 8, 4)
-        hl.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Thermal and vibration drift'))
-        top.addStretch(1)
-        hl.addLayout(top)
-        hl.addWidget(hline())
-        hl.addWidget(label('The midday sun warps the rig and the road shakes it. Every camera and sensor is checked '
-                           'against its calibration from the garage: hour by hour in full sun, on the road class at '
-                           'speed, and over a bump.', muted=True, small=True, wrap=True))
-        ol.addWidget(head)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        body = QWidget()
-        body.setObjectName('panel')
-        bl = QVBoxLayout(body)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(0)
-        self.fields, self.combos, self.segs = {}, {}, {}
+    def build_side(self, bl):
         # ---- sun and heat
         s = Section('Sun and heat')
         self.f_date = QLineEdit()
         self.f_date.setPlaceholderText('auto: the highest sun')
         self.f_date.setToolTip('The day (YYYY-MM-DD). Empty: the day of the exposure campaign with the highest noon '
                                'sun, at the exposure study\'s location and driving window')
-        self.f_date.editingFinished.connect(lambda: self.set_option('date', self.f_date.text().strip()))
+        self.f_date.editingFinished.connect(self._date_edited)
         s.row('Day', self.f_date)
         heads = [(None, 'Worst of 12')] + [(float(h), f'{h}° {_compass(h)}') for h in range(0, 360, 30)]
         self.c_heading = QComboBox()
@@ -466,36 +419,9 @@ class ThermoVibPage(QWidget):
         s.row('Cobble class', self._combo('cobble_class', [(c, TV.ISO_LABEL[c]) for c in TV.ISO_CLASSES],
                                           'The cobblestones as an ISO 8608 class (typical D)'))
         bl.addWidget(s)
-        bl.addStretch(1)
-        scroll.setWidget(body)
-        ol.addWidget(scroll, 1)
-        foot = QWidget()
-        fl = QVBoxLayout(foot)
-        fl.setContentsMargins(8, 4, 8, 8)
-        fl.setSpacing(4)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(4)
-        fl.addWidget(self.bar)
-        self.status = label('', muted=True, small=True, wrap=True)
-        fl.addWidget(self.status)
-        row = QHBoxLayout()
-        self.b_run = button('Run', 'primary', 'play', 'Run the study now')
-        self.b_run.clicked.connect(lambda: self.run())
-        self.b_cancel = button('Cancel', None, 'stop', 'Stop the running study')
-        self.b_cancel.clicked.connect(self.cancel)
-        self.b_export = button('Export…', None, 'export', 'The study as JSON (vehicle frame, mm and degrees), the '
-                                                          'hour-by-hour drift, pairs, vibration and PSD as CSV and a '
-                                                          'PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        row.addWidget(self.b_run)
-        row.addWidget(self.b_cancel)
-        row.addStretch(1)
-        row.addWidget(self.b_export)
-        fl.addLayout(row)
-        ol.addWidget(foot)
-        return outer
+
+    def _date_edited(self):
+        self.set_option('date', self.f_date.text().strip())
 
     def _centre(self):
         w = QWidget()
@@ -503,7 +429,7 @@ class ThermoVibPage(QWidget):
         cl = QVBoxLayout(w)
         cl.setContentsMargins(8, 4, 8, 6)
         cl.setSpacing(4)
-        self.head = label('', ink2=True, wrap=True)
+        self.head = Note('', ink2=True)
         cl.addWidget(self.head)
         self.tabs = QTabWidget()
         # over the day
@@ -513,11 +439,11 @@ class ThermoVibPage(QWidget):
         dl.setSpacing(4)
         row = QHBoxLayout()
         self.metric = SegmentedControl(METRICS, 'angle')
-        self.metric.changed.connect(lambda k: self._fill_day())
+        self.metric.changed.connect(self._metric_picked)
         row.addWidget(self.metric)
-        row.addStretch(1)
-        self.day_note = label('', muted=True, small=True)
-        row.addWidget(self.day_note)
+        self.day_note = Note('', muted=True, small=True)         # wraps beside the switch in a narrow pane
+        self.day_note.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.day_note, 1)
         dl.addLayout(row)
         self.day_chart = LineChart('Drift from the calibration', x_fmt=_hh)
         dl.addWidget(self.day_chart, 2)
@@ -533,10 +459,10 @@ class ThermoVibPage(QWidget):
         row.addWidget(label('Device', ink2=True))
         self.c_dev = QComboBox()
         self.c_dev.setToolTip('The camera or sensor whose mount the plots show')
-        self.c_dev.activated.connect(lambda _: self._fill_vib())
+        self.c_dev.activated.connect(self._device_picked)
         row.addWidget(self.c_dev, 1)
-        self.vib_note = label('', muted=True, small=True)
-        row.addWidget(self.vib_note)
+        self.vib_note = Note('', muted=True, small=True)
+        row.addWidget(self.vib_note, 1)
         vl.addLayout(row)
         self.psd_chart = LineChart('Acceleration PSD at the mount', log_x=True, log_y=True, x_fmt=_hz,
                                    unit='(m/s²)²/Hz')
@@ -544,6 +470,8 @@ class ThermoVibPage(QWidget):
         self.tf_chart = LineChart('Transfer functions', log_x=True, log_y=True, x_fmt=_hz, unit='×')
         vl.addWidget(self.tf_chart, 1)
         self.tabs.addTab(vib, 'Vibration')
+        for ch in (self.day_chart, self.temp_chart, self.psd_chart, self.tf_chart):
+            ch.setMinimumWidth(320)              # the pane scrolls below this instead of squeezing the plots
         cl.addWidget(self.tabs, 1)
         return w
 
@@ -590,6 +518,8 @@ class ThermoVibPage(QWidget):
 
     def set_option(self, key, value) -> bool:
         """Change one setting, saved with the project as one undo step; False when nothing changes."""
+        if self._syncing:
+            return False
         st = self.settings
         old = st.to_dict()
         d = dict(old)
@@ -606,14 +536,14 @@ class ThermoVibPage(QWidget):
         elif isinstance(shown, float):
             shown = f'{shown:g}'
 
-        def fn(p):
-            p.analysis.thermo_vib = new
-        self.ctx.store.edit('analysis', fn, f'Thermal and vibration · {FIELD_LABEL.get(key, key)} {shown}')
-        return True
+        return self.edit_settings(new, f'Thermal and vibration · {FIELD_LABEL.get(key, key)} {shown}')
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for key, f in self.fields.items():
                 f.set_value(float(getattr(st, key)))
@@ -633,111 +563,29 @@ class ThermoVibPage(QWidget):
             tol = TV.tolerance(self.ctx.store.project, st)
             self.tol_note.setText(f'Checked against {tol["label"]}.')
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ running
-    def _on_store(self, *_):
-        self._sync_fields()
-        if self.result is not None or self.isVisible():
-            if self._for is None or TV.inputs_key(self.ctx.store.project) != self._for[1]:
-                self.stale = True
-                self.refresh_status()
-                if self.isVisible():
-                    self.timer.start()
+    def key(self):
+        return TV.inputs_key(self.ctx.store.project)             # the core's own key
 
-    def _replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.stale, self.busy = None, None, False, False
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self.timer.start()
+    def engine_for(self, snapshot):
+        return None                                              # the study needs no coverage engine
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self.result is None or self.stale:
-            self.timer.start()
+    def running_text(self, snapshot):
+        return 'Working out the sun, the rig\'s temperatures and the road…'
 
-    def activate(self):
-        if self.result is None or self.stale:
-            self.run(quiet=True)
+    def compute(self, snapshot, engine, progress, cancel):
+        return TV.run(snapshot, progress=lambda f, *_: progress(f), cancel=cancel)
 
-    def run(self, quiet=False) -> bool:
-        """Start the study in a background thread (a running one is replaced)."""
-        p = self.ctx.store.project
-        project = p.snapshot()
-        key = (p, TV.inputs_key(p))
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Working out the sun, the rig\'s temperatures and the road…'
-        self.bar.setValue(0)
-        self.refresh_status()
-
-        def thread():
-            try:
-                res = TV.run(project, progress=lambda f, *_: self.sig.progress.emit(gen, f),
-                             cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, res))
-            except RuntimeError:              # the window closed while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def cancel(self):
-        if self.busy:
-            self._gen += 1
-            self.busy = False
-            self.status_text = 'Cancelled'
-            self.refresh_status()
-
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh_status()
-            return
-        self.result, self._for = res, key
-        self.stale = key[1] != TV.inputs_key(self.ctx.store.project)
+    def describe(self, res):
         bad = sum(f['severity'] in TV.ISSUE_SEVERITIES for f in res.findings)
-        self.status_text = (f'{res.variant}: {len(res.devices)} devices, {len(res.pairs)} pairs · '
-                            + (f'{bad} finding{"s" * (bad != 1)} to look at' if bad else 'nothing to flag')
-                            + f' · {res.seconds:.2f} s')
-        self.bar.setValue(1000)
-        self.refresh()
-        if self.stale and self.isVisible():
-            self.timer.start()
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh_status()
+        return (f'{res.variant}: {len(res.devices)} devices, {len(res.pairs)} pairs · '
+                + (f'{bad} finding{"s" * (bad != 1)} to look at' if bad else 'nothing to flag')
+                + f' · {res.seconds:.2f} s')
 
     # ------------------------------------------------------------------ views
-    def _retheme(self, *_):
-        self.refresh()
-
-    def refresh_status(self):
-        txt = self.status_text
-        if self.stale and not self.busy and self.result is not None:
-            txt = (txt + ' · ' if txt else '') + 'out of date'
-        self.status.setText(txt)
-        self.b_cancel.setEnabled(self.busy)
-        self.b_export.setEnabled(self.result is not None)
-
-    def refresh(self):
-        self.refresh_status()
-        res = self.result
+    def show_result(self, res):
         if res is None:
             self.head.setText('Run the study to see the drift over the day and the shaking on the road.')
             self.day_chart.set_data([], empty='No result yet')
@@ -767,6 +615,12 @@ class ThermoVibPage(QWidget):
         self._fill_vib()
         self._fill_tables()
         self._fill_findings(res.findings)
+
+    def _metric_picked(self, *_):
+        self._fill_day()
+
+    def _device_picked(self, *_):
+        self._fill_vib()
 
     def _fill_day(self):
         res = self.result
@@ -907,18 +761,9 @@ class ThermoVibPage(QWidget):
             self.find_box.insertWidget(i, line)
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the thermal and vibration study into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(TV.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the thermal and vibration study to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(TV.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
 
 def _hh(h):

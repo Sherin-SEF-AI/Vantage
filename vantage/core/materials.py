@@ -37,15 +37,16 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import math
 import os
-import threading
 import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache, log_key_error
 from . import sensors as S
 from .mathutil import BODY_TO_OPTICAL, rot_zyx
 from .mesh import ROLE_GLASS, ROLE_IGNORED, ROLE_WHEELS, is_mirror
@@ -528,8 +529,7 @@ def _outward(mesh) -> np.ndarray:
     return n * np.where(flip[fp], -1.0, 1.0)[:, None]
 
 
-_FM_CACHE = OrderedDict()
-_LOCK = threading.RLock()
+_FM_CACHE = ResultCache(6, 'face materials')
 
 
 def face_materials(mesh, parts, st: MaterialSettings) -> FaceMaterials:
@@ -538,16 +538,11 @@ def face_materials(mesh, parts, st: MaterialSettings) -> FaceMaterials:
     key = (id(mesh), mesh.n_tris, tuple((p.name, p.material, p.role, getattr(p, 'surface', ''),
                                          float(getattr(p, 'surface_mm', 0.0) or 0.0)) for p in parts),
            st.auto_regions, st.fascia_depth_m, st.fascia_top_m)
-    with _LOCK:
-        hit = _FM_CACHE.get(key)
-        if hit is not None and hit[0] is mesh:
-            _FM_CACHE.move_to_end(key)
-            return hit[1]
+    hit = _FM_CACHE.get(key)
+    if hit is not None and hit[0] is mesh:
+        return hit[1]
     fm = _classify(mesh, parts, st)
-    with _LOCK:
-        _FM_CACHE[key] = (mesh, fm)
-        while len(_FM_CACHE) > 6:
-            _FM_CACHE.popitem(last=False)
+    _FM_CACHE.put(key, (mesh, fm))
     return fm
 
 
@@ -696,7 +691,8 @@ def _inside(mesh, p) -> bool:
     from .rules import _inside as inside
     try:
         return bool(inside(mesh, p))
-    except Exception:
+    except Exception:                   # noqa: BLE001 — a mesh the test cannot use: taken as outside
+        logging.getLogger(__name__).debug('materials: the inside test failed', exc_info=True)
         return False
 
 
@@ -714,7 +710,7 @@ def _where(az, el) -> str:
 
 
 # =========================================================================== radars
-_RADARS = OrderedDict()
+_RADARS = ResultCache(48, 'radar material reports')
 
 
 def radar_report(project, s, mesh, fm: FaceMaterials, st: MaterialSettings) -> dict | None:
@@ -725,18 +721,13 @@ def radar_report(project, s, mesh, fm: FaceMaterials, st: MaterialSettings) -> d
     try:
         key = (id(mesh), id(fm), json.dumps([st.to_dict(), s.to_dict(), m.to_dict()], sort_keys=True, default=str))
     except (TypeError, ValueError):
+        log_key_error('materials radar report')
         key = None
-    with _LOCK:
-        hit = _RADARS.get(key) if key is not None else None
-        if hit is not None and hit[0] is mesh and hit[1] is fm:
-            _RADARS.move_to_end(key)
-            return hit[2]
+    hit = _RADARS.get(key)
+    if hit is not None and hit[0] is mesh and hit[1] is fm:
+        return hit[2]
     rep = _radar_report(project, s, m, mesh, fm, st)
-    if key is not None:
-        with _LOCK:
-            _RADARS[key] = (mesh, fm, rep)
-            while len(_RADARS) > 48:
-                _RADARS.popitem(last=False)
+    _RADARS.put(key, (mesh, fm, rep))                     # (no key: nothing is stored)
     return rep
 
 
@@ -1276,7 +1267,7 @@ def _cavity_hint(r) -> str:
 
 
 # =========================================================================== the Issues list and cache
-_RUNS = OrderedDict()
+_RUNS = ResultCache(8, 'materials runs')
 ISSUE_KINDS = ('radar_blocked', 'radar_loss', 'radar_multipath', 'glass_transmission', 'glass_glare', 'wiper')
 
 
@@ -1294,28 +1285,17 @@ def _key(project, vg=None):
                              c.lens_id, c.calib) for c in v.cameras],
                            v.uid, v.name], sort_keys=True, default=str)
     except (TypeError, ValueError):
+        log_key_error('materials')
         return None
 
 
 def cached_run(project, vg=None) -> MaterialsResult:
     """run() for the active variant, cached on everything it reads (the Issues list and the 3D view ask often)."""
-    key = _key(project, vg)
-    with _LOCK:
-        hit = _RUNS.get(key) if key is not None else None
-        if hit is not None:
-            _RUNS.move_to_end(key)
-            return hit
-
     class _E:                                             # the given geometry, without an engine
         def vehicle_geom(self, _p):
             return vg
-    res = run(project, _E() if vg is not None else None)
-    if key is not None:
-        with _LOCK:
-            _RUNS[key] = res
-            while len(_RUNS) > 8:
-                _RUNS.popitem(last=False)
-    return res
+    # one run per key: the Issues list and the 3D view asking at once share it (no key: it just runs)
+    return _RUNS.get_or_compute(_key(project, vg), lambda: run(project, _E() if vg is not None else None))
 
 
 def issues(project, vg=None) -> list:
@@ -1350,10 +1330,9 @@ def issues(project, vg=None) -> list:
 
 
 def clear_cache():
-    with _LOCK:
-        _RUNS.clear()
-        _FM_CACHE.clear()
-        _RADARS.clear()
+    _RUNS.clear()
+    _FM_CACHE.clear()
+    _RADARS.clear()
 
 
 # =========================================================================== the coverage study's hook

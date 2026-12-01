@@ -1,22 +1,28 @@
 """Calibrate ▸ Live rig: every camera's stream at once, with its health (frame rate, drops, exposure, sharpness, sync)
 and a check that each camera still looks where the plan says it does; and the calibration coach (ui.live_calib_coach,
 core.calib_coach): while a board is held in front of one camera, how firmly the views so far pin its lens (or its
-lidar), where to hold the board next (a ghost board over the live image) and when to stop."""
+lidar), where to hold the board next (a ghost board over the live image) and when to stop.
+
+A live tool, not a study: it is not a ui.pagebase.PageBase. It takes from the page base what fits: its one worker
+(a camera's planned view and its alignment with the newest frame) is a quiet job of the window's job manager, and
+both panes scroll in a small window instead of squeezing the tiles."""
 from __future__ import annotations
 
 import copy
 import json
 import os
-import threading
 import time
 
-from PyQt6.QtCore import Qt, QTimer, QObject, QRectF, QPointF, pyqtSignal
+from PyQt6 import sip
+from PyQt6.QtCore import Qt, QSize, QTimer, QRectF, QPointF, pyqtSignal
 from PyQt6.QtGui import QPainter, QPixmap, QPen, QColor, QFont, QPainterPath
 from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QSplitter, QCheckBox, QComboBox,
                              QFileDialog, QScrollArea, QFrame, QLineEdit, QSizePolicy, QMenu)
 
 from ...core import capture as cap
 from ...core import rig_health as rh
+from ..jobs import JobManager
+from ..pagebase import Section as S, scrolling
 from ..theme import THEME, STATUS, mono, sans
 from ..widgets import label, button, tool_button, Chip, SegmentedControl
 from ..live_calib_coach import CoachPanel
@@ -31,10 +37,6 @@ VIDEO_FILTER = 'Video (*.mp4 *.mkv *.avi *.mov *.webm *.h264 *.h265 *.mjpeg);;Al
 def _kind(spec):
     k = rh.describe(spec)
     return 'none' if not k else 'synthetic' if k == 'synthetic' else 'stream'
-
-
-class _Signals(QObject):
-    view = pyqtSignal(object)            # (tag, ExpectedView | None, drift px | None, scored)
 
 
 # ---------------------------------------------------------------------- tiles
@@ -185,10 +187,15 @@ class RigTile(QWidget):
 
 # ---------------------------------------------------------------------- page
 class RigPage(QWidget):
+    honest_size = True                    # its panes scroll: the main window leaves its size policy and minimum alone
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
         self.monitor = rh.RigMonitor()
         self.snap = None                  # the monitor's last snapshot
         self.views = {}                   # tag -> rig_health.ExpectedView of the current plan
@@ -199,18 +206,17 @@ class RigPage(QWidget):
         self.single = False
         self._resume = False              # streaming when the page was hidden: start again when shown
         self._drift_busy = False
+        self._drift_gen = 0               # bumped when the project is replaced: an older view is not taken
         self._drift_t = 0.0
         self._rr = 0
         self.mode = 'health'              # health | coach
-        self.sig = _Signals()
-        self.sig.view.connect(self._on_view)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
         split.addWidget(self._build_left())
-        split.addWidget(self._build_centre())
+        split.addWidget(scrolling(self._build_centre()))    # more tiles than the window holds: they scroll
         split.setSizes([340, 1400])
         split.setStretchFactor(1, 1)
         lay.addWidget(split)
@@ -223,12 +229,16 @@ class RigPage(QWidget):
         self._rebuild()
         self.destroyed.connect(self.coach.shutdown)
 
+    def sizeHint(self):
+        # a modest hint, as ui.pagebase: the window's layout must not follow the widest hidden page
+        return QSize(960, 600)
+
     # ------------------------------------------------------------------ layout
     def _build_left(self):
         left = QWidget()
         left.setObjectName('panel')
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(10, 8, 10, 10)
+        ll.setContentsMargins(10, 8, 10, 4)
         ll.setSpacing(4)
         ll.addWidget(label('Live rig', bold=True))
         ll.addWidget(label('Every camera\'s stream at once: frame rate, drops, exposure, sharpness and how far apart the '
@@ -277,29 +287,41 @@ class RigPage(QWidget):
         self.coach.setVisible(False)
         ll.addWidget(self.coach)
         ll.addStretch(1)
+        # the status and the buttons stay in view under the scrolling settings (as on a ui.pagebase page)
+        foot = QWidget()
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(10, 4, 10, 10)
+        fl.setSpacing(4)
         self.status = label('Stopped', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
+        fl.addWidget(self.status)
         g = QGridLayout()
         g.setHorizontalSpacing(6)
         g.setVerticalSpacing(4)
         self.b_save = button('Save frames…', None, 'file', 'Write the newest frame of every camera as <tag>.png and the '
                                                            'statistics as rig_health.json')
-        self.b_save.clicked.connect(lambda: self.save_frames())
+        self.b_save.clicked.connect(self._save_clicked)
         self.b_check = button('Check installation', None, 'target', 'Freeze the newest frame of every camera and open '
                                                                   'the installation check with them')
         self.b_check.clicked.connect(self.check_installation)
         self.b_start = button('Start', 'primary', 'play', 'Read every camera\'s stream')
-        self.b_start.clicked.connect(lambda: self.stop() if self.running else self.start())
+        self.b_start.clicked.connect(self._start_clicked)
         g.addWidget(self.b_save, 0, 0)
         g.addWidget(self.b_check, 0, 1)
         g.addWidget(self.b_start, 1, 0, 1, 2)
-        ll.addLayout(g)
+        fl.addLayout(g)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(left)
-        scroll.setMinimumWidth(310)
-        return scroll
+        side = QWidget()
+        side.setObjectName('panel')
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        sl.addWidget(scroll, 1)
+        sl.addWidget(foot)
+        side.setMinimumWidth(310)
+        return side
 
     def _build_centre(self):
         w = QWidget()
@@ -322,6 +344,15 @@ class RigPage(QWidget):
         cl.addWidget(self.tile_host, 1)
         return w
 
+    def _save_clicked(self, *_):
+        self.save_frames()
+
+    def _start_clicked(self, *_):
+        if self.running:
+            self.stop()
+        else:
+            self.start()
+
     # ------------------------------------------------------------------ cameras / sources
     @property
     def running(self):
@@ -343,7 +374,7 @@ class RigPage(QWidget):
         return {'status': 'off' if not self.ctx.store.project.streams.get(tag) else 'stopped'}
 
     def _on_store_changed(self, sections):
-        if sections & {'variant', 'variants', 'streams', 'library'}:
+        if sections & {S.VARIANT, S.VARIANTS, S.STREAMS, S.LIBRARY}:
             if [c.uid for c in self._cams()] != list(self.tiles) or \
                     [c.tag for c in self._cams()] != [t.tag for t in self.tiles.values()]:
                 self._rebuild()
@@ -364,6 +395,8 @@ class RigPage(QWidget):
         self.monitor = rh.RigMonitor()
         self.snap = None
         self.views, self.view_fail = {}, {}
+        self._drift_gen += 1              # a view still being worked out is of the old project (its job is dropped)
+        self._drift_busy = False
         self._rebuild()
         self.coach.sync_fields()
         if self.mode == 'coach':
@@ -464,7 +497,8 @@ class RigPage(QWidget):
                 p.streams[tag] = spec
             else:
                 p.streams.pop(tag, None)
-        self.ctx.store.edit('streams', fn, f'Stream of {tag}: {rh.shown(spec)}' if spec else f'Removed the stream of {tag}')
+        self.ctx.store.edit(S.STREAMS, fn,
+                            f'Stream of {tag}: {rh.shown(spec)}' if spec else f'Removed the stream of {tag}')
 
     def set_kind(self, uid, kind):
         cam = self.ctx.store.cam(uid)
@@ -478,7 +512,7 @@ class RigPage(QWidget):
         elif kind == 'synthetic':
             self._set_stream(cam.tag, 'synthetic')
         else:
-            self._set_stream(cam.tag, cap.default_spec(cam.port))
+            self._set_stream(cam.tag, cap.default_spec(cam.port, self.ctx.store.project))
         self._sync_row(uid)
 
     def _edit_done(self, uid, text):
@@ -673,9 +707,9 @@ class RigPage(QWidget):
         return ev.key if ev is not None else rh.view_key(p, cam)
 
     def _drift_step(self):
-        """One camera per call, on a worker thread: its planned view (when missing or the plan changed) and, while
-        streaming, the alignment of its newest preview with it. A camera streamed by the CARLA live rig is compared
-        with CARLA's own car instead (its body mask from the live server)."""
+        """One camera per call, as a quiet job of the window's job manager: its planned view (when missing or the
+        plan changed) and, while streaming, the alignment of its newest preview with it. A camera streamed by the
+        CARLA live rig is compared with CARLA's own car instead (its body mask from the live server)."""
         if self._drift_busy or not self.isVisible():
             return
         if not (self.show_edge.isChecked() or self.show_horizon.isChecked() or self.show_score.isChecked()):
@@ -715,22 +749,26 @@ class RigPage(QWidget):
         cam = copy.deepcopy(todo)
         self._drift_busy = True
         self._drift_t = now
+        gen = self._drift_gen
+        none = (cam.tag, None, None, False, key)
 
-        def work():
-            out = (cam.tag, None, None, False, key)
-            try:
-                v = ev or rh.expected_view(snap, eng, cam)
-                d = rh.alignment(frame, v) if frame is not None else None
-                out = (cam.tag, v, d, frame is not None, key)
-            except Exception:
-                pass
-            try:
-                self.sig.view.emit(out)
-            except RuntimeError:            # the page was deleted meanwhile
-                pass
-        threading.Thread(target=work, name='rig-drift', daemon=True).start()
+        def work(progress, cancel):
+            v = ev or rh.expected_view(snap, eng, cam)
+            d = rh.alignment(frame, v) if frame is not None else None
+            return (cam.tag, v, d, frame is not None, key)
 
-    def _on_view(self, out):
+        def done(out):
+            self._on_view(gen, out if out is not None else none)
+
+        def failed(msg):                    # a view that cannot be worked out is not asked for again (view_fail)
+            self._on_view(gen, none)
+        # bound to the project: when another is opened the job is dropped and neither callback comes
+        if self.jobs.start('Live rig · planned view', work, done, failed, owner=self, visible=False) is None:
+            self._drift_busy = False        # the window is closing
+
+    def _on_view(self, gen, out):
+        if gen != self._drift_gen or sip.isdeleted(self):
+            return                          # of a project that has gone, or the page has
         self._drift_busy = False
         tag, ev, d, scored, key = out
         if ev is None:

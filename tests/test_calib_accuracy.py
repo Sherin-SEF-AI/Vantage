@@ -220,6 +220,7 @@ def test_the_rig_ties_every_camera_to_its_neighbours(rig):
     assert len(shared) >= 5, shared
 
 
+@pytest.mark.slow
 def test_joint_solve_reaches_its_optimum_and_its_spread_matches_the_covariance(rig, solver_calls):
     """40 simulated installation checks with the boards laid by hand. Each joint answer equals the independent
     reference optimum (to 1 % of a σ; the joint solve used to leave a median χ² of 55 on the table), every
@@ -281,6 +282,7 @@ def test_joint_solve_reaches_its_optimum_with_the_boards_exact(rig, solver_calls
             assert np.max(np.abs(_joint_x(ref, rig, j0) - xr) / np.sqrt(np.diag(C))) < 0.05
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('how', ['reversed', 'turned a quarter', 'mirrored'])
 def test_a_mismatched_grid_is_set_aside_and_the_rest_solved_to_the_optimum(rig, how):
     """Camera F's view of the board it shares with ML (T2) matched the wrong way round, a quarter turn off, or
@@ -402,6 +404,7 @@ def _lidar_errors(lp, trials, seed, px=0.3):
 LIDAR_KEYS = ('x_mm', 'y_mm', 'z_mm', 'roll_deg', 'pitch_deg', 'yaw_deg')
 
 
+@pytest.mark.slow
 def test_lidar_camera_prediction_matches_the_solves_spread_without_bias(lidar_pair):
     """predicted_sigma (each board plane as the lidar's points and as the camera's corners measure it) against 150
     simulated calibrations solved by the calibration's own least squares: every axis's spread within 4.5 standard

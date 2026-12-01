@@ -298,6 +298,7 @@ def dvs_run(tmp_path_factory):
     return {'out': out, 'report': rep, 'rig': doc, 'log': list(fc.LOG)}
 
 
+@pytest.mark.slow
 def test_bridge_records_the_dvs_and_the_model_agrees(dvs_run):
     rep, out, rig = dvs_run['report'], dvs_run['out'], dvs_run['rig']
     assert rep['status'] == 'ok'
@@ -333,6 +334,7 @@ def test_bridge_records_the_dvs_and_the_model_agrees(dvs_run):
     assert run['event_cameras'][0]['files']['carla'].endswith('carla.npz')
 
 
+@pytest.mark.slow
 def test_bridge_without_event_cameras_writes_none(tmp_path):
     from test_sim import _mini_run
     r = _mini_run(tmp_path, cams=('F',), lidar=True)
@@ -396,6 +398,8 @@ def test_edge_spread_follows_the_mismatch():
 from test_gui import app, win, pump, _wait     # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_runs_edits_loads_a_drive_and_exports(app, win, tmp_path, dvs_run):
     from vantage.ui.workspaces.event_ws import EventPage
     store = win.store

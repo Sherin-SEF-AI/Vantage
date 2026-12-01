@@ -50,6 +50,7 @@ import functools
 import hashlib
 import importlib
 import json
+import logging
 import math
 import os
 import platform
@@ -466,7 +467,7 @@ def code_digest() -> str | None:
 def _version_of(mod: str, attr: str = '__version__') -> str | None:
     try:
         return str(getattr(importlib.import_module(mod), attr))
-    except Exception:
+    except Exception:                   # noqa: BLE001 — not installed, or an install that does not load: no version
         return None
 
 
@@ -476,7 +477,7 @@ def _blas() -> str | None:
         b = (cfg.get('Build Dependencies') or {}).get('blas') or {}
         name, ver = b.get('name'), b.get('version')
         return ' '.join(str(x) for x in (name, ver) if x) or None
-    except Exception:
+    except Exception:                   # noqa: BLE001 — a NumPy without show_config(mode=): not recorded
         return None
 
 
@@ -488,7 +489,7 @@ def environment() -> dict:
     try:
         from PyQt6.QtCore import PYQT_VERSION_STR, qVersion
         qt, pyqt = qVersion(), PYQT_VERSION_STR
-    except Exception:
+    except ImportError:                 # no Qt (batch mode on a server): recorded as not present
         pass
     threads = {k: os.environ[k] for k in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS')
                if os.environ.get(k)}
@@ -570,8 +571,8 @@ def effective_settings(project, key: str) -> dict:
             acc = getattr(mod, spec[1])
             st = acc(project) if spec[1].startswith('settings_') else acc.from_dict(raw or {})
             return plain(st.to_dict())
-        except Exception:
-            pass
+        except Exception:               # noqa: BLE001 — the stored settings, without the defaults filled in
+            logging.getLogger(__name__).debug('provenance: settings of %s could not be read', key, exc_info=True)
     return plain(raw) if isinstance(raw, dict) else {}
 
 

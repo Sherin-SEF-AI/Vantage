@@ -1004,7 +1004,7 @@ class LiveRig:
                 for fn in (act.stop, act.destroy):
                     try:
                         fn()
-                    except Exception:                  # noqa: BLE001
+                    except Exception:                  # noqa: BLE001 (gone already, or the server is)
                         pass
                 if act in self.sensor_actors:
                     self.sensor_actors.remove(act)

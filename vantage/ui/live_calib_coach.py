@@ -205,8 +205,12 @@ class TechnicianSource(rh.SyntheticSource):
             if cb is not None:
                 try:
                     cb(f, t)
-                except Exception:                           # noqa: BLE001
-                    pass
+                except Exception:                           # noqa: BLE001 — a consumer never stops the stream
+                    if not getattr(self, '_cb_failed', False):          # (said once, not per frame)
+                        self._cb_failed = True
+                        import logging
+                        logging.getLogger(__name__).warning('a frame callback failed; frames keep coming',
+                                                            exc_info=True)
             nxt += period
             delay = nxt - time.monotonic()
             if delay < -period:

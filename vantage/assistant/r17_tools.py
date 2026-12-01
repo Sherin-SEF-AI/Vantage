@@ -143,8 +143,13 @@ def get_imaging_radar(tc, radar=None, as_model=None, window=None, variant=None, 
                                                         'range_res_m', 'grating') if k in b},
                         'continuous_m': {k: c['continuous_m'] for k, c in r['ground']['classes'].items()},
                         'fades_m': {k: c['fades'][:6] for k, c in r['ground']['classes'].items()},
+                        # the first six fades per class and the first eight ghosts; the counts say what is left out
+                        # (the Imaging radar page and batch --imaging-radar list every one)
+                        'fades_total': {k: len(c['fades']) for k, c in r['ground']['classes'].items()},
                         'ghosts_in_field': [g for g in ((r['cavity'] or {}).get('ghosts') or [])
                                             if g.get('in_field') and g.get('listed')][:8],
+                        'ghosts_in_field_total': sum(1 for g in ((r['cavity'] or {}).get('ghosts') or [])
+                                                     if g.get('in_field') and g.get('listed')),
                         'advice': IR.advice(r)}
     return _scrub_paths(out)
 
@@ -318,10 +323,11 @@ def get_cleaning(tc, ambient_c=None, speed_kmh=None, dirt=None, propose=False, v
 
 
 # =========================================================================== frame, modes, aerodynamics
-def get_frame(tc, variant=None, **_):
+def get_frame(tc, variant=None, cursor=None, limit=None, **_):
     """The T-slot frame synthesised from the rig on the snapshot (well under a second): members, plates, feet, mass,
-    the cut list and stock bars, the findings."""
+    the cut list (40 rows a page: cursor, limit) and stock bars, the findings."""
     from ..core import framing as FR
+    from . import paging as PG
     try:
         v = _variant(tc, variant)
     except ValueError as e:
@@ -330,11 +336,11 @@ def get_frame(tc, variant=None, **_):
     if res is None:
         return {'error': 'cancelled'}
     out = FR.summary(res)
-    out['cut_list'] = [{k: r.get(k) for k in ('item', 'profile', 'part', 'length_mm', 'quantity', 'ends') if k in r}
-                       for r in res.cut_list][:40]
     if not res.members:
         out['note'] = 'nothing to frame: add a roof rack or a sensor mast (Vehicle ▸ Add rig part)'
-    return out
+    return PG.paged(out, 'cut_list', [{k: r.get(k) for k in ('item', 'profile', 'part', 'length_mm', 'quantity',
+                                                             'ends') if k in r} for r in res.cut_list],
+                    cursor, limit, 40)
 
 
 def get_frame_modes(tc, **_):
@@ -376,6 +382,7 @@ def _cancel(tc):
 
 
 def _tools():
+    from . import paging as PG
     from .tools import Tool
     S = {'type': 'string'}
     return [
@@ -415,7 +422,8 @@ def _tools():
              'The T-slot aluminium frame Vantage builds from the roof rig (cited 80/20, IPS and Framing Technology '
              'profiles): members, plates under each sensor, roof-rail feet, its mass, the cut list and stock bars, '
              'sensors left unframed, the findings. Under a second. add_frame_to_rig (MCP) puts it into the rig.',
-             {'variant': {**S, 'description': 'variant name (default the active one)'}}, get_frame, 'compute'),
+             {'variant': {**S, 'description': 'variant name (default the active one)'},
+              **PG.PARAMS(40, 'cut-list rows')}, get_frame, 'compute'),
         Tool('get_frame_modes', 'Read the frame modes',
              'The frame\'s lowest modes (Hz, part, motion) and each sensor\'s road jitter through them beside the '
              'one-mode beam estimate, from the Frame modes page\'s last run for this design; without one, how to run '

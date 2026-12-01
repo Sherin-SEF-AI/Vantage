@@ -228,6 +228,7 @@ def test_the_plan_is_whole_in_both_and_varied(rig, eng):
 
 
 # =========================================================================== the synthetic calibration
+@pytest.mark.slow
 def test_injected_mounting_error_is_recovered(main, rig):
     st, poses, res = main
     assert res.verdict == 'warning' and len(res.used) == 6                  # 15 mm off: within 3 × the tolerance
@@ -253,6 +254,7 @@ def test_injected_mounting_error_is_recovered(main, rig):
         assert len(o.lid.edge_in) and len(o.lid.edge_out) and o.stats['edge_mm'] < 2.0
 
 
+@pytest.mark.slow
 def test_a_board_out_of_the_lidars_sight_is_handled(main, rig):
     st, poses, res = main
     o = res.poses[-1]
@@ -267,6 +269,7 @@ def test_a_board_out_of_the_lidars_sight_is_handled(main, rig):
     assert any('pose07' in f['message'] for f in res.findings)
 
 
+@pytest.mark.slow
 def test_the_plan_alone_measures_no_error(rig, eng, main):
     st = LC.LidarCalibSettings.from_dict({'camera': 'F', 'lidar': 'L1', 'seed': 4})
     res = LC.run(rig, eng, st, poses=main[1])
@@ -275,6 +278,7 @@ def test_the_plan_alone_measures_no_error(rig, eng, main):
     assert res.measured['x'] == pytest.approx(_pair(rig)[1].x, abs=POS_MM / 1000)
 
 
+@pytest.mark.slow
 def test_boards_all_tilted_the_same_way_are_unobservable(rig, eng, main):
     poses = main[1]
     same = [LC.BoardPose(b.centre.copy(), poses[0].R.copy(), poses[0].tilt, b.distance) for b in poses]
@@ -288,6 +292,7 @@ def test_boards_all_tilted_the_same_way_are_unobservable(rig, eng, main):
     assert s['verdict'] == 'unobservable' and s['not_determined']
 
 
+@pytest.mark.slow
 def test_a_moved_board_is_set_aside(main, rig):
     st, poses, res0 = main
     caps = [copy.copy(c) for c in res0.captures[:6]]
@@ -387,6 +392,7 @@ def test_unreadable_clouds_say_why(tmp_path):
         LC.load_folder(str(tmp_path))
 
 
+@pytest.mark.slow
 def test_a_folder_of_real_pairs_calibrates(main, rig, tmp_path):
     """The real-data path: the synthetic pairs written as files in several formats and calibrated with no plan to
     say where the boards are."""
@@ -412,6 +418,7 @@ def test_a_folder_of_real_pairs_calibrates(main, rig, tmp_path):
 
 
 # =========================================================================== apply, export
+@pytest.mark.slow
 def test_apply_and_a_calibrated_variant(main):
     st, poses, res = main
     p = _rig()
@@ -440,6 +447,7 @@ def test_apply_and_a_calibrated_variant(main):
     assert not LC.apply_to_variant(before, failed) and LC.calibrated_variant(_rig(), failed) is None
 
 
+@pytest.mark.slow
 def test_doc_files_and_export(main, rig, tmp_path):
     st, poses, res = main
     doc = json.loads(json.dumps(LC.to_doc(res, rig)))
@@ -480,6 +488,7 @@ def _inside(pts, poly):
     return inside
 
 
+@pytest.mark.slow
 def test_the_lidar_board_lands_on_the_cameras_board(main, rig):
     """Independent of the solve's residuals: each board's lidar points, put through the solved extrinsic and the lens
     model, fall inside the board's outline as the camera measured it in the image; through the plan (15 mm, 0.8° off)
@@ -537,6 +546,7 @@ def _until(app, cond, timeout=240):
     return cond()
 
 
+@pytest.mark.gui
 def test_page_captures_solves_applies_and_undoes(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

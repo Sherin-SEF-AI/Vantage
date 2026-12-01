@@ -1,0 +1,24 @@
+# Weekly update proposals for the GitHub Actions the workflows use and for the Python requirements (pyproject.toml,
+# requirements.txt, constraints.txt and packaging/requirements-bundle.txt). A pin in packaging/requirements-bundle.txt
+# changes only together with constraints.txt and a CI run whose bundle smoke test passes.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: pip
+    directory: /packaging
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

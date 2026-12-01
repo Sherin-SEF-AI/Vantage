@@ -2,27 +2,29 @@
 a weather, a rig variant, a seed), checked by Vantage's own checks and compared with what was injected: detection
 curves with Wilson intervals, false alarms on clean drives, the smallest fault each check finds, estimation accuracy,
 a weather sweep against Vantage's weather model, rigs compared. Built from a template or edited; the cost is
-estimated before running; a run is a background job with progress and Cancel, and a cancelled or failed campaign
-resumes where it stopped (drives and evaluations are kept per key)."""
+estimated before running; a run is a background job with progress and Cancel (ui.pagebase.PageBase: the shell, the
+run, the out-of-date badge), and a cancelled or failed campaign resumes where it stopped (drives and evaluations are
+kept per key). Nothing runs by itself, after an edit or when the page opens: the page plans and shows results, and
+CARLA is driven only from Run."""
 from __future__ import annotations
 
+import logging
 import json
 import math
 import os
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-                             QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea,
-                             QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                             QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QTableWidget,
+                             QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ... import workdir
 from ...core import simcampaign as SC
 from ..charts import ChartBase
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import ROW_H, fit_width, ScrubSpinBox, SegmentedControl, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, button, hline, label
 from .recording_ws import Tile
 
 JOB = 'campaign'
@@ -284,68 +286,44 @@ class FactorChart(ChartBase):
                        wx.replace('vantage:', '').replace('_', ' '))
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-
-
 # ============================================================================ the page
-class CampaignPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: SC.CampaignResult | None = None
+class CampaignPage(PageBase):
+    title = 'Simulation campaigns'
+    subtitle = 'faults · weather · rigs'
+    blurb = ('Many CARLA drives of the rig, each varied in one known way, every drive checked by Vantage\'s own '
+             'checks: how small a fault each check finds, how often it cries wolf, how well it measures what it '
+             'finds, and what the weather does to detection.')
+    # the drives are of the rig's variants as they were (their sensors and lenses, the body, the rig parts) and of
+    # the CARLA page's settings, beside the campaign's own design. S.VARIANT counts the list of variants too: a
+    # variant other than the active one changes only through an edit of the list or after a switch, and both move it
+    DESIGN = frozenset({S.VARIANT, S.LIBRARY, S.VEHICLE, S.RIG})
+    depends = DESIGN | {study('sim')}
+    study_id = 'campaign'
+    settings_key = 'campaign'
+    auto = False                            # hours of CARLA drives: only from Run, never by itself
+    job_kind = JOB
+    run_tip = ('Drive what is not driven yet, check what is not checked, analyse (a background job; resumes a '
+               'stopped campaign)')
+    export_tip = 'campaign.json, the CSV tables, the figures (PNG) and an HTML report'
+    export_caption = 'Export the campaign into'
+    exported_text = 'Exported the campaign to {folder}'
+    stale_suffix = 'The design changed since the run: Run again (done drives are kept).'
+    side_min_width = 380
+    split_sizes = (420, 1000)
+
+    def init_state(self):
         self.runner = None                        # tests: a bridge runner (in-process against the fake carla)
         self.detector = None                      # tests: a stand-in detector
         self.cancel_when = None                   # tests: an extra cancel condition
-        self.busy = False
-        self.status_text = ''
-        self._gen = 0
-        self._dirty = True
-        self._syncing = False
-        self._for = None
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(self._left())
-        sc.setMinimumWidth(380)
-        fit_width(sc)
-        split.addWidget(sc)
-        split.addWidget(self._right())
-        split.setSizes([420, 1000])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self._plan = None
 
     # ------------------------------------------------------------------ left: the design
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 6)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Simulation campaigns'))
-        top.addStretch(1)
-        top.addWidget(label('faults · weather · rigs', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Many CARLA drives of the rig, each varied in one known way, every drive checked by '
-                           'Vantage\'s own checks: how small a fault each check finds, how often it cries wolf, how '
-                           'well it measures what it finds, and what the weather does to detection.', muted=True,
-                           small=True, wrap=True))
+        lay.addWidget(w)
         row = QHBoxLayout()
         self.tmpl = QComboBox()
         for k, (name, about) in SC.TEMPLATES.items():
@@ -492,34 +470,19 @@ class CampaignPage(QWidget):
         fr.addWidget(b)
         g.addLayout(fr, 3, 1)
         ll.addLayout(g)
-        ll.addWidget(hline())
+
+    def build_footer(self, row):
+        # the cost and what stands in the way of a run stay in view above the status line, whatever is scrolled
         self.cost = label('', small=True, wrap=True)
         self.cost.setToolTip('Drives × the measured seconds per drive (this campaign\'s own once it has drives)')
-        ll.addWidget(self.cost)
         self.problems = label('', small=True, wrap=True)
         self.problems.setStyleSheet(f'color: {STATUS["serious"]}')
-        ll.addWidget(self.problems)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
-        self.b_export = button('Export…', None, 'export', 'campaign.json, the CSV tables, the figures (PNG) and an '
-                                                          'HTML report')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        bl.addStretch(1)
-        self.b_cancel = button('Cancel', 'ghost', None, 'Stop after tidying CARLA up (what is done is kept)')
-        self.b_cancel.clicked.connect(lambda: self.cancel())
-        bl.addWidget(self.b_cancel)
-        self.b_run = button('Run', 'primary', 'play', 'Drive what is not driven yet, check what is not checked, '
-                                                      'analyse (a background job; resumes a stopped campaign)')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        ll.addStretch(1)
-        return w
+        self.footer.layout().insertWidget(0, self.cost)
+        self.footer.layout().insertWidget(1, self.problems)
+        self.b_cancel.setToolTip('Stop after tidying CARLA up (what is done is kept)')
 
     # ------------------------------------------------------------------ right: the results
-    def _right(self):
+    def build_main(self):
         w = QWidget()
         rl = QVBoxLayout(w)
         rl.setContentsMargins(8, 6, 8, 8)
@@ -598,11 +561,7 @@ class CampaignPage(QWidget):
         if new == (getattr(self.ctx.store.project.analysis, 'campaign', None) or {}):
             self._sync_fields()
             return False
-
-        def fn(p):
-            p.analysis.campaign = new
-        self.ctx.store.edit('analysis', fn, f'Simulation campaign · {text}')
-        return True
+        return self.edit_settings(new, f'Simulation campaign · {text}')
 
     def _set(self, text, **kw) -> bool:
         if self._syncing:
@@ -697,10 +656,13 @@ class CampaignPage(QWidget):
         if d:
             self.set_out_dir(d)
 
+    def sync_settings(self):
+        self._sync_fields()
+
     def _sync_fields(self):
         st = self.settings
         p = self.ctx.store.project
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             self.name_edit.setText(st.name)
             self.seeds_edit.setText(', '.join(str(s) for s in st.seeds))
@@ -753,7 +715,7 @@ class CampaignPage(QWidget):
             self.server.set_value(st.server)
             self.out_edit.setText(st.out_dir)
         finally:
-            self._syncing = False
+            self._syncing = was
         self._show_plan()
 
     def _show_plan(self):
@@ -789,174 +751,106 @@ class CampaignPage(QWidget):
             _cell(t, r, 6, _g(s.wall_s, 0, 's') if s and s.wall_s else '—', True)
 
     # ------------------------------------------------------------------ state
-    def _key(self, p=None):
-        p = p or self.ctx.store.project
-        return json.dumps(SC.settings_of(p).to_dict(), sort_keys=True)
+    def _key(self):
+        return json.dumps(SC.settings_of(self.ctx.store.project).to_dict(), sort_keys=True)
 
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for[1] != self._key()
+    def key(self):
+        # the campaign's design by what it holds (an undo back to it makes the result current again), and the rig
+        return self._key(), self.ctx.store.design_key(self.depends)
 
-    def _on_change(self, *_):
-        if not self.isVisible():
-            self._dirty = True
-            return
-        self._sync_fields()
-        self.refresh()
+    def _theme_changed(self, *_):
+        if not self._shut:
+            self.update()
 
-    def _on_replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.busy = None, None, False
-        self.status_text = ''
-        self._sync_fields()
-        self.refresh()
-
-    def _retheme(self, *_):
-        self.update()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.activate()
-
-    def activate(self):
-        if self._dirty:
-            self._dirty = False
-            self._sync_fields()
-        self.refresh()
-
-    # ------------------------------------------------------------------ jobs
-    def _engine(self):
-        win = self.ctx.window
+    # ------------------------------------------------------------------ the run
+    def engine_for(self, snapshot):
+        win = getattr(self.ctx, 'window', None)
         if win is not None and hasattr(win, '_shared_engine'):
             try:
                 return win._shared_engine()
-            except Exception:                     # noqa: BLE001 — a page without the main window's engine
-                pass
+            except Exception:                     # noqa: BLE001 — the study makes its own engine: logged
+                logging.getLogger(__name__).warning('the window\'s shared engine was not available', exc_info=True)
         return None
 
-    def run(self, plan=None) -> bool:
+    def running_text(self, snapshot):
+        return 'Running…'
+
+    def _refuse(self, why) -> bool:
+        self.status_text = why
+        self.refresh_status()
+        return False
+
+    def run(self, plan=None, quiet=False) -> bool:
+        """Drive, check and analyse: a background job, started only from here (the Run button, or a Copilot plan the
+        user approved)."""
         if self.busy:
             return False
         if isinstance(plan, dict):              # reached from a Copilot plan: only with its approval record
             from ...assistant import copilot as CP
             ok, why = CP.gate(self.ctx.store.project, plan, 'campaign', self.settings.to_dict())
             if not ok:
-                self.status_text = why
-                self.refresh()
-                return False
+                return self._refuse(why)
         win = self.ctx.window
         other = win.carla_user('campaign') if win is not None and hasattr(win, 'carla_user') else ''
         if other:                                     # one client steps a synchronous CARLA world
-            self.status_text = other
-            self.refresh()
-            return False
-        p = self.ctx.store.project
-        st = self.settings
-        key = (p, self._key(p))
-        runner, detector, extra = self.runner, self.detector, self.cancel_when
-        eng = self._engine()
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Running…'
+            return self._refuse(other)
+        return super().run(quiet)
 
-        def work(progress, cancel):
-            def stop():
-                return cancel() or (extra is not None and extra())
-            return key, SC.run(p, eng, st, progress=progress, cancel=stop, runner=runner, detector=detector)
-        win = self.ctx.window
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Simulation campaign', work, lambda out: self._thread_done(gen, out),
-                             lambda m: self._failed(gen, m))
-        else:
-            def thread():
-                try:
-                    out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                    self.sig.done.emit(gen, out)
-                except Exception as e:             # noqa: BLE001
-                    try:
-                        self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                    except RuntimeError:
-                        pass
-            threading.Thread(target=thread, daemon=True).start()
-            ok = True
-        if not ok:
-            self.busy = False
-            self.status_text = 'Another campaign is running.'
-        self.refresh()
-        return ok
+    def compute(self, snapshot, engine, progress, cancel):
+        extra = self.cancel_when
 
-    def cancel(self):
-        win = self.ctx.window
-        j = getattr(win, '_jobs', {}).get(JOB) if win is not None else None
-        if j is not None:
-            j['cancel'].set()
-        elif self.busy:
-            self._gen += 1
-            self.busy = False
-            self.status_text = 'Cancelled'
-            self.refresh()
+        def stop():
+            return cancel() or (extra is not None and extra())
+        return SC.run(snapshot, engine, SC.settings_of(snapshot), progress=progress, cancel=stop,
+                      runner=self.runner, detector=self.detector)
 
-    def _progress(self, gen, f, text):
-        if gen == self._gen and text:
-            self.status.setText(f'{f * 100:.0f} % · {text}')
+    def describe(self, res):
+        n_ok = sum(s.status in ('ok', 'reused') for s in res.states.values())
+        return (f'{n_ok} of {len(res.plan.drives)} drives, analysed in {res.seconds:.0f} s' +
+                ('' if res.complete else ' (incomplete: Run resumes)'))
 
-    def _thread_done(self, gen, out):
-        if gen != self._gen:
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if text and gen == self._gen and not self._gone():
+            self.status.setText(f'{frac * 100:.0f} % · {text}')
+
+    def _done(self, gen, key, variant, res):
+        live = gen == self._gen and not self._gone()
+        super()._done(gen, key, variant, res)
+        if not live:
             return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
         if res is None:
             self.status_text = 'Cancelled: what was driven and checked is kept; Run resumes.'
-            self._sync_fields()
-            self.refresh()
-            return
-        if key[0] is not self.ctx.store.project:
-            self.refresh()
-            return
-        self.result, self._for = res, key
-        n_ok = sum(s.status in ('ok', 'reused') for s in res.states.values())
-        self.status_text = (f'{n_ok} of {len(res.plan.drives)} drives, analysed in {res.seconds:.0f} s' +
-                            ('' if res.complete else ' (incomplete: Run resumes)'))
-        self.ctx.store.project.add_log('campaign', f'{res.settings.name}: {n_ok} drives')
-        self.ctx.msg(f'Simulation campaign · {self.status_text}', 5000)
-        self._sync_fields()
-        self.refresh()
+        else:
+            n_ok = sum(s.status in ('ok', 'reused') for s in res.states.values())
+            self.ctx.store.project.add_log('campaign', f'{res.settings.name}: {n_ok} drives')
+            self.ctx.msg(f'Simulation campaign · {self.status_text}', 5000)
+        self._sync_fields()                       # the drives' table: what is driven now
+        self.refresh_status()
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
+    def cancel(self) -> bool:
+        did = super().cancel()
+        if did:
+            self.status_text = 'Cancelled: what was driven and checked is kept; Run resumes.'
+            self.refresh_status()
+        return did
 
-    def export(self, folder=None) -> list:
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the campaign into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(SC.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the campaign to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(SC.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
     def summary(self) -> dict | None:
         return SC.summary(self.result) if self.result is not None else None
 
     # ------------------------------------------------------------------ showing the result
-    def refresh(self):
+    def refresh_status(self):
+        super().refresh_status()
         self.b_run.setEnabled(not self.busy)
-        self.b_cancel.setVisible(self.busy)
         self.b_export.setEnabled(self.result is not None and not self.busy)
-        txt = self.status_text
-        if self.stale and not self.busy:
-            txt = (txt + ' · ' if txt else '') + 'The design changed since the run: Run again (done drives are kept).'
-        if self.result is None and not txt:
-            txt = EMPTY
-        self.status.setText(txt)
+        if self.result is None and not self.status_text:
+            self.status.setText(EMPTY)
+
+    def show_result(self, res):
         self._show()
 
     def _show(self):

@@ -1,0 +1,17 @@
+# Optional checks before a commit (CONTRIBUTING.md):   pip install pre-commit && pre-commit install
+# pre-commit passes each hook only the files staged for the commit, so the whitespace fixers touch what you changed
+# and nothing else. Do not run `pre-commit run --all-files`: the code base is deliberately not reformatted.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.4
+    hooks:
+      - id: ruff-check              # the baseline rules of [tool.ruff] in pyproject.toml; no --fix, no formatter
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: end-of-file-fixer
+        exclude: &generated ^(site/|branding/|vantage/resources/|tests/fake_carla/|tests/fake_sumo/)|\.(svg|json|patch)$
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]      # two trailing spaces are a line break in Markdown
+        exclude: *generated

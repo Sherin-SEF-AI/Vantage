@@ -281,7 +281,7 @@ def _ssl_context():
     try:                            # bundles do not always find the system certificates; certifi does
         import certifi
         ctx.load_verify_locations(certifi.where())
-    except Exception:               # noqa: BLE001
+    except (ImportError, OSError):  # certifi is optional (and its file may be unreadable): the system store is used
         pass
     return ctx
 
@@ -378,7 +378,7 @@ def opencl_available() -> bool:
     try:
         import cv2
         return bool(cv2.ocl.haveOpenCL())
-    except Exception:               # noqa: BLE001
+    except Exception:               # noqa: BLE001 — no OpenCV, or a build without OpenCL: the CPU back end is used
         return False
 
 

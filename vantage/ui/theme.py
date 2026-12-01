@@ -265,6 +265,16 @@ def load_fonts():
                 QFontDatabase.addApplicationFont(os.path.join(fdir, fn))
 
 
+def _register_with_core():
+    """core.automation.ensure_app (the watch loop's Qt application) loads the fonts through this module once it is
+    imported: the UI registers itself with core, core never imports the UI."""
+    from ..core import automation
+    automation.register_font_loader(load_fonts)
+
+
+_register_with_core()
+
+
 def mono(px=12, weight=None) -> QFont:
     f = QFont('IBM Plex Mono')
     f.setPixelSize(THEME.px(px))

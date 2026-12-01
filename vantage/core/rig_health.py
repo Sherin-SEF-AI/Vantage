@@ -19,6 +19,7 @@ a video file, or ``synthetic`` / ``synthetic:FPS`` for frames of the parking sce
 from __future__ import annotations
 
 import collections
+import logging
 import math
 import threading
 import time
@@ -235,7 +236,8 @@ def planned_offsets(project, variant=None) -> dict:
     try:
         from . import timing as TM
         plan = TM.plan(project, variant)
-    except Exception:                        # a project the plan cannot read: judged without one
+    except Exception:                        # noqa: BLE001 — a project the plan cannot read: judged without one
+        logging.getLogger(__name__).debug('rig health: no sync plan', exc_info=True)
         return {}
     return {e['tag']: (float(e['trigger_ms']), float(e['cycle_ms'])) for e in plan.cams
             if e.get('trigger_ms') is not None and e.get('cycle_ms') and e.get('alignment') != 'drifts'}
@@ -410,8 +412,11 @@ class SyntheticSource:
             if cb is not None:
                 try:
                     cb(f, t)
-                except Exception:
-                    pass
+                except Exception:               # noqa: BLE001 — a consumer's error must not stop the stream
+                    if not getattr(self, '_cb_failed', False):          # (said once, not per frame)
+                        self._cb_failed = True
+                        logging.getLogger(__name__).warning('a frame callback failed; frames keep coming',
+                                                            exc_info=True)
             nxt += period
             delay = nxt - time.monotonic()
             if delay < -period:                                  # fell behind: do not burst to catch up

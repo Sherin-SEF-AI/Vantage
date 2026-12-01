@@ -188,6 +188,8 @@ def _framed(p, v) -> bool:
     try:
         return bool(FR.synthesise(p, variant=v).members)
     except Exception:                          # noqa: BLE001 — no frame: nothing to export
+        import logging
+        logging.getLogger(__name__).debug('frame synthesis failed: the frame export is not offered', exc_info=True)
         return False
 
 

@@ -15,6 +15,8 @@ from test_gui import app, win, pump, settle, vp_of, screen_of   # noqa: F401  (f
 from vantage.ui.navigation import EL_MAX, EL_MIN, orbit_about
 from vantage.ui.viewport3d import OrbitCam
 
+pytestmark = pytest.mark.gui
+
 NOMOD = Qt.KeyboardModifier.NoModifier
 LEFT, MID = Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton
 

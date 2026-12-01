@@ -1,0 +1,28 @@
+name: Feature request
+description: Something Vantage should do, or do differently
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The task on your rig or in your project that Vantage does not help with today. A concrete case is worth more than a general idea.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How it could work - the page, the command-line flag, the export. Say what the result should be checked against, if you know (a datasheet, a standard, a measurement).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do instead today
+      description: A workaround, another tool, a spreadsheet.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Sensors, vehicle, file formats, simulator or software stack involved.

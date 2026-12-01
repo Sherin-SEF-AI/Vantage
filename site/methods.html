@@ -59,10 +59,20 @@
     <a href="#occlusion">Occlusion by the body</a>
     <a href="#perception">Perception range</a>
     <a href="#critical">Critical targets and envelopes</a>
+    <a href="#effective-resolution">Effective resolution</a>
+    <a href="#motion-and-shutter">Motion and shutter</a>
+    <a href="#extent-occlusion">Extent occlusion</a>
+    <a href="#traffic-occlusion">Traffic occlusion</a>
     <p>Lidar and radar</p>
     <a href="#lidar">Lidar beams and points</a>
     <a href="#radar">Radar range and the fascia</a>
     <a href="#glass">Cameras behind glass</a>
+    <a href="#lidar-scan-patterns">Lidar scan patterns</a>
+    <a href="#fmcw">FMCW lidar</a>
+    <a href="#imaging-radar">4D imaging radar</a>
+    <p>Thermal and event cameras</p>
+    <a href="#thermal">Thermal cameras at night</a>
+    <a href="#event">Event sensors</a>
     <p>Environment</p>
     <a href="#weather">Weather and night</a>
     <a href="#sun">Sun position</a>
@@ -72,16 +82,31 @@
     <p>Rig</p>
     <a href="#timing">Sync, triggers and blur</a>
     <a href="#gnss">GNSS and the pose budget</a>
+    <a href="#compute">Compute platforms and links</a>
+    <a href="#trigger-fw">Trigger firmware</a>
+    <a href="#edge">The edge watchdog</a>
+    <a href="#framing">Extrusion framing</a>
+    <a href="#fea">Modal analysis</a>
+    <a href="#aero">Drag and vortex shedding</a>
+    <a href="#cleaning">Cleaning and de-icing</a>
     <p>Calibration</p>
     <a href="#calib">Unit lens calibration</a>
     <a href="#joint">Installation check: joint solve</a>
     <a href="#observability">Calibration observability</a>
     <a href="#lidar-calib">Lidar–camera calibration</a>
+    <a href="#thermal-intrinsics">Intrinsics against temperature</a>
     <p>Data and studies</p>
     <a href="#formats">Dataset calibration files</a>
     <a href="#experiments">Designed experiments</a>
+    <a href="#usd">OpenUSD rig export</a>
+    <a href="#sotif">SOTIF and the ODD bound</a>
+    <a href="#public-rigs">Public rigs: KITTI, nuScenes</a>
     <p>Recordings</p>
     <a href="#recording-checks">Recording checks</a>
+    <p>Simulation and replay</p>
+    <a href="#neural-replay">Neural log replay</a>
+    <a href="#relight">Relighting</a>
+    <a href="#ego-composite">Your body in simulator images</a>
     <p>Reference</p>
     <a href="#datasheets">e-con lens datasheets</a>
     <a href="#references">References</a>
@@ -155,13 +180,15 @@ python -m vantage.validation report/ --quick --models lens,weather
 python -m vantage.validation --list                  # the checks, their references and tolerances</code></pre>
     <p>It writes <code>validation.html</code> (a standalone page with the figures), <code>validation.json</code>
       (every number), <code>validation.csv</code> (a row per check) and <code>figures/*.svg</code>, and exits 0 when
-      every check passes and 6 when one fails, so it can gate a build. A full run takes about a minute;
-      <code>--quick</code> uses fewer Monte Carlo trials (same tolerances) for a smoke run.</p>
+      every check passes and 6 when one fails, so it can gate a build. A full run takes a few minutes;
+      <code>--quick</code> uses fewer Monte Carlo trials (same tolerances) for a smoke run of one to two minutes, and
+      <code>--models</code> runs only the models named.</p>
     <p><b>Kinds of reference.</b> A closed form written out again in the check (not imported from the model); another
       library's implementation of the same model (OpenCV's pinhole and fisheye projections, scipy's root finders,
       rotations and binomial intervals); a published table or worked example (ITU-R P.838-3's Table 5, ITU-R P.1814's
       tables, UN R112's test points, Meeus's and the SPA paper's examples); a measurement (e-con's stated fields of
-      view, a measured painted bumper plate); brute force (exact ray casting against every triangle, a dense march along
+      view, a measured painted bumper plate, a maker's measured heater warm-ups); the published calibration of a real
+      rig (<a href="#public-rigs">KITTI and nuScenes</a>); brute force (exact ray casting against every triangle, a dense march along
       every line of sight, every lidar beam cast); or Monte Carlo with the machinery that solves real captures.</p>
     <p><b>Statistics.</b> Monte Carlo checks compare an estimated spread with a prediction. A standard deviation
       estimated from <i>n</i> trials scatters by about 1/√(2(<i>n</i> − 1)) in its logarithm, so these checks pass when
@@ -173,7 +200,7 @@ python -m vantage.validation --list                  # the checks, their referen
       them (the as-built check and the drive-log check compare a recording with the plan). The suite shows that each
       model computes what this page says it computes, within the stated tolerance, for the cases it builds.</p>
     <!-- validation:summary -->
-<table class="val"><caption>119 of 119 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); the full <a href="validation/validation.html">validation report</a>.</caption><tr><th>Model</th><th>Checks</th><th>Passed</th></tr><tr><td><a href="#lens">Lens projection</a></td><td>7</td><td>7</td></tr>
+<table class="val"><caption>151 of 151 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); the full <a href="validation/validation.html">validation report</a>.</caption><tr><th>Model</th><th>Checks</th><th>Passed</th></tr><tr><td><a href="#lens">Lens projection</a></td><td>7</td><td>7</td></tr>
 <tr><td><a href="#coverage">Ground coverage and pixel density</a></td><td>3</td><td>3</td></tr>
 <tr><td><a href="#occlusion">Occlusion by the body</a></td><td>3</td><td>3</td></tr>
 <tr><td><a href="#perception">Perception range</a></td><td>3</td><td>3</td></tr>
@@ -194,6 +221,12 @@ python -m vantage.validation --list                  # the checks, their referen
 <tr><td><a href="#formats">Dataset calibration files</a></td><td>7</td><td>7</td></tr>
 <tr><td><a href="#experiments">Designed experiments and sensitivity</a></td><td>4</td><td>4</td></tr>
 <tr><td><a href="#recording-checks">Recording checks: frozen cameras and capture skew</a></td><td>2</td><td>2</td></tr>
+<tr><td><a href="#public-rigs">Public real rigs: KITTI and nuScenes</a></td><td>10</td><td>10</td></tr>
+<tr><td><a href="#effective-resolution">Effective resolution: slant, distortion terms and MTF</a></td><td>7</td><td>7</td></tr>
+<tr><td><a href="#motion-and-shutter">Motion and shutter: image velocity, blur and rolling-shutter skew</a></td><td>5</td><td>5</td></tr>
+<tr><td><a href="#lidar-scan-patterns">Lidar scan patterns: rings, rosettes and rasters</a></td><td>3</td><td>3</td></tr>
+<tr><td><a href="#extent-occlusion">Extent-based occlusion of objects</a></td><td>3</td><td>3</td></tr>
+<tr><td><a href="#traffic-occlusion">Traffic occlusion: neighbours as occluders</a></td><td>2</td><td>2</td></tr>
 <tr><td><a href="#thermal">Thermal LWIR cameras and the night photon budget</a></td><td>5</td><td>5</td></tr>
 <tr><td><a href="#event">Event sensors</a></td><td>3</td><td>3</td></tr>
 <tr><td><a href="#fmcw">FMCW lidar: Doppler, sun and cross-talk</a></td><td>4</td><td>4</td></tr>
@@ -210,6 +243,7 @@ python -m vantage.validation --list                  # the checks, their referen
 <tr><td><a href="#thermal-intrinsics">Intrinsics against temperature</a></td><td>3</td><td>3</td></tr>
 <tr><td><a href="#sotif">SOTIF: stopping distance and the ODD bound</a></td><td>2</td><td>2</td></tr>
 <tr><td><a href="#cleaning">Cleaning and de-icing</a></td><td>3</td><td>3</td></tr>
+<tr><td><a href="#compute">Compute platforms: camera links and CSI-2</a></td><td>2</td><td>2</td></tr>
 </table>
 <!-- /validation:summary -->
 
@@ -258,11 +292,11 @@ python -m vantage.validation --list                  # the checks, their referen
     </dl>
     <h4>Validation</h4>
     <!-- validation:lens -->
-<table class="val"><caption>7 of 7 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#lens">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>7 of 7 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#lens">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#lens.inverse">Image height inverts back to the angle</a><br><code>lens.inverse</code></td><td>the identity: θ(r) is the inverse of r(θ) (closed form, or Newton&#x27;s method for Kannala–Brandt)</td><td>4.7e-13 degrees</td><td>1e-06 degrees</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#lens.derivative">Radial sampling dr/dθ</a><br><code>lens.derivative</code></td><td>a central difference of r(θ) with step 10⁻⁶ rad</td><td>1.9e-09 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#lens.opencv_pinhole">Rectilinear lenses against OpenCV&#x27;s pinhole projection</a><br><code>lens.opencv_pinhole</code></td><td>OpenCV cv2.projectPoints (no distortion); OpenCV pixel centres are at integers, Vantage&#x27;s at i + ½</td><td>1e-12 px</td><td>1e-06 px</td><td class="ok">✓ pass</td></tr>
-<tr><td><a href="validation/validation.html#lens.opencv_fisheye">Kannala–Brandt lenses against OpenCV&#x27;s fisheye model</a><br><code>lens.opencv_fisheye</code></td><td>OpenCV cv2.fisheye.projectPoints: θ_d = θ(1 + k1θ² + k2θ⁴ + k3θ⁶ + k4θ⁸), the same model</td><td>2.1e-12 px</td><td>1e-06 px</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#lens.opencv_fisheye">Kannala–Brandt lenses against OpenCV&#x27;s fisheye model</a><br><code>lens.opencv_fisheye</code></td><td>OpenCV cv2.fisheye.projectPoints: θ_d = θ(1 + k1θ² + k2θ⁴ + k3θ⁶ + k4θ⁸), the same model</td><td>1.6e-12 px</td><td>1e-06 px</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#lens.opencv_undistort">Pixel to ray against OpenCV&#x27;s fisheye undistortion</a><br><code>lens.opencv_undistort</code></td><td>OpenCV cv2.fisheye.undistortPoints (iterated to 10⁻¹⁴)</td><td>1.5e-06 degrees</td><td>0.0001 degrees</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#lens.builtin_fov">Built-in lenses reproduce their makers&#x27; stated field of view</a><br><code>lens.builtin_fov</code></td><td>the FOV each maker publishes for its lens (H, V, D: e-con Systems, Leopard Imaging, D3 Embedded, Sekonix)</td><td>0.434 degrees</td><td>0.5 degrees</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#lens.density">Pixel density on a target facing the camera</a><br><code>lens.density</code></td><td>the projected area of a small square, by the shoelace formula</td><td>3.7e-06 relative</td><td>0.001 relative</td><td class="ok">✓ pass</td></tr>
@@ -305,7 +339,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </dl>
     <h4>Validation</h4>
     <!-- validation:coverage -->
-<table class="val"><caption>3 of 3 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#coverage">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#coverage">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#coverage.nadir_pyramid">A rectilinear camera looking straight down at a plate</a><br><code>coverage.nadir_pyramid</code></td><td>the pyramid of a pinhole camera cut by a plane, written out in the check</td><td>5.4e-08 relative</td><td>0.001 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#coverage.oblique_footprint">An aimed and rolled camera&#x27;s footprint on a plate</a><br><code>coverage.oblique_footprint</code></td><td>the image corners&#x27; rays intersected with the plane, written out in the check</td><td>5.9e-08 relative</td><td>0.001 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#coverage.fisheye_cone">A fisheye&#x27;s image circle on a plate is a disc</a><br><code>coverage.fisheye_cone</code></td><td>the cone of the image circle cut by the plane, written out in the check</td><td>5.9e-08 relative</td><td>0.001 relative</td><td class="ok">✓ pass</td></tr>
@@ -337,10 +371,10 @@ python -m vantage.validation --list                  # the checks, their referen
     </div>
     <h4>Validation</h4>
     <!-- validation:occlusion -->
-<table class="val"><caption>3 of 3 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#occlusion">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
-<tr><td><a href="validation/validation.html#occlusion.cube_vs_rays">Cube maps against exact ray casting</a><br><code>occlusion.cube_vs_rays</code></td><td>Möller–Trumbore ray–triangle intersection against every occluder triangle, written for the check</td><td>0.00196 share of directions</td><td>0.005 share of directions</td><td class="ok">✓ pass</td></tr>
-<tr><td><a href="validation/validation.html#occlusion.cube_depth">Cube-map depth against exact ray casting</a><br><code>occlusion.cube_depth</code></td><td>Möller–Trumbore ray–triangle intersection against every occluder triangle, written for the check</td><td>0.00094 share of texels</td><td>0.005 share of texels</td><td class="ok">✓ pass</td></tr>
-<tr><td><a href="validation/validation.html#occlusion.ground_visibility">Which ground points a camera sees past the body</a><br><code>occlusion.ground_visibility</code></td><td>Möller–Trumbore ray–triangle intersection along the line of sight, written for the check</td><td>0.00079 share of points</td><td>0.005 share of points</td><td class="ok">✓ pass</td></tr>
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#occlusion">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#occlusion.cube_vs_rays">Cube maps against exact ray casting</a><br><code>occlusion.cube_vs_rays</code></td><td>Möller–Trumbore ray–triangle intersection against every occluder triangle, written for the check</td><td>0.00187 share of directions</td><td>0.005 share of directions</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#occlusion.cube_depth">Cube-map depth against exact ray casting</a><br><code>occlusion.cube_depth</code></td><td>Möller–Trumbore ray–triangle intersection against every occluder triangle, written for the check</td><td>0 share of texels</td><td>0.005 share of texels</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#occlusion.ground_visibility">Which ground points a camera sees past the body</a><br><code>occlusion.ground_visibility</code></td><td>Möller–Trumbore ray–triangle intersection along the line of sight, written for the check</td><td>0.00074 share of points</td><td>0.005 share of points</td><td class="ok">✓ pass</td></tr>
 </table>
 <!-- /validation:occlusion -->
     <p><b>Limits.</b> Hidden or not is decided to the texel: the cube's silhouettes lie within about 0.6° of the exact
@@ -381,7 +415,7 @@ python -m vantage.validation --list                  # the checks, their referen
       must also keep its contrast and, at night, enough light (<a href="#weather">Weather and night</a>).</p>
     <h4>Validation</h4>
     <!-- validation:perception -->
-<table class="val"><caption>3 of 3 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#perception">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#perception">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#perception.pinhole_pixels">Object pixels through a pinhole lens</a><br><code>perception.pinhole_pixels</code></td><td>the pinhole projection of a fronto-parallel segment, f·H/Z with Z the depth along the axis</td><td>0 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#perception.fisheye_pixels">Object pixels through a fisheye follow its local sampling</a><br><code>perception.fisheye_pixels</code></td><td>the first-order local magnification of the lens at the object&#x27;s direction</td><td>0.00103 relative</td><td>0.02 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#perception.far_range">Perception range of a pinhole camera</a><br><code>perception.far_range</code></td><td>the pinhole relation f·H/Z = min_px solved for Z</td><td>5.6e-16 relative</td><td>0.001 relative</td><td class="ok">✓ pass</td></tr>
@@ -407,13 +441,254 @@ python -m vantage.validation --list                  # the checks, their referen
       to 0.01° or 0.1 mm. The joint check tries all six axes at once on the 3⁶ = 729-pose grid of (−, 0, +) offsets.</p>
     <h4>Validation</h4>
     <!-- validation:critical -->
-<table class="val"><caption>2 of 2 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#critical">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#critical">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#critical.pinhole_pixels">Critical-target pixels through a pinhole lens</a><br><code>critical.pinhole_pixels</code></td><td>the pinhole projection, written out in the check</td><td>1.3e-15 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#critical.pinhole_envelope">Mounting envelopes of a pinhole camera</a><br><code>critical.pinhole_envelope</code></td><td>the angles of the target&#x27;s edges against the half field, and f·h / min_px, written out in the check</td><td>0.00656 degrees</td><td>0.02 degrees</td><td class="ok">✓ pass</td></tr>
 </table>
 <!-- /validation:critical -->
     <p><b>Limits.</b> Single-axis limits do not add up to a joint tolerance (the joint grid checks the corners, not the
       whole box); the targets' typical sizes are stated where they are set (presets), and every figure is editable.</p>
+
+    <h2 id="effective-resolution">Effective resolution: slant, distortion terms and MTF</h2>
+    <p><b>What it computes.</b> The coverage analysis gives one pixel density per ground cell: the pixels per
+      centimetre on a small target that faces the camera. This study reports beside it what the pixels resolve on a
+      surface seen at a slant (along and across the ground, and on an upright surface at a set height, 0.5 m by
+      default) and what is left once the lens and the pixel aperture are counted (the system MTF against the sensor's
+      Nyquist frequency). No figure of the coverage analysis changes. Modules: <code>core/resolution.py</code>,
+      <code>core/lens.py</code> (<code>Intrinsics.jacobian</code>).</p>
+    <div class="eq">
+      density along <b>t</b> = |<i>J</i> <b>t</b>| / 100 px/cm,&nbsp;&nbsp;
+      area density = √|det [<i>J</i> <b>t</b><sub>1</sub>, <i>J</i> <b>t</b><sub>2</sub>]| / 100,&nbsp;&nbsp;
+      <i>J</i> = ∂(<i>u</i>, <i>v</i>)/∂(<i>X</i>, <i>Y</i>, <i>Z</i>)
+      <span class="w"><i>J</i> is the 2 × 3 Jacobian of the projection at the point, in the camera's optical frame,
+        derived from the lens model itself; <b>t</b><sub>1</sub>, <b>t</b><sub>2</sub> are unit tangents of the
+        surface: on the ground, along and across the viewing direction; on an upright surface, across and straight
+        up. Nothing is estimated with a cosine, so the figures hold at a fisheye's edge.</span>
+    </div>
+    <div class="eq">
+      ∂<i>u</i>/∂<i>X</i> = <i>g</i> <i>e</i><sub>x</sub>² + <i>q</i> <i>e</i><sub>y</sub>²,&nbsp;
+      ∂<i>u</i>/∂<i>Y</i> = (<i>g</i> − <i>q</i>) <i>e</i><sub>x</sub> <i>e</i><sub>y</sub>,&nbsp;
+      ∂<i>u</i>/∂<i>Z</i> = <i>k</i> <i>e</i><sub>x</sub>;&nbsp;&nbsp;
+      <i>g</i> = <i>r</i>′(θ) <i>Z</i> / (<i>p</i> <i>R</i>²),&nbsp;
+      <i>q</i> = <i>r</i>(θ) / (<i>p</i> ρ),&nbsp;
+      <i>k</i> = −<i>r</i>′(θ) ρ / (<i>p</i> <i>R</i>²)
+      <span class="w">For a radially symmetric lens with image height <i>r</i>(θ) in millimetres, pixel pitch
+        <i>p</i>, ρ = √(<i>X</i>² + <i>Y</i>²), <i>R</i>² = ρ² + <i>Z</i>² and <b>e</b> = (<i>X</i>, <i>Y</i>)/ρ; the
+        <i>v</i> row is the same with x and y exchanged (times <i>f</i><sub>y</sub>/<i>f</i><sub>x</sub>). For a
+        pinhole camera of focal length <i>f</i> pixels at height <i>h</i>, a ground point at depth <i>Z</i> straight
+        ahead has <i>f h</i>/<i>Z</i>² pixels per metre along the ground and <i>f</i>/<i>Z</i> across it, whatever
+        the pitch: the density along the ground falls with the square of the distance.</span>
+    </div>
+    <p><b>Distortion terms of a rectilinear lens.</b> A rectilinear lens may carry OpenCV's radial and tangential
+      terms (<i>k</i><sub>1</sub>, <i>k</i><sub>2</sub>, <i>p</i><sub>1</sub>, <i>p</i><sub>2</sub>,
+      <i>k</i><sub>3</sub>), the plumb-bob model of Brown (1971). Projection applies it; the inverse is Newton's
+      method on both image coordinates, stopped when the pixel is reproduced to 10⁻¹² of the focal length. A radial
+      polynomial fitted to an image stops rising at some angle (about 51° for KITTI's lenses); the lens's field ends
+      half a degree before it, and a pixel no ray reaches is marked as outside the field.</p>
+    <div class="eq">
+      MTF(ν) = MTF<sub>diff</sub> · MTF<sub>pixel</sub> · MTF<sub>defocus</sub> · MTF<sub>motion</sub> · MTF<sub>lens</sub>;&nbsp;&nbsp;
+      MTF<sub>diff</sub> = (2/π)(acos <i>s</i> − <i>s</i>√(1 − <i>s</i>²)),&nbsp; <i>s</i> = ν λ <i>N</i>;&nbsp;&nbsp;
+      MTF<sub>pixel</sub> = |sin(π ν <i>w</i>)/(π ν <i>w</i>)|
+      <span class="w">ν is the spatial frequency on the sensor, λ the wavelength, <i>N</i> the f-number (the
+        diffraction term is zero from ν = 1/(λ<i>N</i>): Goodman), <i>w</i> the fill factor times the pixel pitch.
+        Defocus is the transform of a uniform blur disc, |2 J<sub>1</sub>(π <i>b</i> ν)/(π <i>b</i> ν)|, with the
+        thin-lens blur circle <i>b</i> = (<i>f</i>²/<i>N</i>) |<i>d</i> − <i>s</i>| / (<i>d</i> (<i>s</i> −
+        <i>f</i>)) for an object at <i>d</i> and focus at <i>s</i>; an optional motion smear of <i>m</i> is
+        |sin(π ν <i>m</i>)/(π ν <i>m</i>)| (Boreman); a datasheet MTF figure at Nyquist, where the library holds
+        one, is a Gaussian roll-off exp(−(ν/ν<sub>e</sub>)²) fitted to it. MTF50 and MTF10 are the lowest
+        frequencies at which the product falls to 50 % and 10 %. The MTF-limited density is the pixel density times
+        min(1, ν<sub>50</sub>/ν<sub>Nyquist</sub>), with ν<sub>Nyquist</sub> = 1/(2<i>p</i>).</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> Each camera's result lists every input with its status. The pixel pitch is
+      the module's. The f-number is the lens's where the library states it, otherwise f/2.0, marked assumed. The
+      wavelength is assumed from the sensor's band (0.55 µm visible, 0.85 µm NIR, 10 µm LWIR) and the fill factor is
+      assumed 1. No datasheet in the library states a focus distance: the lens's stated focus range is read as a
+      depth of field, which puts the focus at 2·near·far/(near + far) (twice the near limit when the far limit is
+      infinity); a lens without a stated range has no defocus term. For the sample's camera (3 µm pixels, f/2,
+      0.55 µm) the diffraction cut-off is 909 cycles/mm and Nyquist 167; in focus the system keeps 49 % at Nyquist,
+      MTF50 is at 98 % of Nyquist and MTF10 at 171 %. On the sample project 100 % of the ROI reaches 3 px/cm on a
+      target facing the camera, 45 % along the ground, 97 % on a vertical surface 0.5 m up and 92 % once the MTF is
+      counted. The full notes are in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/effective-resolution.md">docs/effective-resolution.md</a>.</p>
+    <h4>Validation</h4>
+    <!-- validation:resolution -->
+<table class="val"><caption>7 of 7 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#resolution">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#resolution.ground_foreshortening">Pixel density along and across the ground, and on a wall</a><br><code>resolution.ground_foreshortening</code></td><td>the derivative of u = f·Xc/Zc, v = f·Yc/Zc for a camera at (0, 0, h) with forward axis (cos p, 0, −sin p), worked out by hand in the check (straight ahead: f·h/Zc² along the ground, f/Zc across it)</td><td>2.3e-14 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#resolution.jacobian">The projection&#x27;s Jacobian against finite differences</a><br><code>resolution.jacobian</code></td><td>central finite differences of the projection (step 1 µm)</td><td>1.2e-08 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#resolution.facing_density">The Jacobian on a facing target against the analysis&#x27;s density</a><br><code>resolution.facing_density</code></td><td>the analysis&#x27;s own density formula, itself checked against a projected square (lens.density)</td><td>2.1e-15 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#resolution.mtf_diffraction">Diffraction MTF of a circular aperture</a><br><code>resolution.mtf_diffraction</code></td><td>the overlap area of two discs by numerical quadrature (the incoherent transfer function is the pupil&#x27;s autocorrelation: Goodman)</td><td>4.2e-09 absolute</td><td>1e-06 absolute</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#resolution.mtf_pixel">Pixel-aperture, motion and defocus MTF</a><br><code>resolution.mtf_pixel</code></td><td>the Fourier integral of a box and the Hankel integral of a disc by numerical quadrature (the sinc and 2·J1(x)/x forms: Boreman)</td><td>6.6e-09 absolute</td><td>1e-06 absolute</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#resolution.mtf50">The frequency at MTF50 and MTF10</a><br><code>resolution.mtf50</code></td><td>scipy.optimize.brentq on the product of the closed forms, bracketed from a 20,000-point scan for the first crossing</td><td>2.3e-14 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#resolution.radtan_opencv">Radial and tangential distortion against OpenCV, both ways</a><br><code>resolution.radtan_opencv</code></td><td>OpenCV cv2.projectPoints and cv2.undistortPointsIter with the same K and D (the plumb-bob model of Brown)</td><td>6.4e-10 px</td><td>1e-06 px</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:resolution -->
+    <p><b>Limits.</b> No measured MTF of a real lens is in the library: aberrations beyond diffraction are not
+      modelled (except the roll-off fitted to a datasheet figure), so the MTF figures are an upper bound on what a
+      real lens of that aperture resolves, and the on-axis MTF is used over the whole field. The uniform blur disc
+      overstates the loss when the blur circle is close to the diffraction spot, and it rests on the assumed focus
+      distance. Demosaicing, an optical low-pass filter, sharpening, compression and noise are left out. The ground
+      is the flat plane of the coverage analysis, and a vertical surface takes its ground cell's visibility. The
+      perception studies' own pixel estimate and the 3D view's camera light do not read the distortion terms yet.
+      The checks show that the formulas are what they claim to be and that the code follows them, not that a real
+      lens reaches the diffraction limit or that a unit is focused where the model assumes. The book and paper
+      sources of this section (Goodman, Boreman, Brown) are cited from the author's knowledge of them and were not
+      re-read while it was written: check a section or page number against the source before citing it.</p>
+
+    <h2 id="motion-and-shutter">Motion and shutter: image velocity, blur and rolling-shutter skew</h2>
+    <p><b>What it computes.</b> While the shutter is open the image moves, and a rolling shutter reads its rows one
+      after another. Per camera and ground cell of the ROI the study gives the smear during the exposure at a speed
+      and yaw rate, the pixel density that leaves, the longest exposure and the top speed at which each camera still
+      meets the project's minimum density, and for a rolling shutter the time each row is read, the shear of an
+      upright object and how far an uncompensated lidar point lands off. Module:
+      <code>core/motion_blur.py</code>.</p>
+    <div class="eq">
+      <b>Ṗ</b> = −<i>V</i> <b>x̂</b> − ω <b>ẑ</b> × <b>P</b> = (−<i>V</i> + ω <i>P</i><sub>y</sub>, −ω <i>P</i><sub>x</sub>, 0),&nbsp;&nbsp;
+      (<i>u̇</i>, <i>v̇</i>) = <i>J</i> <i>R</i><sub>cam</sub> <b>Ṗ</b> px/s,&nbsp;&nbsp;
+      <i>s</i> = |(<i>u̇</i>, <i>v̇</i>)| <i>t</i><sub>exp</sub>
+      <span class="w">A point <b>P</b> that stands still in the world, seen from a vehicle driving at <i>V</i> along
+        +x and turning at the yaw rate ω about the rear-axle centre (the frame's origin, so a camera away from it
+        gets its lever arm); <i>J</i> is the projection's Jacobian (the one the
+        <a href="#effective-resolution">effective resolution</a> uses), so nothing is linearised about the image
+        centre. For a pinhole camera this is the classical motion field (Longuet-Higgins and Prazdny 1980):
+        <i>u̇</i> = <i>f</i>(<i>Ẋ</i><sub>c</sub><i>Z</i><sub>c</sub> − <i>X</i><sub>c</sub><i>Ż</i><sub>c</sub>)/<i>Z</i><sub>c</sub>²;
+        on the turning axis the yaw part is <i>u̇</i> = ω(<i>f</i> + <i>u</i>²/<i>f</i>), <i>v̇</i> = ω <i>u v</i>/<i>f</i>,
+        independent of depth. A crossing target adds its own speed across the line of sight; vibration, an RMS
+        angular rate of the camera, is added in quadrature.</span>
+    </div>
+    <div class="eq">
+      density = still × ν(<i>s</i>)/ν(0),&nbsp;&nbsp; MTF<sub>motion</sub>(ν) = |sin(π ν <i>s</i>)/(π ν <i>s</i>)|
+      <span class="w">A straight, even smear of length <i>s</i> has the transfer function of a box (Boreman). It is
+        multiplied into the system MTF of the effective-resolution study, and ν(<i>s</i>) is the frequency where the
+        product falls to that study's criterion (MTF50 by default), capped at Nyquist. The share is tabulated per
+        optics over 44 blur lengths from 0.02 to 400 px and interpolated in log–log; for a long smear it tends to the
+        box alone, MTF50 at 0.6034/<i>s</i> cycles per pixel. The loss is along the smear. Because the image
+        velocity is linear in speed and yaw rate, the longest exposure and the top speed are those at which 90 % of
+        the cells a camera passes when still (and is the analysis's best camera for) still pass.</span>
+    </div>
+    <div class="eq">
+      <i>t</i>(<i>r</i>) = (<i>r</i> − <i>r</i><sub>ref</sub>) <i>T</i>/<i>H</i>,&nbsp;&nbsp;
+      Δ<i>t</i> = Δ<i>r</i> (<i>T</i>/<i>H</i>) / (1 − <i>v̇</i> <i>T</i>/<i>H</i>),&nbsp;&nbsp;
+      skew = |(<i>u̇</i>, <i>v̇</i>) Δ<i>t</i>|<sub>⊥</sub>
+      <span class="w">A rolling shutter with <i>H</i> rows and readout time <i>T</i> reads row <i>r</i> at
+        <i>t</i>(<i>r</i>) after the frame's timestamp (<i>r</i><sub>ref</sub> the middle row by default). An upright
+        object covering Δ<i>r</i> rows has its two ends read Δ<i>t</i> apart; the image's motion in that time, taken
+        across the object's own image direction, is the shear. For a fronto-parallel pole of height
+        <i>H</i><sub>o</sub> at depth <i>Z</i> and a level pinhole camera moving sideways at <i>V</i> it is
+        <i>f</i>² <i>V</i> <i>H</i><sub>o</sub> (<i>T</i>/<i>H</i>)/<i>Z</i>². A lidar point projected as if every
+        row were taken at the timestamp lands |image velocity| · |<i>t</i>(<i>r</i>)| pixels off; the worst over
+        the image is quoted for a static scene at 30 m (Liang et al. 2008 for the effect).</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> The shutter type is the module's; a module that states none is taken as
+      rolling, the worse case. No library module states a readout time: it is the study's setting, the module's own
+      figure when you enter one, or the Sync and timing study's (20 ms unless changed), marked assumed. The exposure
+      is the study's setting or the Sync and timing study's (2 ms), or with a metering scene the exposure the
+      metering study settles on. Assumed constants: 90 % of the cells kept, a 2 px skew limit, a 1.7 m object, a
+      30 m lidar point, a target 0.5 m up crossing at 5 km/h. On the sample at 10 km/h and 0.5 ms, 88 % of the ROI
+      reaches 3 px/cm (92 % standing still); at the default 50 km/h and 2 ms none does. The full notes are in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/motion-and-shutter.md">docs/motion-and-shutter.md</a>.</p>
+    <h4>Validation</h4>
+    <!-- validation:motion -->
+<table class="val"><caption>5 of 5 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#motion">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#motion.flow_translation">Image velocity of a pinhole camera driving straight</a><br><code>motion.flow_translation</code></td><td>u̇ = f·(Ẋc·Zc − Xc·Żc)/Zc², v̇ = f·(Ẏc·Zc − Yc·Żc)/Zc² with the camera coordinates taken along axes written out by hand in the check (Longuet-Higgins and Prazdny 1980)</td><td>5.8e-16 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#motion.flow_yaw">Image velocity while turning</a><br><code>motion.flow_yaw</code></td><td>the rotational field of Longuet-Higgins and Prazdny for a rotation about the image&#x27;s vertical axis; and Ġ = −ω·ẑ × G − V·x̂ put through u̇ = f·(Ẋc·Zc − Xc·Żc)/Zc²</td><td>6.4e-16 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#motion.flow_fisheye">Image velocity through the fisheye lenses, by finite differences</a><br><code>motion.flow_fisheye</code></td><td>the projection of the same points from the vehicle&#x27;s two neighbouring poses (the vehicle moved by hand: a shift along x and a rotation about z), differenced; no Jacobian</td><td>2.4e-07 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#motion.blur_mtf">MTF loss of a motion blur</a><br><code>motion.blur_mtf</code></td><td>the still system MTF times the Fourier integral of a box as long as the smear, by quadrature, and the frequency where the product falls to 0.5 by bisection inside the box&#x27;s first lobe (Boreman: the transfer function of linear motion is a sinc)</td><td>0.00319 relative</td><td>0.005 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#motion.rolling_skew">Rolling-shutter skew of an upright object</a><br><code>motion.rolling_skew</code></td><td>a simulation of the row times: each end of the pole is imaged in the row that is being read when its image crosses that row (a fixed point, iterated), the vehicle moved by hand; the shear is the head&#x27;s displacement against the foot&#x27;s, across the pole&#x27;s image, measured against a global shutter that takes the frame when the pole&#x27;s middle is read</td><td>7.5e-13 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:motion -->
+    <p><b>Limits.</b> The blur is a straight smear at the mid-exposure image velocity: true while the exposure is
+      short against the turn and the vibration period. The vehicle moves on a flat plane and turns about the
+      rear-axle centre, without roll, pitch or side slip. Rows are taken as read top to bottom at an even rate; a
+      sensor mounted upside down shears the other way, and a mode that crops or bins reads faster. The lidar
+      projection error takes the lidar point as measured at the frame's timestamp: a spinning lidar's own sweep adds
+      to it. The still figure is itself an upper bound, since no measured lens MTF is in the library.</p>
+
+    <h2 id="extent-occlusion">Extent-based occlusion of objects</h2>
+    <p><b>What it computes.</b> By default the perception range decides whether a camera sees an object with one ray,
+      the one to the object's centre. With extent occlusion on (it is off by default, per study), the object has its
+      size: a grid of points over it is tested against the same occlusion cube maps, and the detector is given what
+      is left. Modules: <code>core/extent.py</code>, <code>core/perception.py</code>.</p>
+    <div class="eq">
+      visible fraction = samples not hidden / samples,&nbsp;&nbsp;
+      hidden ⇔ depth(<b>d</b>) ≤ |<b>s</b> − <b>c</b>| − (0.02 m + 0.01 |<b>s</b> − <b>c</b>|)
+      <span class="w">The object is an upright rectangle of its class's width and height standing on the ground point,
+        square to the camera's horizontal line of sight. Its samples <b>s</b> are the centres of a regular
+        <code>extent_cols</code> × <code>extent_rows</code> grid (5 × 8 by default; nothing is random). A sample is
+        hidden when the cube map of the camera at <b>c</b> holds a surface nearer than the sample along its direction
+        <b>d</b>, with the coverage analysis's allowance. The visible height in pixels is the object's pixel height
+        times the largest share of one column's samples that is not hidden; the visible width likewise from a row.
+        The object is <i>seen</i> when its bottom and top are inside the image and the lens circle and its visible
+        fraction is at least <code>extent_min_visible</code>, and <i>resolved</i> when its visible height reaches
+        the class's minimum pixels.</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> <code>extent_min_visible</code> = 0.5 is an assumed share of an object a
+      detector needs in view (the share the critical targets ask of a standing target); set your detector's. Objects
+      with nothing near them in the map are answered without sampling, from a pooled copy of the cube map (the
+      nearest depth within 1°, 4° and 12° of every direction); that answer is exact, and the tests compare it with
+      sampling every object. The grid is a midpoint rule: a straight occluder edge puts the visible fraction within
+      half a cell of the exact share (6 % of the height with 8 rows, 10 % of the width with 5 columns), plus the
+      cube map's texel (0.45° at a face centre). On the sample the sector verdicts and ranges are the same both
+      ways; 4 car cells and 26 traffic-sign cells next to the body change. The full notes, with what changes on each
+      reference rig, are in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/extent-occlusion.md">docs/extent-occlusion.md</a>.</p>
+    <h4>Validation</h4>
+    <!-- validation:extent -->
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#extent">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#extent.wall_lower_part">A wall hiding the lower part of an object: visible fraction and height</a><br><code>extent.wall_lower_part</code></td><td>similar triangles: the wall&#x27;s top at height hw and distance dw hides the object at distance D below z* = hc + (hw − hc)·D/dw; the visible fraction is (H − z*)/H and its pixel height f·(H − z*)/D</td><td>0.035 share of the object</td><td>0.05 share of the object</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#extent.pole_width">A pole in front of an object: the hidden share of its width</a><br><code>extent.pole_width</code></td><td>similar triangles: a pole of width wp at distance dp and offset e hides the strip [(e − wp/2)·D/dp, (e + wp/2)·D/dp] of the object&#x27;s plane; the hidden share is its overlap with the width</td><td>0.049 share of the object</td><td>0.085 share of the object</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#extent.samples_ray_cast">Every sample against an exact ray cast, among boxes</a><br><code>extent.samples_ray_cast</code></td><td>each sample&#x27;s segment from the camera tested against every triangle of the boxes (Möller and Trumbore)</td><td>0.00671 share of samples</td><td>0.02 share of samples</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:extent -->
+    <p><b>Limits.</b> Only occlusion is sampled: an object partly outside the image or the lens circle is judged by
+      its bottom and top, as before. The object is flat and square to the camera (a car seen from a corner shows
+      more than its width). The visible height is the tallest visible column's and the visible parts need not be
+      joined. One threshold stands for the detector; a real detector's recall falls gradually with the hidden share,
+      which the rig perception study measures on recordings. The thermal study and the foundation range's geometric
+      baseline keep the centre ray.</p>
+
+    <h2 id="traffic-occlusion">Traffic occlusion: neighbours as occluders</h2>
+    <p><b>What it computes.</b> What the rig still sees with other vehicles around it. Five fixed scenes (a car
+      ahead at a time gap, a truck alongside, a bus crossing at a junction, parked cars along the kerb, stop-and-go)
+      and the project's own neighbours stand around the car as boxes; per scene the study reports the ground still
+      seen, the range per object class and sector, and what each camera and lidar keeps, each against the empty
+      road. Module: <code>core/traffic_occlusion.py</code>.</p>
+    <p>A neighbour is a box of its class's typical size standing on the ground (car 4.5 × 1.85 × 1.5 m, truck
+      8.0 × 2.5 × 3.2 m, bus 11.0 × 2.55 × 3.2 m). It goes into each camera's and lidar's occlusion cube map the
+      way a sensor housing does: an exact ray test of the box at the centre of every texel inside its footprint,
+      merged into the map with the nearer surface kept. Everything else is the app's own code looking into those
+      maps: the coverage analysis's ground test, the <a href="#perception">perception range</a> in clear weather and
+      the lidar's line-of-sight test. Objects behind neighbours are judged by their
+      <a href="#extent-occlusion">extent</a> (on by default here), and the empty-road figures are computed the same
+      way, so a loss is the neighbours' doing alone.</p>
+    <div class="eq">
+      <b>T</b>′ = <b>C</b> + (<b>T</b> − <b>C</b>) <i>h</i><sub>c</sub> / (<i>h</i><sub>c</sub> − <i>h</i><sub>T</sub>)
+      <span class="w">The shadow of a box on the ground, seen from a camera at <b>C</b> of height
+        <i>h</i><sub>c</sub>: each top corner <b>T</b> of height <i>h</i><sub>T</sub> &lt; <i>h</i><sub>c</sub>
+        projects to <b>T</b>′, and the shadow is the convex hull of the four base corners and the four projected top
+        corners. This closed form is the reference of the validation check, not what the study evaluates.</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> The lane width (3.5 m), the car ahead's gap (50 km/h × 2 s), the jam gap
+      (2 m), the junction gap (6 m) and the kerb gap and parking pitch (0.5 m, 6 m) are assumed settings; the
+      findings' thresholds (10 % of the covered ROI, 25 % of a sector's required region) are choices, not physics.
+      The ground map reaches 60 m ahead, 30 m behind and 15 m to each side in 0.25 m cells. On the sample the truck
+      alongside leaves the left quarter camera 2 % of its ground and 16 of the 32 sector checks pass against 28 on
+      the empty road; on the data rig the roof lidar, 1.57 m up, keeps 91 % of its ground beside the same truck. The
+      full notes are in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/traffic-occlusion.md">docs/traffic-occlusion.md</a>.</p>
+    <h4>Validation</h4>
+    <!-- validation:traffic -->
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#traffic">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#traffic.box_shadow">A neighbour&#x27;s shadow on the ground</a><br><code>traffic.box_shadow</code></td><td>the shadow is the convex hull of the box&#x27;s four base corners and its four top corners projected from the camera onto the ground, T&#x27; = C + (T − C)·hc/(hc − hT): a polygon, tested per cell centre</td><td>0 share of cells</td><td>0.002 share of cells</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#traffic.truck_hides_target">A truck alongside hiding pedestrians</a><br><code>traffic.truck_hides_target</code></td><td>each sample&#x27;s segment from the camera tested against the truck&#x27;s box by slabs, written in the check</td><td>0.0143 share of objects</td><td>0.03 share of objects</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:traffic -->
+    <p><b>Limits.</b> A handful of fixed scenes, not a traffic simulation: they show which cameras a typical
+      neighbour takes away, not how often it happens. A neighbour is a box standing on the ground, with no ground
+      clearance, windows or wheel arches, so the losses are on the larger side. The neighbours stand still relative
+      to the car. Radars are left out (a radar sees under and around vehicles by multipath, which a box cannot say).
+      Clear weather and flat ground. A neighbour's outline in a cube map is placed to within half a texel; far out,
+      where rays graze the ground, the far edge of its shadow is known to about 1.2 m at 20 m from a camera 2.5 m
+      up.</p>
 
     <!-- ======================================================== lidar and radar -->
     <h2 id="lidar">Lidar beams and points</h2>
@@ -447,7 +722,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </dl>
     <h4>Validation</h4>
     <!-- validation:lidar -->
-<table class="val"><caption>4 of 4 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#lidar">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>4 of 4 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#lidar">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#lidar.ring_radii">Ground rings of a level lidar</a><br><code>lidar.ring_radii</code></td><td>the cone of a beam at elevation ε cut by the ground plane, written out in the check</td><td>4.1e-16 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#lidar.ground_points">Points a level lidar puts on the ground</a><br><code>lidar.ground_points</code></td><td>the beam count: channels reaching the ground within range × columns per revolution</td><td>0 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#lidar.points_level">Lidar points on an object: a level lidar</a><br><code>lidar.points_level</code></td><td>every beam (channel elevation × column azimuth, through the lidar&#x27;s rotation) intersected with a vertical rectangle square to the line of sight, written for the check</td><td>0.00985 relative</td><td>0.02 relative</td><td class="ok">✓ pass</td></tr>
@@ -497,7 +772,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </dl>
     <h4>Validation</h4>
     <!-- validation:radar -->
-<table class="val"><caption>6 of 6 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#radar">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>6 of 6 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#radar">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#radar.cross_section">Radar range against the cross-section</a><br><code>radar.cross_section</code></td><td>the radar equation: received power ∝ σ / R⁴, so the range at a fixed threshold ∝ σ^¼</td><td>1.2e-05 relative</td><td>0.0001 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#radar.slab">One fascia layer against the sum of its reflections</a><br><code>radar.slab</code></td><td>the Airy summation of the slab&#x27;s multiple reflections with the Fresnel interface coefficients, written for the check</td><td>3.3e-16 power ratio</td><td>1e-09 power ratio</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#radar.thin_film">Layer identities: half wave, quarter wave, Brewster, energy</a><br><code>radar.thin_film</code></td><td>thin-film closed forms (Macleod; Born &amp; Wolf)</td><td>6.7e-16 power ratio</td><td>1e-09 power ratio</td><td class="ok">✓ pass</td></tr>
@@ -525,13 +800,286 @@ python -m vantage.validation --list                  # the checks, their referen
       normal incidence.</p>
     <h4>Validation</h4>
     <!-- validation:glass -->
-<table class="val"><caption>2 of 2 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#glass">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#glass">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#glass.plate_shift">A ray through a glass plate shifts by the plate formula</a><br><code>glass.plate_shift</code></td><td>the textbook lateral displacement of a plane-parallel plate (Hecht)</td><td>3.1e-16 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#glass.energy">Glass transmission and reflection conserve energy</a><br><code>glass.energy</code></td><td>energy conservation, and the class&#x27;s own t_vis</td><td>3.7e-15 power ratio</td><td>1e-09 power ratio</td><td class="ok">✓ pass</td></tr>
 </table>
 <!-- /validation:glass -->
     <p><b>Limits.</b> Flat glass (the windscreen's curvature is taken as its mean plane), no dispersion, no ghost
       images from the inner face beyond the dashboard reflection.</p>
+
+    <h2 id="lidar-scan-patterns">Lidar scan patterns: rings, rosettes and rasters</h2>
+    <p><b>What it computes.</b> Where each lidar's points really go. A lidar's scan pattern is part of its sensor
+      model: rings with a non-uniform channel table and staggered columns, a two-prism rosette that never repeats, or
+      a raster of lines. The study gives the points on a pedestrian-sized target against range and integration time,
+      the vertical gap between scan lines and the share of the field covered after 1 to 10 frames. A model without a
+      pattern description scans the even rings of <a href="#lidar">Lidar beams and points</a>, and every figure of
+      the other studies is unchanged. Module: <code>core/lidar_patterns.py</code>.</p>
+    <div class="eq">
+      <i>r</i><sub>c</sub> = <i>h</i> / tan(−<i>e</i><sub>c</sub>),&nbsp;&nbsp;
+      Δ<i>r</i> = <i>h</i> (cot <i>e</i><sub>1</sub> − cot <i>e</i><sub>2</sub>),&nbsp;&nbsp;
+      <i>t</i><sub>k,j</sub> = (<i>k</i> + <i>j</i>/<i>n</i>) <i>T</i>
+      <span class="w">Rings: channel <i>c</i> at elevation <i>e</i><sub>c</sub> fires at the azimuths of the model's
+        grid plus the channel's own offset; under a level lidar <i>h</i> above the ground it draws a circle of
+        radius <i>r</i><sub>c</sub>, neighbouring rings Δ<i>r</i> apart. A spinning lidar turns 360° per frame of
+        duration <i>T</i>, so column <i>j</i> of <i>n</i> in frame <i>k</i> fires at <i>t</i><sub>k,j</sub>.</span>
+    </div>
+    <div class="eq">
+      <i>d</i>(<i>t</i>) = δ<sub>1</sub> e<sup>i(2π<i>f</i><sub>1</sub><i>t</i> + φ<sub>1</sub>)</sup> + δ<sub>2</sub> e<sup>i(2π<i>f</i><sub>2</sub><i>t</i> + φ<sub>2</sub>)</sup>,&nbsp;&nbsp;
+      P(ρ ≤ <i>x</i>) = 1 − acos((<i>x</i>² − δ<sub>1</sub>² − δ<sub>2</sub>²)/(2 δ<sub>1</sub> δ<sub>2</sub>))/π
+      <span class="w">Rosette: two wedge prisms each bend the beam by a fixed angle δ and spin at their own rates
+        <i>f</i><sub>1</sub>, <i>f</i><sub>2</sub>; to first order (thin prisms, small angles) the deflections add
+        as vectors (Marshall 1999). <i>d</i> is the beam's deflection from the sensor's axis: its length the angle
+        off the axis, its argument the direction around it. When <i>f</i><sub>1</sub>/<i>f</i><sub>2</sub> is not a
+        ratio of small integers the pattern never closes, and the angle ρ off the axis has the distribution on the
+        right for |δ<sub>1</sub> − δ<sub>2</sub>| ≤ <i>x</i> ≤ δ<sub>1</sub> + δ<sub>2</sub>: dense at the centre
+        and at the rim. Raster: a set number of lines per frame from the top of the field to the bottom, each swept
+        linearly or as a sine (a resonant mirror), optionally interlaced over a few frames.</span>
+    </div>
+    <p><b>Counting.</b> The study counts the generated points whose rays meet the target rectangle (0.5 × 1.7 m,
+      facing the lidar), as the median, lowest and highest over five seeded start times. Lidar and radar coverage,
+      which places an object at tens of thousands of positions, counts a rosette or raster lidar from its long-run
+      point density instead: for a raster the share of the sweep's time over the object's azimuth span times the
+      share of the lines crossing its elevation span; for a rosette the object's angular box cut into 32 rings about
+      the axis, each ring's share of the points from P(ρ ≤ <i>x</i>). One object in one frame can differ from the
+      long-run mean, which is what the points against integration time show.</p>
+    <p><b>Assumptions and parameters.</b> The built-in sensor library holds real products only. No maker's
+      scan-pattern figures were read for this release, so the patterns ship as four generic models
+      (<code>generic_rings16</code>, <code>generic_rings32_dense</code>, <code>generic_rosette70</code>,
+      <code>generic_raster120x25</code>) that are not products and in which every figure is assumed. The only seeded
+      quantity is a rosette's start phases. On the sample's data rig the Ouster OS1-128 (even rings) puts 261 points
+      on the target at 10 m in one 100 ms frame, 36 at 25 m and 5 at 50 m, and 34 % of the field's 0.2° cells hold a
+      point after one frame and after ten; evaluated as the generic 70° rosette the same mount covers 7 % after one
+      frame and 55 % after ten. The full notes are in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/lidar-scan-patterns.md">docs/lidar-scan-patterns.md</a>.</p>
+    <h4>Validation</h4>
+    <!-- validation:lidar_patterns -->
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#lidar_patterns">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#lidar_patterns.rings">Ring geometry of the generated points</a><br><code>lidar_patterns.rings</code></td><td>the closed forms, from the model&#x27;s channel table and azimuth step</td><td>1e-10 relative</td><td>1e-08 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#lidar_patterns.rosette_coverage">A rosette&#x27;s coverage of its field</a><br><code>lidar_patterns.rosette_coverage</code></td><td>the deflection as two rotating complex numbers δ₁·e^(i·2π·f₁·t) + δ₂·e^(i·2π·f₂·t) sampled at the point rate and binned by hand in the check (the first-order two-prism model: Marshall 1999)</td><td>0 absolute</td><td>0.002 absolute</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#lidar_patterns.points_on_target">Points on a target: the long-run density against counted points</a><br><code>lidar_patterns.points_on_target</code></td><td>counting the generated points whose rays meet the target rectangle (core.lidar_patterns.points_on_target); for rings, the beams with |R·tan a| ≤ w/2 and |R·tan e/cos a| ≤ h/2 from the channel table</td><td>0.00813 relative</td><td>0.03 relative</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:lidar_patterns -->
+    <p><b>Limits.</b> The two-prism model is first order: real prisms bend more off axis, so the true pattern is
+      slightly non-circular and a little denser at the rim. A raster's flyback is a duty factor and a resonant
+      mirror's sweep a sine; a real drive is neither exactly. Beam divergence, multiple returns, range-dependent
+      drop-out and blooming are not modelled: a point is a direction. The target is a flat rectangle facing the
+      lidar. The two source papers (Marshall 1999; Liu, Zhang and Hong 2022) are cited from memory: check the
+      details before quoting them.</p>
+
+    <h2 id="fmcw">FMCW lidar: Doppler, sun and cross-talk</h2>
+    <p><b>What it computes.</b> For a coherent FMCW lidar: the radial velocity of every return, the ego motion and
+      the moving points it gives from one sweep, and what sunlight and other lidars do to it against a pulsed
+      time-of-flight lidar. Module: <code>core/fmcw_lidar.py</code>.</p>
+    <div class="eq">
+      <i>v</i><sub>r</sub> = <b>d</b> · (<b>v</b><sub>p</sub> − <b>v</b><sub>s</sub>),&nbsp;&nbsp;
+      <b>v</b><sub>p</sub> = <b>v</b> + ω <b>ẑ</b> × (<b>p</b> − <b>c</b>),&nbsp;&nbsp;
+      <b>v</b><sub>s</sub> = <b>v</b><sub>ego</sub> + ω<sub>ego</sub> <b>ẑ</b> × <b>r</b><sub>s</sub>
+      <span class="w"><b>d</b> is the unit ray from the sensor to the point, <b>v</b><sub>p</sub> the point's velocity
+        over the ground (a rigid object moving at <b>v</b> with yaw rate ω about <b>c</b>) and <b>v</b><sub>s</sub>
+        the sensor's, at <b>r</b><sub>s</sub> in the vehicle frame; <i>v</i><sub>r</sub> &gt; 0 means the range
+        grows. The measurement adds Gaussian noise of the datasheet's velocity precision, and a return beyond the
+        stated velocity range carries no velocity.</span>
+    </div>
+    <p><b>Ego motion and movers from one sweep.</b> Every static point obeys <i>v</i><sub>r</sub> = −<b>d</b> ·
+      <b>v</b><sub>s</sub>, so <b>v</b><sub>s</sub> is the least-squares solution over the static points, with RANSAC
+      on three-point solutions keeping the moving points out. With the origin at the rear axle and no side slip
+      there, <b>v</b><sub>s</sub> = (<i>v</i><sub>x</sub> − ω <i>y</i><sub>s</sub>, ω <i>x</i><sub>s</sub>, 0) gives
+      the forward speed and the yaw rate from one lidar placed off the rear axle. The residual <i>v</i><sub>r</sub> +
+      <b>d</b> · <b>v̂</b><sub>s</sub> is a point's own velocity along the ray: a point is moving when it exceeds
+      the threshold. A mover whose motion is across the ray has a residual near zero; the study counts those points
+      apart.</p>
+    <div class="eq">
+      <i>N</i><sub>b</sub> = η ρ <i>E</i><sub>λ</sub> Δλ <i>A</i> Ω λ / (π <i>h c</i>),&nbsp;&nbsp;
+      <i>R</i> = <i>R</i><sub>ref</sub> (σ<sub>ref</sub>/σ)<sup>½</sup>;&nbsp;&nbsp;
+      <i>n̄</i> = <i>L</i><sub>λ</sub> λ⁵ / (2 <i>h c</i>²),&nbsp;&nbsp; SNR ∝ 1/(1 + η <i>n̄</i>)
+      <span class="w">Time of flight (905 nm, direct detection): a sunlit surface of reflectivity ρ in a pixel of solid
+        angle Ω behind an aperture <i>A</i> and a filter Δλ puts <i>N</i><sub>b</sub> background photoelectrons per
+        second on the detector (Lambertian radiance ρ<i>E</i>/π, solar spectral irradiance <i>E</i><sub>λ</sub> from
+        ASTM G173-03, air mass after Kasten and Young 1989); the range on a 10 % target follows a threshold that
+        tracks each beam's noise σ. FMCW (1550 nm, coherent): the beat with the local oscillator only picks up light
+        in the oscillator's mode, so a thermal source adds <i>n̄</i> photons per mode to the oscillator's one photon
+        of shot noise (Siegman 1966): about 10⁻⁶ for a sunlit 10 % target, about 0.3 for the sun's disc itself.</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> The library holds the FMCW lidars whose makers publish figures; a figure a
+      maker does not state is absent, and the model fields every lidar must have are named as assumed. All receiver
+      figures (aperture, filter, pixel field, efficiencies, amplifier noise, range bin) are typical values the user
+      can replace. Cross-talk between time-of-flight lidars is the cited worst case per interferer in mutual view
+      (1.5 % of a frame's points between two HDL-64E, Diehm et al. 2018): an upper bound, not a prediction for a
+      given pair. An FMCW receiver rejects pulsed light, and another FMCW lidar's unless its chirp overlaps in both
+      time and optical frequency. On a CARLA recording the 4D cloud is CARLA's points with the radial velocity
+      computed from CARLA's own velocities plus the datasheet noise: it measures the estimators on real geometry and
+      traffic, not a sensor's own velocity errors.</p>
+    <h4>Validation</h4>
+    <!-- validation:fmcw -->
+<table class="val"><caption>4 of 4 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#fmcw">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#fmcw.ego_fit">Ego velocity from one sweep of static points</a><br><code>fmcw.ego_fit</code></td><td>the known velocity the synthetic points were made with</td><td>1.41 σ</td><td>4 σ</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#fmcw.box_doppler">Doppler of a known moving box</a><br><code>fmcw.box_doppler</code></td><td>d · (v + ω × r − v_s) written out in the check</td><td>0 m/s</td><td>1e-09 m/s</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#fmcw.solar_planck">Solar irradiance and photons per mode against Planck</a><br><code>fmcw.solar_planck</code></td><td>Planck&#x27;s law for the IAU 2015 nominal sun at 1 au. The sun is not a blackbody: near 1.6 µm (the H⁻ opacity minimum) the photosphere is seen deeper and hotter, a brightness temperature some 500 K above T_eff (G173 gives 6320 K at 1550 nm), so 25 % there; 905 nm agrees to 0.2 %</td><td>0.196 relative</td><td>0.25 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#fmcw.tof_background">Time-of-flight solar background</a><br><code>fmcw.tof_background</code></td><td>the Lambertian closed form N = η ρ E Δλ A Ω λ / (π h c)</td><td>1.1e-16 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:fmcw -->
+    <p><b>Limits.</b> The sun is not a blackbody: near 1.6 µm its brightness temperature is some 500 K above its
+      effective temperature, which is why the Planck check's band is 25 % at 1550 nm (905 nm agrees to 0.2 %). The
+      diffuse sky is scaled with the sine of the sun's elevation, a first-order approximation. Not modelled:
+      saturation and stray light, multipath, atmospheric attenuation of the signal, the lidar's own range noise,
+      interference between FMCW lidars whose chirps do overlap, and the rolling time within a sweep of a scripted
+      scene.</p>
+
+    <h2 id="imaging-radar">4D imaging radar: array, sidelobes, ghosts</h2>
+    <p><b>What it computes.</b> An imaging radar measures azimuth and elevation by digital beamforming over a MIMO
+      virtual array. Per radar of the rig the study gives the beam (resolution, peak sidelobe, grating lobes), the
+      detection range per object class over the road with two-ray ground multipath, and the ghost targets a bumper
+      cavity makes, with mounting advice. Module: <code>core/imaging_radar.py</code>.</p>
+    <div class="eq">
+      AF(<i>u</i>, <i>v</i>) = Σ<sub>n</sub> <i>w</i><sub>n</sub> exp(jπ(<i>y</i><sub>n</sub><i>u</i> + <i>z</i><sub>n</sub><i>v</i>)),&nbsp;&nbsp;
+      <i>u</i> = sin(az) cos(el),&nbsp; <i>v</i> = sin(el)
+      <span class="w">A MIMO radar with transmitters at <b>t</b><sub>i</sub> and receivers at <b>r</b><sub>j</sub>
+        measures every pair; in the far field a pair behaves as one element at <b>t</b><sub>i</sub> +
+        <b>r</b><sub>j</sub>, so 12 Tx × 16 Rx give 192 virtual channels (Richards 2014; TI TIDUEN5A).
+        (<i>y</i><sub>n</sub>, <i>z</i><sub>n</sub>) are the unique virtual positions in half wavelengths and
+        <i>w</i> the taper: uniform (highest sidelobe −13.26 dB, −3 dB beamwidth 0.886 λ/(<i>N d</i>)), Hann
+        (−31.5 dB, 1.44 bins: Harris 1978) or Taylor with a design sidelobe level (Doerry 2017). Beamforming is
+        row–column, as the usual processing chain does it. The angular resolution is the −3 dB beamwidth of the
+        tapered pattern; grating lobes are other maxima within 3 dB of the main lobe for any steering inside the
+        field.</span>
+    </div>
+    <div class="eq">
+      <i>R</i> ∝ σ<sup>¼</sup>,&nbsp;&nbsp;
+      <i>F</i> = |1 + Γ ρ (<i>R</i><sub>d</sub>/<i>R</i><sub>r</sub>) <i>g</i> e<sup>−j<i>k</i>(<i>R</i><sub>r</sub> − <i>R</i><sub>d</sub>)</sup>|,&nbsp;&nbsp;
+      ρ = exp(−2(<i>k</i> σ<sub>h</sub> sin ψ)²)
+      <span class="w">The radar equation fixes the range at a threshold (Skolnik): a product's free-space range on its
+        reference cross-section is its datasheet's, or a link budget from the chip's transmit power, noise figure
+        and antenna gain. Over the road the field at the target is <i>F</i> times the direct one:
+        <i>R</i><sub>d</sub> and <i>R</i><sub>r</sub> the direct and the reflected path, Γ the road's Fresnel
+        reflection at the grazing angle ψ, ρ the roughness loss (Ament 1953), <i>g</i> the element's amplitude
+        toward the image over that toward the target. A monostatic radar has the factor both ways (<i>F</i>⁴ in
+        power): a point target fades where the paths cancel and gains up to 12 dB where they add; a real target's
+        scatterers, spread over its height, fill the nulls in part.</span>
+    </div>
+    <p><b>Bumper cavity ghosts.</b> A radar behind a fascia sees part of every echo reflected by the fascia back onto
+      its own front and out again. Two reflections turn a direction <b>d</b> into
+      H<sub>n</sub> H<sub>x</sub> <b>d</b> (H the mirror about the fascia's and the radar face's plane): the cavity
+      images every target, rotated by twice the fascia's tilt, at an extra range of about the gap × cos(incidence)
+      per round trip, weaker by the fascia's and the face's reflection per bounce (the slab model of
+      <a href="#radar">Radar range and the bumper fascia</a>). An image offset by less than the angular and the range
+      resolution merges with the target; one offset further inside the field is a ghost.</p>
+    <p><b>Assumptions and parameters.</b> The library (TI AWR2944EVM, the TI MMWCAS cascade in two modes,
+      Continental ARS 548 RDI as an array, Arbe Phoenix) holds the figures the makers state, each marked stated,
+      derived or assumed; a virtual layout that is not public is an ideal filled aperture of the stated resolution,
+      labelled assumed. Each element's one-way pattern is a Gaussian main beam with the half-angles the maker states
+      (else derived or assumed). The link budget's threshold, losses and integration time are settings, stated as
+      assumptions. The radar's face is taken as a metal plane, the worst case for cavity ghosts.</p>
+    <h4>Validation</h4>
+    <!-- validation:imaging_radar -->
+<table class="val"><caption>5 of 5 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#imaging_radar">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#imaging_radar.ula_beamwidth">Uniform linear array: beamwidth and taper sidelobes</a><br><code>imaging_radar.ula_beamwidth</code></td><td>the closed form for a uniform aperture (Balanis §6.3) and Harris&#x27;s window table</td><td>0.00718 relative</td><td>0.01 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#imaging_radar.taylor">The Taylor taper</a><br><code>imaging_radar.taylor</code></td><td>SciPy&#x27;s independent implementation of the Taylor window</td><td>4.4e-16 amplitude</td><td>1e-09 amplitude</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#imaging_radar.slab_fresnel">The fascia slab against the Fresnel equations</a><br><code>imaging_radar.slab_fresnel</code></td><td>Fresnel&#x27;s equations and the Airy summation written out in the check (Born &amp; Wolf §1.5–1.6)</td><td>2.2e-16 power ratio</td><td>1e-09 power ratio</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#imaging_radar.two_ray">Two-ray ground multipath</a><br><code>imaging_radar.two_ray</code></td><td>the two-ray closed form (flat earth) written in the check</td><td>4.4e-16 field ratio</td><td>1e-09 field ratio</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#imaging_radar.ti_cascade">The TI cascade&#x27;s virtual array against its design guide</a><br><code>imaging_radar.ti_cascade</code></td><td>TI TIDUEN5A §3.1, Figures 7 and 8</td><td>0 count</td><td>0 count</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:imaging_radar -->
+    <p><b>Limits.</b> Not a full-wave or ray-traced simulation: no diffraction at the fascia's edges or curvature,
+      no multipath off other vehicles, guard rails or the own body beyond the fascia, no Doppler or range sidelobes,
+      no interference between radars and no weather (<a href="#weather">Weather and night</a> has rain and fog). The
+      two-ray model holds for a flat road; speed bumps, crests and a wet film change Γ. The class cross-sections at
+      77 GHz are typical figures (a car about 10 m², the reference datasheets quote ranges on; a pedestrian 0.5 m²;
+      a cyclist's is assumed), and the heights of the scattering centres are assumed.</p>
+
+    <!-- ======================================================== thermal and event cameras -->
+    <h2 id="thermal">Thermal LWIR cameras and the night photon budget</h2>
+    <p><b>What it computes.</b> How far a thermal (8–14 µm) camera detects, recognises and identifies a pedestrian
+      at night, in fog, in rain and on a hot road, next to how far the rig's visible cameras see the same pedestrian
+      in the light of UN R112 headlamps. Module: <code>core/thermal_ir.py</code>.</p>
+    <div class="eq">
+      <i>L</i> = ε <i>B</i>(<i>T</i>) + (1 − ε) <i>L</i><sub>env</sub>,&nbsp;&nbsp;
+      <i>E</i> = π τ <i>L</i> / (4<i>N</i>²),&nbsp;&nbsp;
+      NEΔ<i>L</i> = NETD · d<i>L</i>/d<i>T</i> · <i>N</i>²/τ,&nbsp;&nbsp;
+      CNR = |Δ<i>L</i><sub>apparent</sub>| · fill / NEΔ<i>L</i>
+      <span class="w"><i>B</i>(<i>T</i>) is Planck's law integrated over the band by Gauss–Legendre quadrature; a
+        surface of emissivity ε in surroundings of radiance <i>L</i><sub>env</sub> sends <i>L</i>. τ is the lens
+        transmission and <i>N</i> the f-number. The datasheet NETD (stated at f/1) becomes a noise-equivalent
+        radiance difference at the sheet's scene temperature. The contrast-to-noise ratio takes the apparent
+        radiance difference between the target and what is behind it, after the atmosphere, with the pixel fill of a
+        target smaller than one pixel.</span>
+    </div>
+    <p><b>Scene and atmosphere.</b> The clothing surface temperature comes from the ISO 7730 heat balance, exposed
+      skin from Fanger's comfort skin temperature, the clear night sky from Swinbank's (1963) <i>T</i><sub>sky</sub>
+      = 0.0552 <i>T</i><sub>air</sub><sup>1.5</sup>. The pedestrian's silhouette below the camera's height is seen
+      against the road, above it against the far scene: that is what inverts the contrast on a hot road. Water
+      vapour follows the empirical LWIR transmission FLIR fits for its radiometric cameras (Minkina and Dudzik
+      2009); fog is its meteorological optical range scaled per wavelength by the Mie extinction of a Shettle and
+      Fenn (1979) droplet distribution, computed with Bohren and Huffman's recursion; rain and snow follow ITU-R
+      P.1814. Path radiance adds equally to target and background, so the contrast falls by the transmission.
+      Window and windscreen glass is opaque in the LWIR: a thermal camera behind it sees nothing.</p>
+    <p><b>Range.</b> Detection, recognition and identification per class need 1.5, 6 and 12 pixels across the
+      target's critical dimension √(height × width) (the DRI convention of the makers' range figures; or Johnson's
+      1958 criteria), together with CNR ≥ 5 (Rose's criterion). The pixels come through the camera's real lens
+      model. The visible cameras' side is a photon budget: the pedestrian lit by the two headlamps (the class B
+      pattern of <a href="#weather">Weather and night</a>, or that pattern scaled down to the regulation's minimum)
+      and the ambient light, clothing reflectance from its Munsell value, electrons π τ <i>L</i> <i>t</i> Φ <i>A</i>
+      QE/(4<i>N</i>²), noise √(signal + background + dark current + read noise²).</p>
+    <p><b>Assumptions and parameters.</b> Every library figure is from the maker's public datasheet (Teledyne FLIR
+      Boson+, ADK and Tura, Lynred PICO640S); a figure a sheet does not state is absent, never guessed, and the
+      study says which assumption it used. Emissivities (skin 0.98, clothing 0.95, asphalt 0.93), the road and air
+      temperatures per condition, and a car's paint and tyre temperatures after driving are typical values, editable.</p>
+    <h4>Validation</h4>
+    <!-- validation:thermal -->
+<table class="val"><caption>5 of 5 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#thermal">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#thermal.planck_band">Planck band radiance (8–14 µm)</a><br><code>thermal.planck_band</code></td><td>the closed-form series of the Planck integral (Widger &amp; Woodall 1976) and the Stefan–Boltzmann law (CODATA 2018 constants)</td><td>3e-11 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#thermal.johnson_pico640s">Johnson recognition range against a datasheet</a><br><code>thermal.johnson_pico640s</code></td><td>Lynred PICO640S datasheet, &quot;Recognition distances for human measuring 1.80 m x 0.50 m&quot;</td><td>0.0221 relative</td><td>0.03 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#thermal.r112_points">UN R112 test points and illuminance</a><br><code>thermal.r112_points</code></td><td>UN R112 01 series §6.2.4 and §6.3.3 (class B), written out independently in validation.checks_environment</td><td>0 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#thermal.mie_bhmie">Mie extinction (fog in the LWIR)</a><br><code>thermal.mie_bhmie</code></td><td>Bohren &amp; Huffman (1983), BHMIE&#x27;s worked example: Q_ext = Q_sca = 3.10543, Q_back = 2.92534; the extinction paradox</td><td>1.4e-06 relative</td><td>0.0001 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#thermal.fog_visibility">Model fogs reproduce their visibility</a><br><code>thermal.fog_visibility</code></td><td>Shettle &amp; Fenn (1979): heavy advection fog ≈ 130 m, moderate radiation fog ≈ 450 m (as quoted with the model parameters); the visibilities are rounded, hence 5 %</td><td>0.0427 relative</td><td>0.05 relative</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:thermal -->
+    <p><b>Limits.</b> Typical models, not measurements of a scene. The target is a uniform silhouette: no hot face
+      against cold clothing as separate blobs, no MTF of the optics, no fixed-pattern noise, no scene clutter. The
+      humidity fit is an empirical one fitted over short paths; the two fog droplet distributions are model fogs
+      (their published visibilities are rounded, hence the 5 % band of that check). A headlamp's veiling light in
+      fog, oncoming glare and retroreflectors are not modelled. Detection ranges are what the camera resolves: an
+      upper bound on what a trained detector finds.</p>
+
+    <h2 id="event">Event sensors</h2>
+    <p><b>What it computes.</b> For a neuromorphic event camera on the rig: its event rate and data rate over a
+      drive against its readout and link, its motion blur against the frame cameras' smear, and a tunnel exit, where
+      its dynamic range keeps contrast that a frame camera's exposure loses. Module:
+      <code>core/event_camera.py</code>.</p>
+    <div class="eq">
+      <i>L</i> = ln <i>I</i>;&nbsp;&nbsp; ON when <i>L</i> − <i>L</i><sub>ref</sub> ≥ θ<sub>on</sub>,&nbsp; OFF when <i>L</i> − <i>L</i><sub>ref</sub> ≤ −θ<sub>off</sub>,&nbsp; then <i>L</i><sub>ref</sub> ← <i>L</i><sub>ref</sub> ± θ;&nbsp;&nbsp;
+      <i>E</i> = π <i>L</i><sub>scene</sub> <i>T</i> / (4<i>N</i>²)
+      <span class="w">A pixel's photoreceptor follows the log intensity and emits an event each time it has moved by
+        the contrast threshold θ from its reference. Between two frames <i>L</i> is interpolated linearly in time
+        and every crossing gets its own time (ESIM: Rebecq, Gehrig and Scaramuzza 2018, the algorithm of CARLA's
+        DVS camera): a linear ramp of Δln <i>I</i> gives floor(Δln <i>I</i>/θ) events at evenly spaced times.
+        <i>E</i> is the sensor-plane illuminance from the scene luminance, with lens transmission <i>T</i> and
+        f-number <i>N</i>.</span>
+    </div>
+    <p>On top of that, after v2e (Hu, Liu and Delbruck 2021): a per-pixel threshold mismatch drawn once, a refractory
+      period, a first-order low-pass whose time constant is the stated latency at the pixel's illuminance, leak
+      events, and shot-noise events that are most frequent on dark pixels. Timestamps sit on a 1 µs grid. The
+      sensor's or its link's maximum event rate caps the output: <code>erc</code> drops events evenly within each
+      window above the cap (an event-rate controller), <code>fifo</code> serves events at the maximum rate from a
+      buffer, delays them and drops what overflows: a burst of rate λ for a time <i>T</i> into a readout of rate μ
+      with buffer <i>B</i> keeps μ<i>T</i> + <i>B</i> events.</p>
+    <p><b>Assumptions and parameters.</b> The library's figures are as the makers state them on their public briefs
+      (Prophesee EVK4 HD with the Sony IMX636, EVK5 HD with the IMX646, EVK3 with the GenX320); a figure not stated
+      is absent. No maker states the threshold mismatch, the leak rate or the shot-noise rate: the defaults are
+      v2e's. Measured on CARLA 0.9.16 at exposure compensation 0, CARLA's DVS camera and this model run in CARLA's
+      algorithm on a reference RGB view of the same pose agree to +0.23 % in event count on a drive.</p>
+    <h4>Validation</h4>
+    <!-- validation:event -->
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#event">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#event.ramp_count">Events from a known log-intensity ramp</a><br><code>event.ramp_count</code></td><td>the analytic crossings of a linear ramp: floor(ΔlnI / θ) events at t = kθ / (ΔlnI/s)</td><td>0 events</td><td>0 events</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#event.bandwidth_cap">The readout cap (ERC and FIFO)</a><br><code>event.bandwidth_cap</code></td><td>a deterministic queue: a uniform 2 Mev/s burst into a 1 Mev/s readout keeps μT + B events</td><td>2e-05 share</td><td>0.002 share</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#event.carla_dvs">Agreement with CARLA&#x27;s DVS camera algorithm</a><br><code>event.carla_dvs</code></td><td>a literal transcription of CARLA 0.9.16 DVSCamera.cpp&#x27;s ESIM loop on a scripted scene (the round-17 CARLA drive measured the server itself: see the module doc)</td><td>0 share</td><td>0 share</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:event -->
+    <p><b>Limits.</b> A model of a DVS pixel, not of a product's circuit: its noise and mismatch figures are typical
+      ones, and the readout timing (arbiter order, row-level timestamps) is not modelled. The cos⁴ fall-off of the
+      lens is not modelled. CARLA's DVS camera works on the rendered 8-bit image, not on linear light, so the
+      agreement with it is an agreement of algorithms on the same input.</p>
 
     <!-- ======================================================== environment -->
     <h2 id="weather">Weather and night</h2>
@@ -619,7 +1167,7 @@ python -m vantage.validation --list                  # the checks, their referen
       25 mm/h on the sample).</p>
     <h4>Validation</h4>
     <!-- validation:weather -->
-<table class="val"><caption>8 of 8 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#weather">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>8 of 8 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#weather">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#weather.p838_table">Rain attenuation coefficients against ITU-R P.838-3</a><br><code>weather.p838_table</code></td><td>Recommendation ITU-R P.838-3, Table 5, as printed</td><td>0.9998 half last digits</td><td>1 half last digits</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#weather.p840_water">Fog attenuation at radar frequencies (ITU-R P.840)</a><br><code>weather.p840_water</code></td><td>Rayleigh absorption by drops much smaller than the wavelength, from the same Debye permittivity, written out in the check</td><td>0.00024 relative</td><td>0.002 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#weather.p1814_coefficients">Optical rain and snow attenuation against ITU-R P.1814</a><br><code>weather.p1814_coefficients</code></td><td>Recommendation ITU-R P.1814, Tables 2 and 3</td><td>0 relative</td><td>0.005 relative</td><td class="ok">✓ pass</td></tr>
@@ -647,7 +1195,7 @@ python -m vantage.validation --list                  # the checks, their referen
       onto the sensor inside the image circle and the body does not hide it.</p>
     <h4>Validation</h4>
     <!-- validation:sun -->
-<table class="val"><caption>2 of 2 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#sun">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#sun">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#sun.spa_example">Sun position against the SPA paper&#x27;s worked example</a><br><code>sun.spa_example</code></td><td>I. Reda and A. Andreas, NREL Solar Position Algorithm, worked example</td><td>0.00298 degrees</td><td>0.01 degrees</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#sun.meeus_examples">Solar coordinates against Meeus&#x27;s worked examples</a><br><code>sun.meeus_examples</code></td><td>J. Meeus, Astronomical Algorithms, examples 25.a and 28.b; spherical astronomy at solar noon</td><td>0.0002 degrees</td><td>0.002 degrees</td><td class="ok">✓ pass</td></tr>
 </table>
@@ -695,7 +1243,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </dl>
     <h4>Validation</h4>
     <!-- validation:suspension -->
-<table class="val"><caption>3 of 3 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#suspension">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#suspension">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#suspension.static_hand">Static loads against hand calculations</a><br><code>suspension.static_hand</code></td><td>springs in series, force and moment balance, written out in the check</td><td>1.3e-15 relative</td><td>1e-09 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#suspension.balance">The static solve balances force and moments</a><br><code>suspension.balance</code></td><td>static equilibrium of a rigid body on four supports</td><td>3.1e-15 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#suspension.load_transfer">Brake dive and cornering roll against hand calculations</a><br><code>suspension.load_transfer</code></td><td>quasi-static load transfer with anti-dive and roll centres (Gillespie; Milliken), written out in the check</td><td>6.5e-16 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
@@ -724,7 +1272,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </div>
     <h4>Validation</h4>
     <!-- validation:terrain -->
-<table class="val"><caption>4 of 4 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#terrain">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>4 of 4 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#terrain">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#terrain.primitives">Road primitives against their definitions</a><br><code>terrain.primitives</code></td><td>each primitive&#x27;s closed form (a vertical curve is the parabola of a grade changing linearly with distance) and a central difference with step 10⁻⁵ m</td><td>5.3e-10 m (height) and m/m (gradient)</td><td>1e-06 m (height) and m/m (gradient)</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#terrain.line_of_sight">Seeing the road past its own crests and kerbs</a><br><code>terrain.line_of_sight</code></td><td>a brute-force march along every line of sight, written for the check</td><td>0.00025 share of points</td><td>0.001 share of points</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#terrain.crest_tangent">The road hidden beyond a crest</a><br><code>terrain.crest_tangent</code></td><td>the tangent from the camera to the vertical curve, written out in the check</td><td>0.111 m</td><td>0.3 m</td><td class="ok">✓ pass</td></tr>
@@ -757,7 +1305,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </div>
     <h4>Validation</h4>
     <!-- validation:timing -->
-<table class="val"><caption>3 of 3 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#timing">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#timing">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#timing.sweep">When the lidar sweep crosses each camera</a><br><code>timing.sweep</code></td><td>the head&#x27;s azimuth phase ∓ 360°·f·t written out in the check; the image&#x27;s half field atan(2.88 mm / 6 mm)</td><td>1.4e-14 ms</td><td>1e-06 ms</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#timing.trigger">Triggers centre the middle row&#x27;s exposure on the sweep</a><br><code>timing.trigger</code></td><td>a rolling shutter&#x27;s middle row is exposed around trigger + readout/2 + exposure/2 (Liang et al.)</td><td>0 ms</td><td>1e-09 ms</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#timing.motion_blur">Motion blur and rolling-shutter skew through the lens</a><br><code>timing.motion_blur</code></td><td>the angular rate v·sin β / d of a static point seen from a moving camera, through the lens, written out in the check</td><td>4.7e-14 relative</td><td>0.0001 relative</td><td class="ok">✓ pass</td></tr>
@@ -787,7 +1335,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </div>
     <h4>Validation</h4>
     <!-- validation:gnss -->
-<table class="val"><caption>2 of 2 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#gnss">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#gnss">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#gnss.sky_solid_angle">Sky blocked by a wall against its solid angle</a><br><code>gnss.sky_solid_angle</code></td><td>the solid angle of a rectangle seen from a point, integrated with scipy.integrate.quad</td><td>0.00667 relative</td><td>0.02 relative</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#gnss.pose_budget">The pose error budget against a hand calculation and Monte Carlo</a><br><code>gnss.pose_budget</code></td><td>small-angle error propagation δp = δθ × L (Groves), by hand and by Monte Carlo</td><td>0.00223 relative</td><td>0.01 relative</td><td class="ok">✓ pass</td></tr>
 </table>
@@ -795,6 +1343,291 @@ python -m vantage.validation --list                  # the checks, their referen
     <p><b>Limits.</b> Only the vehicle, its rig and its sensors block the sky: buildings, trees and bridges are not
       modelled, and the satellites are taken as spread evenly over the sky, so no dilution of precision (DOP) is
       computed; the sensors' own extrinsic calibration errors are not part of the budget.</p>
+
+    <h2 id="compute">Compute platforms: camera links and CSI-2</h2>
+    <p><b>What it computes.</b> What the cameras, lidars and radars plug into is data: a compute platform describes
+      one computer of the rig (its deserializers and their camera ports, the link type and rate, the CSI-2 lanes each
+      deserializer hands its images over, the Ethernet ports, power and storage), and a project holds one or more
+      units of them. The study <i>Compute and links</i> gives, per unit and deserializer, the cameras on its ports,
+      the busiest camera link's load against the link rate, the CSI-2 load against the deserializer's output and the
+      free ports; per unit the Ethernet and storage load. Module: <code>core/platforms.py</code>.</p>
+    <div class="eq">
+      link rate = <i>W</i> × <i>H</i> × fps × bits per pixel × overhead,&nbsp;&nbsp;
+      CSI-2 capacity = lanes × lane rate,&nbsp;&nbsp;
+      load = Σ link rates of the deserializer's cameras / capacity
+      <span class="w">The bits per pixel and the overhead factor are the project's (16 bit for YUV 4:2:2 and 1.10 for
+        blanking and protocol by default). The link's capacity is the serial link's forward rate. Worked by hand:
+        1920 × 1536 at 30 fps in 16 bit × 1.10 is 1 557 135 360 bit/s, 25.95 % of a 6 Gbit/s GMSL2 link; four such
+        cameras on one quad deserializer are 6.229 Gbit/s, 62.29 % of 4 × 2.5 = 10 Gbit/s CSI-2. A 3840 × 2160
+        camera in 12 bit takes 54.74 % of the link at 30 fps and 109.49 % at 60 fps.</span>
+    </div>
+    <p><b>Ports, Ethernet and storage.</b> A camera's port is one number that counts through the units in order, so
+      it names the unit, the deserializer and the link. Each lidar and radar whose interface is an Ethernet link
+      loads its unit with what it sends; with no more such sensors than ports each has a port of its own, otherwise
+      they share a switch whose uplink goes into the unit's fastest port. A unit's write rate is its NVMe slots times
+      the sustained write per drive, against what is connected to it.</p>
+    <p><b>Assumptions and parameters.</b> Every library figure is marked as from a data sheet or assumed, and the
+      result carries the source or the reason. From data sheets: the GMSL2 forward link of 6 Gbit/s and the CSI-2
+      output of 4 lanes × 2.5 Gbit/s (Analog Devices MAX96717 and MAX96712), the GMSL3 link of 12 Gbit/s
+      (MAX96792A), FPD-Link III at 4.16 Gbit/s with 4 × 1.6 Gbit/s (Texas Instruments DS90UB960-Q1), the Jetson AGX
+      Orin module's 60 W top power mode, its 10 GbE port and one NVMe slot. Assumed: the carrier boards of the
+      Jetson entries (the developer kit has no GMSL or FPD-Link ports of its own), the x86 entries beyond their
+      deserializer figures, the DRIVE kit's Ethernet ports, power and storage, and the sustained write of 1500 MB/s
+      per drive. The figures were entered from the makers' public data sheets without network access: check one you
+      rely on against the current revision. The full notes are in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/compute-platforms.md">docs/compute-platforms.md</a>.</p>
+    <h4>Validation</h4>
+    <!-- validation:compute -->
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#compute">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#compute.link_arithmetic">Camera link and CSI-2 load against a hand-computed case</a><br><code>compute.link_arithmetic</code></td><td>width × height × frames per second × bits per pixel × overhead worked by hand (the integers in the module&#x27;s notes) against a 6 Gbit/s link and 4 lanes × 2.5 Gbit/s</td><td>2e-16 relative</td><td>1e-12 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#compute.gmsl2_link_limit">The GMSL2 forward link is 6 Gbit/s</a><br><code>compute.gmsl2_link_limit</code></td><td>the GMSL2 forward link rate of the serializer and deserializer data sheets</td><td>0 Gbit/s</td><td>0 Gbit/s</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:compute -->
+    <p><b>Limits.</b> The link rate is the serial link's line rate; line coding and packet overhead are part of the
+      overhead factor, so a camera within a few per cent of its link's rate deserves a look at the serializer's data
+      sheet. Not modelled: a media converter between an automotive Ethernet sensor and an RJ45 port, PoE budgets,
+      PCIe lanes shared between a frame grabber and the NVMe drives, CSI-2 C-PHY, virtual-channel limits of the SoC,
+      and CPU and GPU load. A variant holds at most 32 cameras, whatever the platforms offer.</p>
+
+    <h2 id="trigger-fw">Trigger firmware schedule</h2>
+    <p><b>What it computes.</b> Buildable trigger-box projects that fire every camera trigger line at the
+      <a href="#timing">sync plan</a>'s times, phase-locked to a GNSS PPS, for four targets (RP2040 in C and in
+      Rust, STM32F411, a Jetson's GPIO lines), with each project's scheduling core run against a simulated board on
+      the computer that generates it. Module: <code>core/trigger_firmware.py</code>.</p>
+    <div class="eq">
+      <i>t</i><sub>k</sub> = <i>t</i><sub>PPS</sub> + φ + <i>k</i>/<i>f</i> − latency,&nbsp;&nbsp;
+      tick<sub>k</sub> = round(<i>t</i><sub>k</sub> · <i>f</i><sub>clock</sub>)
+      <span class="w">Pulse <i>k</i> of every second on a trigger line goes out at the line's trigger time φ after
+        the PPS edge plus <i>k</i> periods of its rate <i>f</i> (a whole number of pulses per second), with the
+        camera's FSYNC-to-exposure latency taken off. The reference lidar is phase-locked to PPS so that its sync
+        pulse falls on the whole second.</span>
+    </div>
+    <p>The scheduling core is one piece of integer code all targets share: the plan in timer ticks × 2²⁴; the PPS
+      discipline a least-squares line through the last 16 PPS captures against their second numbers (its slope the
+      crystal's frequency, its value at the newest second that second's anchor); lock after three PPS within 2 µs;
+      holdover on the learned frequency when the PPS stops; a step only on two consistent far-off PPS in a row. On
+      the RP2040 a PIO state machine puts every edge on a 125 MHz cycle and another timestamps the PPS to one cycle;
+      on the STM32 a 32-bit timer at 100 MHz places each edge by output compare.</p>
+    <p><b>Assumptions and parameters.</b> The host check compiles each project's core with gcc (and cargo for Rust)
+      and runs it against (1) an exact clock, where every rise must be the plan's time rounded to the timer tick;
+      (2) a crystal 30 ppm off with a PPS of 20 ns jitter and a 10 s dropout; (3) the per-line and the merged-edge
+      interfaces; (4) the self-test pattern. The RP2040's delay words run through a cycle-exact simulation of its
+      PIO programs (instruction semantics from the RP2040 datasheet). The reference of the tick check is the sync
+      plan's trigger times in exact rational arithmetic.</p>
+    <h4>Validation</h4>
+    <!-- validation:trigger_fw -->
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#trigger_fw">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#trigger_fw.exact_ticks">Generated trigger firmware puts every pulse on the plan&#x27;s tick</a><br><code>trigger_fw.exact_ticks</code></td><td>the sync plan&#x27;s trigger times in exact rational arithmetic (Python Fractions), rounded to the 100 MHz tick</td><td>0.423 ticks</td><td>0.5 ticks</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#trigger_fw.pio_cycles">RP2040 PIO programs place edges and timestamp the PPS to the cycle</a><br><code>trigger_fw.pio_cycles</code></td><td>the core&#x27;s edge ticks; PPS edges placed at known cycles (RP2040 datasheet 3.2.2, 3.4.2, 3.5.4.2 instruction semantics)</td><td>1 cycles</td><td>1 cycles</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:trigger_fw -->
+    <p><b>Limits.</b> No cross-compiler is part of the check: the firmware itself is not compiled for the boards or
+      flashed, only its scheduling core is compiled and simulated. The PPS capture adds its input synchroniser's
+      fixed delay (two cycles on the RP2040, a few timer clocks on the STM32), not corrected. Crystal phase noise,
+      temperature transients and PLL jitter are not modelled, and the PPS jitter is Gaussian. The Jetson's edges are
+      as late as the kernel wakes the thread. During a step, pulses already queued keep the old timeline.</p>
+
+    <h2 id="edge">The edge watchdog</h2>
+    <p><b>What it computes.</b> The edge watchdog is a headless service for the car's computer that reads the rig's
+      camera streams, runs rig health's checks on every frame (frame rate, drops, stalls, frozen images, exposure,
+      sharpness, the <a href="#recording-checks">capture skew</a> against the sync plan) and knock detection on a few
+      frames a second, and alerts locally. From the project come its configuration and dry runs of the watchdog on a
+      recording with faults written into it, each fault scored as caught or not and every unexplained alert counted
+      as a false alarm. Modules: <code>core/edge_daemon.py</code>, <code>vantage/edge</code>.</p>
+    <p><b>Knock detection.</b> A knocked camera points somewhere else from then on. Two measurements per analysed
+      frame are each tested against the camera's own baseline. <i>The direction of travel:</i> corners tracked
+      between two frames give pairs of rays through the lens table; driving straight, the camera moves without
+      turning, so each pair of rays spans a plane through the direction of motion, and that direction is found by
+      RANSAC over pairs of these planes and refined by reweighted least squares. (The essential matrix with a free
+      rotation was tried and scattered by 3 to 15° from pair to pair on simulated drives; fixing the rotation to
+      none brought that to 0.5 to 2°.) With three cameras or more each camera is judged against the median of the
+      others, so what moves them all (the body pitching under braking, a crab angle) cancels. <i>The own body:</i>
+      where a camera sees part of the vehicle, the pixels whose image gradient keeps its direction and strength over
+      the first seconds are the body's edges; each later frame is matched to them by masked normalised
+      cross-correlation, and the shift in pixels is converted to degrees with the lens's local scale.</p>
+    <div class="eq">
+      baseline = median of the first estimates,&nbsp;&nbsp; σ = 1.4826 MAD,&nbsp;&nbsp;
+      knock ⇔ |median of the last window − baseline| ≥ threshold
+      <span class="w">The step test: the scatter is the baseline's median absolute deviation (at least 0.3° for the
+        travel direction). It is an alarm, not a calibration.</span>
+    </div>
+    <p><b>Injected faults.</b> A dry run writes faults into a recording: a knock (the image re-rendered through the
+      lens model as the camera rotated about its optical centre sees it, each pixel's ray turned by the knock's
+      rotation), a frozen stream, dropped frames, a stall, a dark image. Without a recording, a synthetic drive past
+      textured ground and walls is rendered through each camera's lens.</p>
+    <h4>Validation</h4>
+    <!-- validation:edge -->
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#edge">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#edge.travel_direction">The direction of travel from two frames is the camera&#x27;s true motion</a><br><code>edge.travel_direction</code></td><td>the simulated camera motion (known exactly)</td><td>1.03 deg</td><td>1.2 deg</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#edge.knock_injection">An injected knock re-renders the image as the rotated camera sees it</a><br><code>edge.knock_injection</code></td><td>the rotation applied to the rays in closed form</td><td>1.2e-06 deg</td><td>0.01 deg</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#edge.fault_detection">The watchdog catches every injected fault and raises nothing else</a><br><code>edge.fault_detection</code></td><td>the injected faults (where and when they were written in)</td><td>0 alerts</td><td>0 alerts</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:edge -->
+    <p><b>Limits.</b> The travel direction needs straight driving between the two frames and a mostly static
+      world, and for the consensus that most cameras were not knocked. It is noisier at low speed and with little
+      texture, and a rotation about the direction of travel itself does not move it: on a simulated drive the front
+      and rear cameras scattered by 2 to 6°, too much to see a 2° knock, the mirror and side cameras by 0.3 to 1.3°.
+      The body edge needs the body in view, lit as when it was learned. An injected knock is a rotation about the optical centre, without the parallax from the
+      millimetres a real knock also shifts the camera. Capture times are the car computer's clock when a frame
+      arrived, not sensor time. A dry run measures the watchdog's logic and its cost on the computer that runs it,
+      not on the car's.</p>
+
+    <h2 id="framing">Extrusion framing</h2>
+    <p><b>What it computes.</b> A roof frame of T-slot aluminium members, mount plates, fixings and feet synthesised
+      from the rig parts and the sensors standing on them, with a cut list, a stock plan, a bill of materials, plate
+      drawings (DXF), a watertight STL per part and a STEP AP214 assembly. Module: <code>core/framing.py</code>.</p>
+    <p>One member per rig crossbar; two feet per crossbar, each a plate on a block as tall as the gap to the roof
+      under it (the roof's height probed on the body mesh); rails along the car on two or more crossbars; a vertical
+      member for each sensor mast; a mount plate, standoff or cross member for every device above the roof. Joints
+      are corner brackets or anchor fasteners. The cut list groups identical cuts (profile, length to 0.5 mm, end
+      machining); the stock plan packs them into stock bars first-fit decreasing, with the saw kerf.</p>
+    <div class="eq">
+      <i>m</i>′ = ρ <i>A</i>,&nbsp;&nbsp; Σ member lengths = Σ<sub>cuts</sub> length × quantity
+      <span class="w">The two identities the validation holds the frame to: a catalogue profile's mass per metre
+        against its own section area <i>A</i> times aluminium's density ρ = 2700 kg/m³, and the cut list's total
+        against the members it was made from.</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> Members are real catalogue profiles with every figure cited per profile;
+      plates are 6061-T6; corner brackets, fasteners and feet are typical. The drawn solids are the profile's
+      outline with simplified T-slots (no centre bore or inner cavities), so a solid's volume is not the profile's
+      area times its length; the <a href="#fea">modal analysis</a> uses the catalogue's area and second moments.
+      Sensor hole patterns are typical: check each sensor's drawing.</p>
+    <h4>Validation</h4>
+    <!-- validation:framing -->
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#framing">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#framing.profile_mass">Catalogue mass per metre against area × density</a><br><code>framing.profile_mass</code></td><td>the makers&#x27; own section areas and 2700 kg/m³ (ASM, wrought aluminium)</td><td>1.72 %</td><td>3 %</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#framing.cut_list_sum">Cut list total against the members</a><br><code>framing.cut_list_sum</code></td><td>the frame&#x27;s own member list</td><td>9.1e-13 mm</td><td>10 mm</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:framing -->
+    <p><b>Limits.</b> Out of scope: welded frames, bending of the plates under their bolts, the corner brackets' own
+      stiffness, slot covers and cable routing, and the design of the roof-rail clamps (bought for the vehicle).</p>
+
+    <h2 id="fea">Tetrahedral modal analysis</h2>
+    <p><b>What it computes.</b> The lowest vibration modes of the roof frame with its sensors, and the road's
+      vibration taken through those modes to each sensor's angular jitter. Module: <code>core/fea.py</code>.</p>
+    <div class="eq">
+      <i>K</i> φ = ω² <i>M</i> φ,&nbsp;&nbsp;
+      Γ = φ<sup>T</sup> <i>M</i> <b>r</b>,&nbsp;&nbsp;
+      ∫ <i>L</i><sub>1</sub><sup>a</sup> <i>L</i><sub>2</sub><sup>b</sup> <i>L</i><sub>3</sub><sup>c</sup> <i>L</i><sub>4</sub><sup>d</sup> d<i>V</i> = 6<i>V</i> · <i>a</i>!<i>b</i>!<i>c</i>!<i>d</i>! / (<i>a</i> + <i>b</i> + <i>c</i> + <i>d</i> + 3)!
+      <span class="w">Every part is a structured block of hexahedra, each split into six tetrahedra and made quadratic
+        (10-node tetrahedra). The stiffness is integrated exactly by the 4-point rule and the consistent mass matrix
+        from the barycentric monomial formula on the right. The lowest modes come from shift-invert Lanczos about a
+        small negative shift (so a free structure's rigid-body modes are found), mass-normalised; Γ² is a mode's
+        effective modal mass for the rigid translation <b>r</b>.</span>
+    </div>
+    <p>A T-slot member is an equivalent rectangular tube whose outer sides and wall are solved so that its area and
+      both second moments equal the catalogue's, with the catalogue's mass and the maker's modulus. Joints are tied.
+      A sensor is a rigid body: a six-degree-of-freedom node carrying its mass and the inertia of its housing as a
+      uniform solid, tied to the plate under its footprint. Feet are fixed or on springs of a set roof stiffness.
+      For the road jitter the frame's feet move with the body as the half-car of
+      <a href="#suspension">Suspension and loads</a> moves it on an ISO 8608 road; each mode, damped by ζ, responds
+      to −Γ times the base acceleration, and the sensors' rotations are integrated over the road's spectrum.</p>
+    <p><b>Reference values.</b> The checks compare the first bending modes of an aluminium bar with the
+      Euler–Bernoulli closed form, <i>f</i> = (β<i>L</i>)² √(<i>EI</i>/(ρ<i>A</i>)) / (2π<i>L</i>²) with β<i>L</i> =
+      1.8751 and 4.6941 for a cantilever and 4.7300 for a free bar, and a square cantilever plate with Leissa's
+      (1969) frequency parameters 3.492 and 8.525 at ν = 0.3.</p>
+    <h4>Validation</h4>
+    <!-- validation:fea -->
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#fea">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#fea.cantilever_eb">Cantilever bar against Euler–Bernoulli</a><br><code>fea.cantilever_eb</code></td><td>Euler–Bernoulli closed form, βL = 1.8751, 4.6941 (20 × 20 × 400 mm aluminium bar)</td><td>0.628 %</td><td>2 %</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#fea.free_free_eb">Free-free bar against Euler–Bernoulli</a><br><code>fea.free_free_eb</code></td><td>Euler–Bernoulli closed form, βL = 4.7300</td><td>0.861 %</td><td>2 %</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#fea.plate_leissa">Square cantilever plate against Leissa</a><br><code>fea.plate_leissa</code></td><td>Leissa (1969) Vibration of Plates, NASA SP-160: C-F-F-F square, λ = 3.492, 8.525 (ν = 0.3)</td><td>1.32 %</td><td>3 %</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:fea -->
+    <p><b>Limits.</b> Linear, small displacements, modal damping only. A tie never opens: bolted joints with corner
+      brackets are softer, so the frequencies are an upper bound on the joints' account. The slots and inner
+      cavities are not meshed, so torsion is the equivalent tube's own (the catalogues give no torsion constant).
+      The default roof stiffness is an assumption, not a measurement. Out of scope: bolt slip, contact, the roof's
+      own flexibility beyond the foot springs, prestress and the sensors' internal modes.</p>
+
+    <h2 id="aero">Aerodynamic drag and vortex shedding</h2>
+    <p><b>What it computes.</b> The drag of every member, plate, foot and sensor of the roof rig, the EV range it
+      costs, vortex shedding against the structure's modes (lock-in) and the wind load on each sensor. It is not
+      CFD: published drag coefficients of simple bluff bodies times the rig's own frontal areas. Module:
+      <code>core/aero.py</code>.</p>
+    <div class="eq">
+      <i>F</i> = ½ ρ <i>U</i><sub>n</sub>² <i>C</i><sub>d</sub> <i>k</i>(<i>L</i>/<i>D</i>) <i>D L</i>,&nbsp;&nbsp;
+      <i>F</i><sub>road</sub> = <i>C</i><sub>rr</sub> <i>m g</i> + ½ ρ <i>C</i><sub>d</sub><i>A</i> <i>V</i>²,&nbsp;&nbsp;
+      <i>f</i> = St <i>U</i>/<i>D</i>,&nbsp;&nbsp;
+      Sc = 4π <i>m</i> ζ / (ρ <i>D</i>²)
+      <span class="w">Slender members follow the cross-flow principle (Hoerner 1965): only the velocity normal to the
+        axis, <i>U</i><sub>n</sub>, makes pressure drag. A circular section has <i>C</i><sub>d</sub> 1.2 below Re
+        2·10⁵ and 0.3 above 5·10⁵; a square section face-on 2.0. <i>k</i>(<i>L</i>/<i>D</i>) is the finite-length
+        factor (0.63 at <i>L</i>/<i>D</i> = 1 to 1 for an infinite member: White, after Wieselsberger); an end on a
+        wall doubles the effective <i>L</i>/<i>D</i>. Boxes take 1.18 (a plate face-on) to 1.07 (a cube). The road
+        load gives the energy per kilometre with the drive train's efficiency; the rig adds its drag and its mass.
+        Shedding at St 0.20 (circular) or 0.13 (square) locks in where <i>f</i> equals a mode in which the element
+        moves across the wind; the Scruton number Sc (mass per metre <i>m</i>, damping ζ) says how large the motion
+        can be (Blevins 1990).</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> Air density from the gas law and viscosity from Sutherland's law. Parts
+      close to the roof are slowed by a 1/7-power boundary layer with the turbulent flat-plate thickness from the
+      roof's front edge, times a roof speed factor (1 by default; typically 1.1 to 1.3 near the roof's front). An
+      element in another's wake keeps a share of its drag that grows with the spacing (an approximate reading of
+      tandem-cylinder data, Zdravkovich 1977). The base <i>C</i><sub>d</sub><i>A</i> is the vehicle family's typical
+      <i>C</i><sub>d</sub> times a frontal area of 0.84 × width × height unless set; the rolling resistance (0.010)
+      and the drive efficiency (0.85) are typical. The roof-rack check compares the bare rack's range loss with the
+      measured fuel-economy loss of two cars at 65 mph (2 % and 11 %).</p>
+    <h4>Validation</h4>
+    <!-- validation:aero -->
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#aero">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#aero.cylinder">Long circular cylinder: drag and Strouhal number</a><br><code>aero.cylinder</code></td><td>Wieselsberger&#x27;s measurements (Schlichting, Boundary-Layer Theory, Fig. 1.12) and Roshko 1954 (NACA TN 3169)</td><td>4.76 %</td><td>10 %</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#aero.roof_rack_cr2020">Bare roof rack against measured fuel economy</a><br><code>aero.roof_rack_cr2020</code></td><td>Consumer Reports, How Rooftop Carriers Affect Fuel Economy, 2020-05-28: rack only −2 % (RAV4) to −11 % (Altima) at 65 mph</td><td>0 pp</td><td>2 pp</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:aero -->
+    <p><b>Limits.</b> Out of scope: CFD, the vehicle's own flow field beyond the boundary layer and the speed
+      factor, interference drag at joints, lift, unsteady gust loads, rain and snow, galloping of rectangular
+      sections and the drag of cables. Wind noise is not estimated as a level: each element's tone is its shedding
+      frequency, but the level inside the car depends on the roof's transmission loss and on slots and edges.</p>
+
+    <h2 id="cleaning">Cleaning and de-icing</h2>
+    <p><b>What it computes.</b> Washer nozzles, air nozzles and lens heaters placed on the rig's cameras and lidars:
+      whether their spray covers each window, how long a clean takes, how long the washer tank lasts over a shift,
+      whether a heater clears ice at speed in the cold, and what it all adds to the power budget and the harness.
+      Module: <code>core/cleaning.py</code>.</p>
+    <div class="eq">
+      covered share = area of window points inside the cone / window area,&nbsp;&nbsp;
+      landed share = Σ d<i>A</i> cos θ / <i>d</i>² / (2π(1 − cos α))
+      <span class="w">The window (a camera's lens front, a spinning lidar's window band, a fixed lidar's face) is
+        sampled at equal-area points. A point is covered when the ray from the nozzle to it lies within the spray
+        cone (half-angle α about the aim), the nozzle is in front of the surface there and the point is within
+        reach. The share of the spray that lands is the solid angle the covered points subtend from the nozzle over
+        the cone's.</span>
+    </div>
+    <div class="eq">
+      <i>T</i>(<i>t</i>) = <i>T</i><sub>a</sub> + (<i>P</i>/<i>G</i>)(1 − e<sup>−<i>tG</i>/<i>C</i></sup>),&nbsp;&nbsp;
+      <i>G</i> = <i>G</i><sub>0</sub> + <i>h A</i><sub>exposed</sub>,&nbsp;&nbsp;
+      Nu = 0.037 Re<sup>⅘</sup> Pr<sup>⅓</sup>
+      <span class="w">A heated lens assembly is one lumped body of heat capacity <i>C</i> and still-air conductance
+        <i>G</i><sub>0</sub>, both fitted to a maker's two measured warm-ups (5.5 W: −30 to 20 °C in 300 s; 4.5 W: in
+        480 s), which gives <i>G</i><sub>0</sub> = 0.0767 W/K and <i>C</i> = 19.3 J/K. On the road the exposed front
+        adds forced convection, <i>h</i> from the flat-plate correlations at the film temperature (Incropera;
+        turbulent from the leading edge by default, the conservative case for sizing a heater). Ice of thickness δ
+        melts in ρ<sub>ice</sub> δ <i>A</i> (<i>c</i><sub>ice</sub>(0 − <i>T</i><sub>a</sub>) + <i>L</i><sub>f</sub>)
+        over the power left at 0 °C, and never when that is not positive.</span>
+    </div>
+    <p>A clean takes dose × covered area / (flow × the share that lands), and the window needs one each time its
+      obscuration reaches the limit; the nozzle's flow follows the orifice law (<i>Q</i> ∝ √<i>p</i>). An air
+      nozzle is a sonic orifice feeding a self-similar round jet (centreline velocity ∝ 1/<i>x</i>, Gaussian
+      profile, constants from Pope 2000); a window point is cleared of drops where the jet's speed reaches a set
+      value.</p>
+    <p><b>Assumptions and parameters.</b> Every device figure comes from a product's public datasheet, a maker's
+      published measurement fitted here, or a typical value marked as assumed. The dirt dose (millilitres per cm²)
+      and the obscuration rate are assumed figures, since no published accumulation rates or cleaning doses for
+      automotive lenses were found: set them from a test drive or a bench test. A pump's power is assumed where the
+      maker states none (40 W), a nozzle's spray angle where it is adjustable (40°), and the speed at which an air
+      jet sheds drops (10 m/s).</p>
+    <h4>Validation</h4>
+    <!-- validation:cleaning -->
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#cleaning">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#cleaning.spray_cone">Spray cone on a lens window against closed forms</a><br><code>cleaning.spray_cone</code></td><td>circle–circle intersection area and the cone&#x27;s elliptical section, written out in the check</td><td>2.9e-05 share of the window</td><td>0.005 share of the window</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#cleaning.convection">Flat-plate convection against two published worked examples</a><br><code>cleaning.convection</code></td><td>METU ME 212 (F. Arınç), forced convection, Examples 1 and 5 (Incropera&#x27;s correlations)</td><td>0.00136 relative</td><td>0.01 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#cleaning.heater_econ">Lens heater warm-up against e-con Systems&#x27; measurements</a><br><code>cleaning.heater_econ</code></td><td>e-con Systems, &quot;What makes Automatic De-icing and Defogging Cameras Crucial in Dynamic Environments&quot;, 26 Mar 2026, tests 4–5</td><td>0 outcomes</td><td>0 outcomes</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:cleaning -->
+    <p><b>Limits.</b> The spray is a cone: no droplet ballistics, wind or the vehicle's airflow deflecting it. The
+      heater model is one lumped body with forced convection on its exposed front. The air jet is a free jet,
+      without wall effects. The washer fluid's freezing point and the tubing's own heating are not modelled.</p>
 
     <!-- ======================================================== calibration -->
     <h2 id="calib">Unit lens calibration</h2>
@@ -808,7 +1641,7 @@ python -m vantage.validation --list                  # the checks, their referen
       resolution of the images; the app converts them to the sensor's full resolution and its own pixel convention.</p>
     <h4>Validation</h4>
     <!-- validation:calib -->
-<table class="val"><caption>1 of 1 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#calib">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>1 of 1 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#calib">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#calib.unit_recovery">A unit calibration recovers a simulated unit&#x27;s lens</a><br><code>calib.unit_recovery</code></td><td>the simulated unit&#x27;s own intrinsics (the images are rendered from them)</td><td>0.698 px</td><td>1 px</td><td class="ok">✓ pass</td></tr>
 </table>
 <!-- /validation:calib -->
@@ -833,7 +1666,7 @@ python -m vantage.validation --list                  # the checks, their referen
       broken line.</p>
     <h4>Validation</h4>
     <!-- validation:joint -->
-<table class="val"><caption>2 of 2 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#joint">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#joint">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#joint.reference_optimum">The joint solve reaches the optimum of its least-squares problem</a><br><code>joint.reference_optimum</code></td><td>the same problem written out from scratch (own parameterisation, IRLS Gauss–Newton, central differences), solved to convergence</td><td>4.5e-07 σ</td><td>0.01 σ</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#joint.exact_recovery">The joint solve recovers known poses from exact corners</a><br><code>joint.exact_recovery</code></td><td>the injected poses the corners were rendered from</td><td>6.5e-10 degrees or mm</td><td>0.001 degrees or mm</td><td class="ok">✓ pass</td></tr>
 </table>
@@ -863,7 +1696,7 @@ python -m vantage.validation --list                  # the checks, their referen
       verified by Monte Carlo with the machinery that solves real captures.</p>
     <h4>Validation</h4>
     <!-- validation:observability -->
-<table class="val"><caption>4 of 4 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#observability">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>4 of 4 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#observability">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#observability.cameras">Predicted camera σ against the joint solve&#x27;s spread</a><br><code>observability.cameras</code></td><td>Monte Carlo solves with core.joint.joint_solve, the machinery that solves real captures</td><td>0.163 log ratio</td><td>0.226 log ratio</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#observability.boards_placed">Predicted σ with boards laid by hand</a><br><code>observability.boards_placed</code></td><td>Monte Carlo solves with core.joint.joint_solve</td><td>0.179 log ratio</td><td>0.32 log ratio</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#observability.radar">Radar pose σ from corner reflectors</a><br><code>observability.radar</code></td><td>the Fisher information of range and azimuth measurements, written out in the check; Monte Carlo</td><td>2.9e-09 relative</td><td>0.0001 relative</td><td class="ok">✓ pass</td></tr>
@@ -888,13 +1721,64 @@ python -m vantage.validation --list                  # the checks, their referen
     </div>
     <h4>Validation</h4>
     <!-- validation:lidar_calib -->
-<table class="val"><caption>2 of 2 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#lidar_calib">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#lidar_calib">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#lidar_calib.closed_form">Plane-to-plane alignment recovers a known transform</a><br><code>lidar_calib.closed_form</code></td><td>the transform the planes were generated with</td><td>3.3e-15 matrix element</td><td>1e-09 matrix element</td><td class="ok">✓ pass</td></tr>
-<tr><td><a href="validation/validation.html#lidar_calib.recovery">An injected lidar mounting error is recovered</a><br><code>lidar_calib.recovery</code></td><td>the injected mounting error the captures were simulated with</td><td>4.08 mm</td><td>6 mm</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#lidar_calib.recovery">An injected lidar mounting error is recovered</a><br><code>lidar_calib.recovery</code></td><td>the injected mounting error the captures were simulated with</td><td>1.7 mm</td><td>6 mm</td><td class="ok">✓ pass</td></tr>
 </table>
 <!-- /validation:lidar_calib -->
     <p><b>Limits.</b> Boards tilted all the same way leave a direction undetermined (the study names it); a board that
       moved between the camera and lidar captures is set aside, not corrected.</p>
+
+    <h2 id="thermal-intrinsics">Intrinsics against temperature</h2>
+    <p><b>What it computes.</b> How a camera's focal length, principal point and distortion move with its
+      temperature, fitted per unit from <a href="#calib">lens calibrations</a> taken at several temperatures, and the
+      intrinsics compensated for a capture's measured temperature. Module:
+      <code>core/thermal_intrinsics.py</code>.</p>
+    <div class="eq">
+      <i>p</i>(<i>T</i>) = <i>p</i><sub>0</sub> + <i>a</i><sub>1</sub> Δ<i>T</i> + <i>a</i><sub>2</sub> Δ<i>T</i>²,&nbsp;
+      Δ<i>T</i> = <i>T</i> − <i>T</i><sub>ref</sub>;&nbsp;&nbsp;
+      cov(<i>a</i>) = <i>s</i>² (<i>X</i><sup>T</sup><i>X</i>)<sup>−1</sup>;&nbsp;&nbsp;
+      <i>e</i><sub>i</sub><sup>LOO</sup> = <i>e</i><sub>i</sub> / (1 − <i>h</i><sub>ii</sub>)
+      <span class="w">Each parameter <i>p</i> (<i>f</i><sub>x</sub>, <i>f</i><sub>y</sub>, <i>c</i><sub>x</sub>,
+        <i>c</i><sub>y</sub>, <i>k</i><sub>1</sub>…<i>k</i><sub>4</sub>) is fitted against the temperature by
+        ordinary least squares with equal weights, linear or quadratic, <i>T</i><sub>ref</sub> = 20 °C by default.
+        The degree is chosen per parameter by leave-one-out cross-validation, whose residuals are exact in closed
+        form for least squares: <i>e</i><sub>i</sub> the ordinary residual and <i>h</i><sub>ii</sub> the hat
+        matrix's diagonal (Hastie, Tibshirani and Friedman). A quadratic is kept only when its leave-one-out RMS is
+        at least 10 % below the linear's and its curvature stands three standard errors from zero. Predictions come
+        with a confidence interval of the curve and a prediction interval of one new calibration, Student <i>t</i>
+        with <i>n</i> − degree − 1 degrees of freedom.</span>
+    </div>
+    <div class="eq">
+      Δ<i>c</i>/<i>c</i> = α<sub>h</sub> Δ<i>T</i>,&nbsp;&nbsp;
+      Δ<i>f</i>/<i>f</i> = <i>x</i><sub>f</sub> Δ<i>T</i>,&nbsp;
+      <i>x</i><sub>f</sub> = α<sub>g</sub> − (d<i>n</i>/d<i>T</i>)/(<i>n</i> − 1),&nbsp;&nbsp;
+      defocus = (α<sub>h</sub> − <i>x</i><sub>f</sub>) <i>f</i> Δ<i>T</i>
+      <span class="w">The temperature model behind the simulated sweeps: the image scale of a fixed-focus module
+        grows with the lens holder (expansion α<sub>h</sub>); a module that stays in focus follows the lens's own
+        focal length through the thin-lens thermo-optic coefficient <i>x</i><sub>f</sub> (Jamieson 1981), α<sub>g</sub>
+        the glass's expansion and <i>n</i> its index. The defocus of a fixed-focus module is compared with the depth
+        of focus.</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> The sweeps in the app are synthetic, not measurements: no camera here has
+      been calibrated at several temperatures. A simulated sweep renders checkerboard views at each temperature and
+      calibrates them with the app's own calibration, on the model above with published material constants (SCHOTT
+      glass data, polymer data from Apollo Optical Systems). The principal-point drift (the holder's expansion
+      times an eccentricity of its fixing) is a heuristic. The temperature of a record is the camera's while its
+      calibration images were taken; a reading that lags the optics shifts and flattens the curve.</p>
+    <h4>Validation</h4>
+    <!-- validation:thermal_intrinsics -->
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#thermal_intrinsics">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#thermal_intrinsics.press_closed_form">Leave-one-out errors of a thermal curve in closed form</a><br><code>thermal_intrinsics.press_closed_form</code></td><td>brute-force refits (numpy lstsq), an independent computation</td><td>4.2e-09 px</td><td>1e-07 px</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#thermal_intrinsics.interval_coverage">Prediction intervals of a thermal curve cover a new calibration as often as stated</a><br><code>thermal_intrinsics.interval_coverage</code></td><td>Monte Carlo with known truth (2000 trials; the band is 2.6 binomial σ)</td><td>0.0015 share</td><td>0.0127 share</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#thermal_intrinsics.drift_recovery">A simulated temperature sweep&#x27;s drift is recovered by calibrating the rendered boards</a><br><code>thermal_intrinsics.drift_recovery</code></td><td>the true intrinsics the views were rendered with (the material model: SCHOTT, Apollo Optical Systems, Jamieson 1981)</td><td>0.439 σ</td><td>3 σ</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:thermal_intrinsics -->
+    <p><b>Limits.</b> Outside the temperatures measured a curve is an extrapolation: its uncertainty grows and its
+      shape is not known, and the result says so. With four to eight temperatures the cross-validated error is
+      itself uncertain by tens of per cent. A calibration's own covariance is not in its record, so the residual
+      scale is estimated from the scatter about the curve. Real temperature sweeps of the units are needed before a
+      curve is relied on.</p>
 
     <!-- ======================================================== data and studies -->
     <h2 id="formats">Dataset calibration files</h2>
@@ -918,7 +1802,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </table>
     <h4>Validation</h4>
     <!-- validation:formats -->
-<table class="val"><caption>7 of 7 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#formats">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>7 of 7 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#formats">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#formats.nuscenes">nuScenes calibrated_sensor rows</a><br><code>formats.nuscenes</code></td><td>the nuScenes devkit&#x27;s convention (points into the sensor frame by −translation, then the rotation transposed); OpenCV&#x27;s fisheye projection</td><td>7.5e-07 px</td><td>0.05 px</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#formats.kitti">KITTI calib_cam_to_cam and calib_cams_to_vehicle</a><br><code>formats.kitti</code></td><td>the KITTI raw devkit&#x27;s (and pykitti&#x27;s) reading of the files</td><td>0.00064 px</td><td>0.05 px</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#formats.ros_camera_info">ROS camera_info files</a><br><code>formats.ros_camera_info</code></td><td>sensor_msgs/CameraInfo and the camera_calibration_parsers YAML layout; OpenCV</td><td>6.5e-07 px</td><td>0.05 px</td><td class="ok">✓ pass</td></tr>
@@ -947,7 +1831,7 @@ python -m vantage.validation --list                  # the checks, their referen
     </div>
     <h4>Validation</h4>
     <!-- validation:experiments -->
-<table class="val"><caption>4 of 4 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#experiments">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>4 of 4 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#experiments">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#experiments.sobol_ishigami">Sobol indices of the Ishigami function</a><br><code>experiments.sobol_ishigami</code></td><td>the analytic Sobol indices of the Ishigami function</td><td>0.00049 index</td><td>0.02 index</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#experiments.morris_linear">Morris elementary effects of a linear function</a><br><code>experiments.morris_linear</code></td><td>the elementary effects of a linear function, which are its coefficients exactly</td><td>7.9e-16 response per range</td><td>1e-09 response per range</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#experiments.wilson">Wilson&#x27;s interval for a share</a><br><code>experiments.wilson</code></td><td>scipy.stats.binomtest(k, n).proportion_ci(method=&#x27;wilson&#x27;)</td><td>1.1e-16 share</td><td>1e-09 share</td><td class="ok">✓ pass</td></tr>
@@ -956,6 +1840,143 @@ python -m vantage.validation --list                  # the checks, their referen
 <!-- /validation:experiments -->
     <p><b>Limits.</b> Each response is the study's own figure, with that study's limits; Sobol indices need enough base
       samples to settle (their intervals say when).</p>
+
+    <h2 id="usd">OpenUSD rig export</h2>
+    <p><b>What it computes.</b> A variant's rig as an OpenUSD stage written directly as text: the vehicle's body
+      with its materials, the rig parts, every camera as a USD camera with its exact intrinsics, lidars and radars
+      as prims with their parameters; beside it the rig in NVIDIA's NCore V4 format. Module:
+      <code>core/usd_export.py</code>.</p>
+    <div class="eq">
+      focalLength = <i>f</i><sub>mm</sub>/100,&nbsp;&nbsp;
+      horizontalAperture = <i>W</i> <i>p</i>/100,&nbsp;&nbsp;
+      horizontalApertureOffset = (<i>W</i>/2 − <i>c</i><sub>x</sub>) <i>p</i>/100,&nbsp;&nbsp;
+      verticalApertureOffset = (<i>c</i><sub>y</sub> − <i>H</i>/2) <i>p</i>/100
+      <span class="w">USD's camera attributes are in tenths of a scene unit; with one metre per unit that is
+        decimetres, so a 2.0 mm lens is focalLength 0.02. <i>W</i> × <i>H</i> is the image in pixels, <i>p</i> the
+        pixel pitch in millimetres, (<i>c</i><sub>x</sub>, <i>c</i><sub>y</sub>) the principal point. USD's camera
+        looks down −Z with +Y up and its film y is up, while the app's optical frame is OpenCV's (+Z forward, +Y
+        down), so the prim's rotation is the optical frame's turned by diag(1, −1, −1). Each sensor's transform is
+        relative to the vehicle, in the ISO 8855 frame, in metres.</span>
+    </div>
+    <div class="eq">
+      θ<sub>d</sub> = θ (1 + <i>k</i><sub>1</sub>θ² + <i>k</i><sub>2</sub>θ⁴ + <i>k</i><sub>3</sub>θ⁶ + <i>k</i><sub>4</sub>θ⁸),&nbsp;&nbsp;
+      <i>r</i> = <i>f</i> θ<sub>d</sub>
+      <span class="w">A fisheye is written with NVIDIA's OpenCV-fisheye lens-distortion attributes, whose model is the
+        app's Kannala–Brandt model exactly; other projections are fitted with this polynomial and the fit's RMS in
+        pixels is stated on the prim. A rectilinear lens is exact as a plain USD camera; one with radial and
+        tangential terms also gets the OpenCV-pinhole attributes.</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> Every pose is the variant's own. Materials facing the radars carry their
+      77 GHz permittivity, loss tangent and thickness from the materials library of
+      <a href="#radar">Radar range and the bumper fascia</a>: typical values, not a measurement of the user's parts.
+      The check reads the written text back, projects 400 random rays per camera by the attributes' own published
+      formulas and compares with the app's lens, each camera against an allowance of 0.01 px plus three times a
+      fitted lens's RMS. The OpenCV-pinhole attribute names were written from memory of NVIDIA's page and not
+      re-read: the same terms are also written as <code>vantage:lens:radtan</code>.</p>
+    <h4>Validation</h4>
+    <!-- validation:usd -->
+<table class="val"><caption>1 of 1 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#usd">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#usd.camera_projection">An exported USD camera projects as Vantage&#x27;s lens does</a><br><code>usd.camera_projection</code></td><td>Independent: the USD camera&#x27;s standard attributes (OpenUSD UsdGeomCamera: tenths of a scene unit, aperture offsets) and NVIDIA&#x27;s OpenCV fisheye attributes, read back from the written text and projected by their own published formulas, against core.lens on 400 random rays per camera of the sample&#x27;s data rig</td><td>0.00048 × the camera&#x27;s allowance</td><td>1 × the camera&#x27;s allowance</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:usd -->
+    <p><b>Limits.</b> No USD library reads the file in the check: it is the attributes' documented meaning that is
+      compared, not a renderer's output. NuRec's own reconstruction format is not public: the rig is written in its
+      documented input format. Lidar and radar prims carry the figures a simulator's vendor profile needs, not the
+      profile.</p>
+
+    <h2 id="sotif">SOTIF: stopping distance and the ODD bound</h2>
+    <p><b>What it computes.</b> In the sense of ISO 21448: which triggering conditions (rain, fog, snow, night, low
+      sun, lens dirt, a tunnel exit, the blind volume near the car, housings in view) make the rig's perception
+      insufficient, each cell read off one of the app's own studies, and the highest speed at which the rig still
+      detects the critical road users within the stopping distance under each condition. It supports a safety case;
+      it is not a certification. Module: <code>core/sotif.py</code>.</p>
+    <div class="eq">
+      <i>d</i>(<i>v</i>) = <i>v t</i><sub>d</sub> + <i>v t</i><sub>j</sub> − <i>a t</i><sub>j</sub>²/6 + (<i>v</i> − <i>a t</i><sub>j</sub>/2)² / (2<i>a</i>),&nbsp; <i>t</i><sub>j</sub> = <i>a</i>/jerk&nbsp; (for <i>v</i> ≥ <i>a t</i><sub>j</sub>/2);&nbsp;&nbsp;
+      <i>d</i>(<i>v</i>) = (2/3) <i>v</i> √(2<i>v</i>/jerk) + <i>v t</i><sub>d</sub>&nbsp; (below)
+      <span class="w">The distance travelled during the delay <i>t</i><sub>d</sub> (perception plus reaction plus any
+        blind time) at constant speed, then while the deceleration ramps up at a constant jerk, then at full
+        deceleration <i>a</i> = min(the model's deceleration, μ<i>g</i>) on the condition's road. The maximum safe
+        speed of a condition is the largest <i>v</i> with <i>d</i>(<i>v</i>) ≤ range − margin (closed form on the
+        main branch, bisection on the ramp branch); the ODD speed limit is the minimum over the conditions the ODD
+        includes.</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> Stop models: UN Regulation No. 157's competent and careful human driver
+      (the default: 0.4 s risk evaluation, 0.75 s to the start of deceleration, rising to 0.774 g in 0.6 s) and its
+      fuzzy safety model (0.75 s, jerk 12.65 m/s³, 6 m/s²); AASHTO's design stopping sight distance (2.5 s and a
+      constant 11.2 ft/s² = 3.41 m/s²); or your own figures. Peak road adhesion, the lower end of each range: dry
+      asphalt 0.8, wet 0.5, hard-packed snow 0.2, ice 0.1 (Wong 2008). Ranges are measured from the front bumper in
+      the ego lane corridor ahead, with a stop margin of 2 m. The basis says which sensors make the range: by
+      default the second-best sensor type at each azimuth, so two kinds of sensor agree. The AASHTO model is checked
+      against the twelve design values of WSDOT's Exhibit 1260-1, to the foot.</p>
+    <h4>Validation</h4>
+    <!-- validation:sotif -->
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#sotif">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#sotif.stopping_closed_form">Stopping distance with a jerk ramp against a time-stepped integration</a><br><code>sotif.stopping_closed_form</code></td><td>the kinematics stepped in time (midpoint rule, 5 µs) in the check, independent of the closed form</td><td>8.3e-08 m</td><td>0.005 m</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#sotif.wsdot_ssd">Design stopping sight distance against WSDOT Exhibit 1260-1 (AASHTO)</a><br><code>sotif.wsdot_ssd</code></td><td>WSDOT Design Manual M 22-01.23 (September 2024), Exhibit 1260-1, as printed</td><td>0 ft</td><td>0 ft</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:sotif -->
+    <p><b>Limits.</b> Every study's own limits apply unchanged. The range is the far range; objects nearer than a
+      camera's nearest resolving range are the blind-volume row's business. The detector minimums are the perception
+      range's typical pixel heights, not a trained detector's measured recall; lens drops and dirt rates are
+      heuristics; the exposure adaptation rate at a tunnel exit is assumed. Conditions are taken one at a time, with
+      no combinations, and the sensors of the basis are taken as fused without latency.</p>
+
+    <h2 id="public-rigs">Public real rigs: KITTI and nuScenes</h2>
+    <p><b>What it checks.</b> The other checks say a model is computed correctly; they do not say it describes a
+      rig somebody built. These take two rigs whose makers published both a description (a paper, a website) and a
+      measured calibration, the KITTI recording car (Geiger et al. 2013) and the nuScenes car (Caesar et al. 2020),
+      give the app one set of published figures and compare its answer with a different published figure. Modules:
+      <code>core/reference_rigs.py</code>, <code>core/lens.py</code>, <code>core/sensors.py</code>; the figures are
+      in <code>validation/public_data</code>.</p>
+    <div class="eq">
+      <b>y</b> = <i>P</i><sub>rect</sub> <i>R</i><sub>rect</sub> (<i>R</i> | <i>T</i>) <b>X</b>;&nbsp;&nbsp;
+      camera position = −<i>R</i><sup>T</sup><i>T</i>
+      <span class="w">KITTI: a Velodyne point <b>X</b> lands at <b>y</b> in a rectified image by the raw data
+        development kit's formula, written out in the check and compared with the project built from the same
+        files. nuScenes: a point goes into the sensor frame by minus the translation and the transposed w-first
+        quaternion, then through the camera's intrinsic matrix. Both projections must agree with the app's to
+        0.01 px.</span>
+    </div>
+    <p><b>What is compared.</b> A KITTI rig entered from the paper's set-up sketch (0.54 m baseline, the colour
+      camera 0.06 m beside, the Velodyne 0.27 m behind and 0.08 m above) and written with the app's KITTI exporter
+      must land within 0.02 m and 3° of the calibration of 2011-09-26. The library's KITTI and nuScenes lenses must
+      give focal lengths within 5 % of the calibrated ones. The nuScenes cameras' stated directions (0°, ±55°,
+      ±110°, 180°) must match the yaw read from the calibration's quaternions within 2°. The paper's "full 360
+      degree field of view" must hold for the six calibrated cameras at 20, 40 and 80 m and for the five radars at
+      15 m, with no body modelled. The library's lidar and radar entries must agree with the papers' figures within
+      5 %.</p>
+    <p><b>Assumptions and parameters.</b> Each encoded figure has a status. Only <i>published</i> figures are used
+      as a check's reference; an <i>assumed</i> figure (where KITTI's rig sits along the car, for example) is an
+      input at most, and each check's detail names the ones it leans on. The papers' and websites' figures are
+      quoted from memory and were not re-read when the files were written: check them against the source before you
+      cite them. The KITTI calibration figures were copied digit for digit from the public files. Since the library's
+      KITTI lens was set from this calibration, <code>kitti_focal</code> is not an independent test of it: it shows
+      how far one entry stands from the four hand-set units. Three more checks run on your own copy of the datasets'
+      files when <code>VANTAGE_PUBLIC_DATA</code> names their folder. The full notes, with what the checks found,
+      are in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/validation-public-rigs.md">docs/validation-public-rigs.md</a>.</p>
+    <h4>Validation</h4>
+    <!-- validation:public_rigs -->
+<table class="val"><caption>10 of 10 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#public_rigs">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#public_rigs.kitti_layout">KITTI: the paper&#x27;s sketch against the calibration&#x27;s positions</a><br><code>public_rigs.kitti_layout</code></td><td>KITTI&#x27;s calibration of 2011-09-26 (calib_cam_to_cam.txt R, T; calib_velo_to_cam.txt T): −RᵀT per camera, written out in the check</td><td>0.00722 m</td><td>0.02 m</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.kitti_frames">KITTI: Vantage&#x27;s exported rotations against the calibration&#x27;s</a><br><code>public_rigs.kitti_frames</code></td><td>KITTI&#x27;s calibration of 2011-09-26: R_xx of calib_cam_to_cam.txt and R of calib_velo_to_cam.txt</td><td>2.12 deg</td><td>3 deg</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.kitti_focal">KITTI: the library lens through the lens model against the calibrated focal lengths and fields</a><br><code>public_rigs.kitti_focal</code></td><td>KITTI&#x27;s calibration of 2011-09-26 (K_xx, D_xx); the lens is a 4–8 mm varifocal set by hand (KITTI&#x27;s set-up page), so the four units differ; the paper&#x27;s nominal 4 mm is reported beside it</td><td>0.0355 relative</td><td>0.05 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.kitti_projection">KITTI: the calibration read into a project projects as the devkit does</a><br><code>public_rigs.kitti_projection</code></td><td>KITTI raw data devkit: y = P_rect_xx R_rect_00 (R | T) X, written out in the check, on the calibration of 2011-09-26</td><td>2.5e-05 px</td><td>0.01 px</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.nuscenes_focal">nuScenes: the 5.5 mm lens through the lens model against the calibrated focal lengths</a><br><code>public_rigs.nuscenes_focal</code></td><td>nuScenes v1.0-mini calibrated_sensor.json, first calibration set: camera_intrinsic of CAM_FRONT, CAM_FRONT_LEFT/RIGHT and CAM_BACK_LEFT/RIGHT</td><td>0.0396 relative</td><td>0.05 relative</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.nuscenes_mounting">nuScenes: the stated camera directions against the calibration&#x27;s</a><br><code>public_rigs.nuscenes_mounting</code></td><td>nuScenes website, camera orientation (55° offsets); calibrated_sensor.json rotations of the first calibration set</td><td>1.4 deg</td><td>2 deg</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.nuscenes_surround">nuScenes: the six cameras close the ring round the car</a><br><code>public_rigs.nuscenes_surround</code></td><td>Caesar et al. 2020, abstract: 6 cameras, 5 radars and 1 lidar, &quot;all with full 360 degree field of view&quot;</td><td>0 deg</td><td>0 deg</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.nuscenes_radar_ring">nuScenes: the five radars close the ring round the car</a><br><code>public_rigs.nuscenes_radar_ring</code></td><td>Caesar et al. 2020, abstract: 5 radars &quot;with full 360 degree field of view&quot;; calibrated_sensor.json radar poses</td><td>0 deg</td><td>0 deg</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.nuscenes_projection">nuScenes: the calibration read into a project projects as the devkit does</a><br><code>public_rigs.nuscenes_projection</code></td><td>nuScenes devkit convention: into the sensor frame by −translation and the w-first quaternion transposed, then camera_intrinsic, written out in the check, on the first v1.0-mini calibration set</td><td>7.7e-13 px</td><td>0.01 px</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#public_rigs.sensor_library">The datasets&#x27; lidars and radar: library entries against the papers&#x27; figures</a><br><code>public_rigs.sensor_library</code></td><td>Geiger et al. 2013, Sec. II (26.8°, ~1.3 million points/s, 120 m); nuScenes website (+10° to −30°, 1080 ± 10 points per ring, radar up to 250 m)</td><td>0.0335 relative</td><td>0.05 relative</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:public_rigs -->
+    <p><b>Limits.</b> A published calibration is one vehicle on one day. A paper's nominal figure is rounded and
+      sometimes ambiguous (an "opening angle" without an axis); the bands are acceptance bands for nominal data,
+      chosen from that rounding. The two projection checks read the same numbers on both sides, so they are about
+      conventions (frames, quaternion order, pixel centres), not about whether the calibration matches the images.
+      No check compares a prediction with an image: coverage, occlusion, perception range, exposure and timing are
+      not validated here. The rigs are two, both roof-mounted; nothing here is evidence about a fisheye surround
+      rig behind bumpers and mirrors.</p>
 
     <!-- ======================================================== recordings -->
     <h2 id="recording-checks">Recording checks: frozen cameras and capture skew</h2>
@@ -1004,7 +2025,7 @@ python -m vantage.validation --list                  # the checks, their referen
       the same seed.</p>
     <h4>Validation</h4>
     <!-- validation:recording -->
-<table class="val"><caption>2 of 2 checks passed (Vantage 0.10.0, run 2026-11-14, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#recording">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#recording">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
 <tr><td><a href="validation/validation.html#recording.frozen_runs">A frozen camera is found with its repeated frames</a><br><code>recording.frozen_runs</code></td><td>the runs as written into the sequence; rig health&#x27;s independent counter (pixel equality of the thumbnails)</td><td>0 frames</td><td>0 frames</td><td class="ok">✓ pass</td></tr>
 <tr><td><a href="validation/validation.html#recording.capture_skew">Rig health judges the capture skew against the sync plan</a><br><code>recording.capture_skew</code></td><td>the trigger times of a clockwise 10 Hz lidar sweep written out in the check (the front camera at 0 ms, the right one at 25 ms, the left one at 75 ms)</td><td>0.2 ms</td><td>0.5 ms</td><td class="ok">✓ pass</td></tr>
 </table>
@@ -1015,6 +2036,111 @@ python -m vantage.validation --list                  # the checks, their referen
       rotation check under-reads rotations about the optical axis (a down-pitched mirror camera's roll: −0.11° bias on
       CARLA), keeps a common pitch bias of −0.04 to −0.10° on every CARLA camera, and on a road sloping away lets far
       kerbs pass the 0.4 m filter; with fewer than five frames the sign test cannot accept the fine map's answer.</p>
+
+    <!-- ======================================================== simulation and replay -->
+    <h2 id="neural-replay">Neural log replay: the unscented projection</h2>
+    <p><b>What it computes.</b> The log replay's Gaussian scene projected through each camera's exact model, with a
+      lidar opacity of its own per Gaussian, pedestrians as articulated bodies posed from the recorded images, and
+      traffic lights as emissive planes showing their recorded state. Every addition is measured against the log
+      replay it extends, on the same drive. Module: <code>core/neural_replay.py</code>.</p>
+    <div class="eq">
+      <b>μ</b>′ = Σ<sub>i</sub> <i>w</i><sub>i</sub> π(<b>χ</b><sub>i</sub>),&nbsp;&nbsp;
+      Σ′ = Σ<sub>i</sub> <i>w</i><sub>i</sub> (π(<b>χ</b><sub>i</sub>) − <b>μ</b>′)(π(<b>χ</b><sub>i</sub>) − <b>μ</b>′)<sup>T</sup>
+      <span class="w">The Unscented Transform (Wu et al. 2025, 3DGUT): each Gaussian's seven sigma points
+        <b>χ</b><sub>i</sub> go through the camera's own projection π (a Kannala–Brandt fisheye far beyond 90°, any
+        lens model, a lidar's beam grid); their weighted mean and covariance say where it lands and which tiles it
+        touches. Its response at a pixel is evaluated in 3D, the Gaussian's maximum along that pixel's ray, so
+        nothing about the projection is approximated. Rolling shutter is taken per row: every pixel's ray leaves
+        the camera where it was when its row was read.</span>
+    </div>
+    <p><b>Lidar opacity.</b> Every Gaussian has a camera opacity and a lidar opacity, the second fitted to the
+      training sweeps alone: per beam, the binary cross-entropy of the accumulated opacity against whether the
+      recorded beam returned, plus the range error where both return. Glass is the case it is for: see-through for
+      the camera, a return where the lidar sees one.</p>
+    <p><b>Walkers.</b> A kinematic tree of 13 segments with 22 joint angles, segment lengths as fractions of the
+      stature (Winter 2009), the stature the annotated box's height. The pose per instant is a gait prior from the
+      track's speed and, when the keypoint model is installed, a fit to 2D keypoints of every recorded view: robust
+      reprojection error through each camera's exact model, plus the prior, temporal smoothness and joint limits.</p>
+    <p><b>Assumptions and parameters.</b> No code of the reference implementation is used: the transform is written
+      into the app's own rasteriser. The walker's body is the app's capsule model unless a parametric body model is
+      supplied by the user under its own licence. A traffic light's state is the ground truth's when it states one,
+      else read from the recorded images.</p>
+    <h4>Validation</h4>
+    <!-- validation:neural_replay -->
+<table class="val"><caption>3 of 3 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#neural_replay">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#neural_replay.ut_monte_carlo">The Unscented Transform places a Gaussian through a fisheye as a Monte Carlo does</a><br><code>neural_replay.ut_monte_carlo</code></td><td>Monte Carlo through the same projection</td><td>0.105 px</td><td>0.5 px</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#neural_replay.ut_axis">The 3D response along each ray equals the closed form on an equidistant lens&#x27;s axis</a><br><code>neural_replay.ut_axis</code></td><td>the closed form of EWA with the 0.3 px² dilation (exact on the axis)</td><td>2.3e-05 alpha</td><td>0.0002 alpha</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#neural_replay.skeleton_fit">The walker fit recovers known joint angles from noisy keypoints</a><br><code>neural_replay.skeleton_fit</code></td><td>the synthetic walk&#x27;s own angles</td><td>5.17 °</td><td>6 °</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:neural_replay -->
+    <p><b>Limits.</b> The images it renders are not recordings: compare rigs and conditions on the same
+      reconstruction, not the absolute figures with recorded ones. Clothing, hair and carried objects are only
+      colour; keypoints come from fisheye crops that a model trained on rectilinear photos has not seen; moving
+      actors are posed at a frame's middle-row time; a traffic light's state is read from a few pixels when the
+      recording does not state it.</p>
+
+    <h2 id="relight">Relighting</h2>
+    <p><b>What it computes.</b> Re-rendered frames of the log replay relit to conditions that were never driven: a
+      wet road with glare, night under the vehicle's own headlamps, snow. Every relit frame and figure says relit,
+      not recorded. Module: <code>core/relight.py</code>.</p>
+    <div class="eq">
+      <i>R</i>(θ) = <i>R</i><sub>0</sub> + (1 − <i>R</i><sub>0</sub>)(1 − cos θ)⁵,&nbsp; <i>R</i><sub>0</sub> = ((<i>n</i> − 1)/(<i>n</i> + 1))² = 0.020 for <i>n</i> = 1.333;&nbsp;&nbsp;
+      <i>E</i> = Σ <i>I</i> cos θ / <i>d</i>²
+      <span class="w">Wet: Schlick's (1994) approximation of the Fresnel reflectance of a water film, times the sky
+        the reflected ray sees and a specular lobe of the sun; horizontal surfaces are darkened to a set share of
+        their reflectance (a water film darkens a rough surface by total internal reflection: Lekner and Dorf 1988;
+        the default 0.6 is a typical figure for asphalt, not measured here). Night: each
+        surface's illuminance from the two headlamps, the class B low beam of <a href="#weather">Weather and
+        night</a>, without shadows, its reflectance taken from the daylight render. Snow: surfaces facing up covered
+        towards a fresh snow's reflectance 0.85 (Warren 1982), and falling snow as extinction from ITU-R P.1814's
+        snow coefficients with Koschmieder's airlight blend over each pixel's range.</span>
+    </div>
+    <p><b>Assumptions and parameters.</b> The physical method works in linear light from each pixel's colour, range
+      and its dominant Gaussian's normal, and is deterministic (the read noise and the flakes are seeded). The
+      optional diffusion method (InstructPix2Pix) changes the look of a frame and has no notion of the scene's
+      geometry or the headlamps' photometry. The night exposure and noise are typical, not a sensor's.</p>
+    <h4>Validation</h4>
+    <!-- validation:relight -->
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#relight">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#relight.schlick_water">The wet road&#x27;s Fresnel term matches water&#x27;s exact reflectance</a><br><code>relight.schlick_water</code></td><td>the Fresnel equations</td><td>0.0092 reflectance</td><td>0.01 reflectance</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#relight.snow_extinction">Falling snow&#x27;s extinction is ITU-R P.1814&#x27;s</a><br><code>relight.snow_extinction</code></td><td>ITU-R P.1814 Table 3</td><td>1.3e-16 relative</td><td>1e-06 relative</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:relight -->
+    <p><b>Limits.</b> No shadows from the headlamps or the sun, no reflections of the scene in the water (the sky
+      only), no rain streaks or drops on the lens, no snow on the moving objects' sides. A relit frame is a what-if,
+      not a recording of that weather.</p>
+
+    <h2 id="ego-composite">The user's body composited into simulator images</h2>
+    <p><b>What it computes.</b> CARLA renders its own car, not the project's. The project's body, rig parts and
+      housings are composited into CARLA's camera images, lidar sweeps and ground truth, live and on recorded
+      drives, so that the checks that compare a camera with the plan's body (the as-built check, rig health's
+      body-edge indicator) can be run on simulated drives. Module: <code>core/ego_composite.py</code>.</p>
+    <p><b>The ego layer.</b> Every pixel of a camera's image is unprojected through the camera's own lens model, and
+      its ray from the camera's mount (the planned one, or the actual one of a turned or moved camera) is cast
+      exactly against the triangles of the body, the rig parts and every other sensor's housing (Möller and Trumbore,
+      on the triangles an angular grid about the camera says the ray can meet). Each pixel's depth is the exact
+      range along its own ray, not a cube-map texel's. The body is painted wherever it is nearer than what CARLA saw
+      there. CARLA's own car, where the project's body does not cover it, is filled from the neighbouring frames of
+      the same camera (a static world assumed, moving objects not used), then inpainted or marked invalid. Lidar
+      points whose ray meets the project's body are removed or moved onto it, and the ground truth's classes,
+      instances, range and boxes are rewritten to match.</p>
+    <p><b>Assumptions and parameters.</b> The body's look is a plausible shading under CARLA's sun and sky with
+      typical albedos per material class, scaled so that the scene around the body, taken as middle grey, comes out
+      at the level CARLA's image shows there. CARLA's sun azimuth convention is taken as its sky's directional
+      light; CARLA does not document it. The two checks compare the layer's coverage and range with OpenGL's depth
+      buffer on two virtual pinhole views (skipped where no headless OpenGL is available), and each camera's layer
+      with the analysis's <a href="#occlusion">occlusion cube</a> mask on the sample's data rig.</p>
+    <h4>Validation</h4>
+    <!-- validation:ego_composite -->
+<table class="val"><caption>2 of 2 checks passed (Vantage 0.11.0, run 2026-11-25, seed 20261027); figures and the numbers behind each in the <a href="validation/validation.html#ego_composite">validation report</a>.</caption><tr><th>Check</th><th>Reference</th><th>Error</th><th>Tolerance</th><th>Result</th></tr>
+<tr><td><a href="validation/validation.html#ego_composite.layer_vs_gl_depth">The composited body&#x27;s depth equals OpenGL&#x27;s depth buffer</a><br><code>ego_composite.layer_vs_gl_depth</code></td><td>Independent: the same triangles rasterised by OpenGL (EGL, headless) into a 32-bit float depth buffer through the same pinhole, planar depth turned into range along each pixel&#x27;s ray</td><td>0 % of the body&#x27;s pixels</td><td>1 % of the body&#x27;s pixels</td><td class="ok">✓ pass</td></tr>
+<tr><td><a href="validation/validation.html#ego_composite.layer_vs_occlusion_cube">The composited body is the analysis&#x27;s body</a><br><code>ego_composite.layer_vs_occlusion_cube</code></td><td>The analysis&#x27;s occlusion cube (core.occlusion, as core.asbuilt and core.rig_health look it up) and core.lens&#x27;s own unprojection, on every camera of the sample&#x27;s data rig</td><td>0.0199 1 − IoU</td><td>0.05 1 − IoU</td><td class="ok">✓ pass</td></tr>
+</table>
+<!-- /validation:ego_composite -->
+    <p><b>Limits.</b> Not a physical render: no reflections of the scene, no lights, no dirt. The body is mounted
+      where CARLA's car is and moves with CARLA's physics; other traffic collides with CARLA's car, not with it.
+      Live, a translation fault moves the project's body exactly but CARLA's own car only by the turn. Lidar points
+      that CARLA's car returned are removed, since the scene behind them is not known.</p>
 
     <!-- ======================================================== reference -->
     <h2 id="datasheets">e-con lens datasheets</h2>
@@ -1089,6 +2215,16 @@ python -m vantage.validation --list                  # the checks, their referen
 <li id="ref-wu2025_3dgut"><b>[wu2025_3dgut]</b> Q. Wu, J. Martinez Esturo, A. Mirzaei, N. Moenne-Loccoz, Z. Gojcic, &quot;3DGUT: Enabling Distorted Cameras and Secondary Rays in Gaussian Splatting&quot;, CVPR 2025, arXiv:2412.12507.</li>
 <li id="ref-winter2009"><b>[winter2009]</b> D. A. Winter, &quot;Biomechanics and Motor Control of Human Movement&quot;, 4th ed., Wiley, 2009.</li>
 <li id="ref-schlick1994"><b>[schlick1994]</b> C. Schlick, &quot;An Inexpensive BRDF Model for Physically-based Rendering&quot;, Computer Graphics Forum 13(3), 1994.</li>
+<li id="ref-kitti_calib"><b>[kitti_calib]</b> KITTI raw data, calibration of 2011-09-26 (calib_cam_to_cam.txt, calib_velo_to_cam.txt), https://www.cvlibs.net/datasets/kitti/raw_data.php; the raw data development kit&#x27;s readme for the files&#x27; layout.</li>
+<li id="ref-kitti_setup"><b>[kitti_setup]</b> The KITTI Vision Benchmark Suite, Sensor Setup (the equipment list: four 4–8 mm varifocal lenses), https://www.cvlibs.net/datasets/kitti/setup.php.</li>
+<li id="ref-nuscenes_calib"><b>[nuscenes_calib]</b> nuScenes v1.0-mini, calibrated_sensor.json and sensor.json (the first calibration set), and the nuScenes website&#x27;s data-collection page (car set-up, sensor list), https://www.nuscenes.org/nuscenes.</li>
+<li id="ref-fong2025"><b>[fong2025]</b> W. K. Fong et al., &quot;nuScenes Revisited&quot;, arXiv:2512.02448 (the 5.5 mm lens of the front and side cameras).</li>
+<li id="ref-goodman2005"><b>[goodman2005]</b> J. W. Goodman, Introduction to Fourier Optics, 3rd ed., Roberts &amp; Company, 2005, ch. 6 (the optical transfer function of a diffraction-limited system; a circular pupil&#x27;s is its autocorrelation).</li>
+<li id="ref-boreman2001"><b>[boreman2001]</b> G. D. Boreman, Modulation Transfer Function in Optical and Electro-Optical Systems, SPIE Press, 2001 (the detector footprint, motion and defocus terms of a system MTF).</li>
+<li id="ref-brown1971"><b>[brown1971]</b> D. C. Brown, &quot;Close-range camera calibration&quot;, Photogrammetric Engineering 37(8), 855–866, 1971 (radial and decentring distortion: the model OpenCV and ROS call plumb bob or radtan).</li>
+<li id="ref-longuet1980"><b>[longuet1980]</b> H. C. Longuet-Higgins and K. Prazdny, &quot;The interpretation of a moving retinal image&quot;, Proceedings of the Royal Society of London B 208, 385–397, 1980 (the motion field of a moving camera: a translational part that falls with depth and a rotational part that does not).</li>
+<li id="ref-marshall1999"><b>[marshall1999]</b> G. F. Marshall, &quot;Risley prism scan patterns&quot;, Proc. SPIE 3787, Optical Scanning: Design and Application, 74–86, 1999 (two rotating wedge prisms: to first order the deflections add as vectors, giving rosettes and spirals by the ratio of the rates). Cited from memory: check the details before quoting.</li>
+<li id="ref-liu2021"><b>[liu2021]</b> Z. Liu, F. Zhang and X. Hong, &quot;Low-cost retina-like robotic lidars based on incommensurable scanning&quot;, IEEE/ASME Trans. Mechatronics 27(1), 58–68, 2022 (arXiv:2006.11034): non-repetitive two-prism scanning and its coverage against integration time. Cited from memory: check the details before quoting.</li>
 <li id="ref-widger1976"><b>[widger1976]</b> W. K. Widger, M. P. Woodall, &quot;Integration of the Planck blackbody radiation function&quot;, Bull. Am. Meteorol. Soc. 57(10), 1217–1219, 1976 (the series of the Planck integral).</li>
 <li id="ref-codata2018"><b>[codata2018]</b> E. Tiesinga et al., &quot;CODATA recommended values of the fundamental physical constants: 2018&quot;, Rev. Mod. Phys. 93, 025010, 2021 (h, c, k exact; σ derived).</li>
 <li id="ref-lynred_pico640s"><b>[lynred_pico640s]</b> Lynred, PICO640S datasheet (ref. 06/2020/01): recognition distances of a 1.80 m × 0.50 m human with 19, 50 and 75 mm lenses for Johnson&#x27;s criteria (read 2026-11-11).</li>
@@ -1153,6 +2289,8 @@ python -m vantage.validation --list                  # the checks, their referen
 <li id="ref-formats.project_dir_round_trip"><b>[formats.project_dir_round_trip]</b> the project as loaded from its .vantage file (identity: nothing may change)</li>
 <li id="ref-formats.project_diff_known_edits"><b>[formats.project_diff_known_edits]</b> the edits applied: a camera moved 50 mm forward and 14 mm up and yawed 2°, a lidar pitched 1.5°, a lens swapped, a tolerance changed</li>
 <li id="ref-formats.project_merge_two_edits"><b>[formats.project_merge_two_edits]</b> the two edits applied by hand (different cameras: no conflict; the same value two ways: one conflict)</li>
+<li id="ref-adi_gmsl2"><b>[adi_gmsl2]</b> Analog Devices, MAX96717 (GMSL2 serializer) and MAX96712 (quad GMSL2 deserializer) data sheets: forward link rate 3 or 6 Gbit/s; MIPI CSI-2 D-PHY output up to 2.5 Gbit/s per lane.</li>
+<li id="ref-mipi_csi2"><b>[mipi_csi2]</b> MIPI Alliance, Specification for Camera Serial Interface 2 (CSI-2) and D-PHY: the payload a port carries is its data lanes × the lane rate.</li>
 <!-- /validation:references -->
     </ol>
     <p>Standards and recommendations are cited by number and the edition the model follows; the ITU-R recommendations

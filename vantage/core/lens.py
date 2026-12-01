@@ -3,6 +3,12 @@ then Leopard Imaging, Sekonix, D3 Embedded, Basler, FLIR and LUCID: VENDOR_NOTE)
 
 r(θ) is the image height in millimetres for a ray θ radians off the optical axis.
 
+A rectilinear lens can carry OpenCV's radial and tangential terms (Lens.radtan: k1, k2, p1, p2, k3, the 'plumb bob'
+or 'radtan' model): with x = X/Z, y = Y/Z and r² = x² + y², the image point is f·(x·(1 + k1r² + k2r⁴ + k3r⁶) + 2p1xy
++ p2(r² + 2x²)) and likewise in y. Projection (Intrinsics.project_dirs), its inverse (unproject, by Newton's method),
+the Jacobian and the exporters use the same terms; all zero (the default) is the plain pinhole. r_of_theta carries the
+radial part only: the tangential terms are not a function of θ.
+
 The built-in library holds e-con Systems' automotive / GMSL2 / FPD-Link camera modules whose figures could be read on
 e-con's own public product pages (see LIBRARY_NOTE): each module and lens carries a `note` naming the page and the date
 it was read, and a figure e-con does not state is left as not given (0 or ''), never filled with a guess. e-con's
@@ -14,7 +20,7 @@ distortion curve between the stated angles are a model.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 
 import numpy as np
 
@@ -28,6 +34,9 @@ SHUTTERS = ('', 'rolling', 'global')
 # a module whose size leaves a dimension out (0) is drawn and checked with these (width, height, length) mm: the
 # STURDeCAM31 library figures, the same fallback core/brackets.py uses
 TYPICAL_BODY_MM = (25.0, 25.0, 43.8)
+RADTAN0 = (0.0, 0.0, 0.0, 0.0, 0.0)     # no distortion terms: k1, k2, p1, p2, k3 (OpenCV's order)
+UNDISTORT_TOL = 1e-12   # the iterative inverse stops when the distorted point is reproduced within this, in units of
+                        # the focal length (about 1e-9 px); tests/test_r18_resolution.py holds it to 1e-6 px
 
 
 def _f(v, default=0.0) -> float:
@@ -61,6 +70,41 @@ MODALITIES = ('rgb', 'nir', 'lwir', 'event')    # Module.modality
 
 
 @dataclass
+class SensorMode:
+    """A readout mode of a module that is not its full frame: a window of the full output frame (a crop), optionally
+    binned or scaled down (scale 2 = 2 × 2 binning). The window covers width_px × scale by height_px × scale full-frame
+    pixels from (x0_px, y0_px). The full frame is always the mode '' and is not listed. core.sensor_modes applies one."""
+    id: str
+    label: str = ''
+    width_px: int = 1920
+    height_px: int = 1080
+    x0_px: int = 0                     # the window's origin on the full output frame, full-frame pixels
+    y0_px: int = 0
+    scale: int = 1                     # 1 = a crop at the full frame's pixel size, 2 = 2 × 2 binning …
+    fps: float = 0.0                   # 0 = the module's frame rate
+    source: str = ''                   # where the mode comes from and what is assumed about it
+
+    def to_dict(self):
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(d):
+        """A mode from a saved dictionary, or None when it is not a usable one (junk in a hand-edited file)."""
+        if not isinstance(d, dict) or not isinstance(d.get('id'), str) or not d['id'].strip():
+            return None
+        try:
+            m = SensorMode(id=d['id'].strip(), label=str(d.get('label') or ''), width_px=int(d.get('width_px', 0)),
+                           height_px=int(d.get('height_px', 0)), x0_px=int(d.get('x0_px', 0)),
+                           y0_px=int(d.get('y0_px', 0)), scale=int(d.get('scale', 1) or 1),
+                           fps=max(0.0, _f(d.get('fps', 0.0))), source=str(d.get('source') or ''))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if m.width_px <= 0 or m.height_px <= 0 or m.scale < 1 or m.x0_px < 0 or m.y0_px < 0:
+            return None
+        return m
+
+
+@dataclass
 class Module:
     """Sensor + housing (one physical camera product). A figure of 0 or '' is not given by the source."""
     id: str
@@ -90,6 +134,10 @@ class Module:
                                        # lwir (thermal, 8–14 µm), event (neuromorphic: per-pixel contrast events)
     modality_params: dict = field(default_factory=dict)   # the modality's own datasheet figures (core.thermal_ir,
                                        # core.event_camera own the keys); a figure not stated is absent, never guessed
+    modes: list = field(default_factory=list)   # SensorMode: readout modes other than the full frame (a file without
+                                       # any has no such key)
+    window: tuple = ()                 # set only on a camera's view of a mode (core.sensor_modes.apply, never saved
+                                       # in the library): (full width, full height, x0, y0, scale) of the full frame
 
     @property
     def sensor_w_mm(self):
@@ -108,7 +156,10 @@ class Module:
 
     def summary(self) -> str:
         """One line for tooltips and the assistant: what the module is, figures not given left out."""
-        parts = [f'{self.vendor} {self.name}'.strip(), self.sensor, f'{self.width_px} × {self.height_px}',
+        win = _window(self)
+        crop = (f' ({"crop" if win[4] == 1 else f"{win[4]:g} × {win[4]:g} binned"} of {win[0]:g} × {win[1]:g})'
+                if win else '')
+        parts = [f'{self.vendor} {self.name}'.strip(), self.sensor, f'{self.width_px} × {self.height_px}{crop}',
                  f'{self.pixel_um:g} µm', self.optical_format, self.interface, f'{self.fps:g} fps',
                  f'{self.shutter} shutter' if self.shutter else '', self.chroma if self.chroma != 'colour' else '',
                  f'{self.dynamic_range_db:g} dB' if _f(self.dynamic_range_db) > 0 else '', self.ip_rating,
@@ -140,12 +191,21 @@ class Module:
         d['size_mm'] = list(self.size_mm)
         d['cables_m'] = list(self.cables_m)
         d['temp_c'] = list(self.temp_c)
+        if not d['modes']:                 # a module without modes is written as it always was
+            del d['modes']
+        if self.window:
+            d['window'] = list(self.window)
+        else:
+            del d['window']
         return d
 
     @staticmethod
     def from_dict(d):
         """Tolerant: older projects lack the newer fields (they take the defaults) and junk in them is dropped."""
         d = dict(d)
+        modes = [SensorMode.from_dict(x) for x in (d.get('modes') if isinstance(d.get('modes'), list) else [])]
+        d['modes'] = [m for m in modes if m is not None]
+        d['window'] = _nums(d.get('window'), 5, ())
         d['size_mm'] = _nums(d.get('size_mm', (25, 25, 43.8)), 3, (25.0, 25.0, 43.8))
         d['cables_m'] = _nums(d.get('cables_m', (3.0, 15.0)), None, (3.0, 15.0)) or (3.0, 15.0)
         d['temp_c'] = _nums(d.get('temp_c', ()), 2, ())
@@ -180,12 +240,17 @@ class Lens:
     fit_rms_px: float = 0.0
     builtin: bool = False
     note: str = ''                     # the source and how the model was made from it
+    radtan: tuple = RADTAN0            # rectilinear only: radial k1, k2, k3 and tangential p1, p2 in OpenCV's order
+                                       # (k1, k2, p1, p2, k3); all zero = no distortion (a file then has no such key)
+    maker: str = ''                    # who makes the lens ('' = not known; a file then has no such key)
+    module_weight_g: float = 0.0       # the camera's weight with this lens fitted, when the source states it per lens
+                                       # (0 = the module's weight_g; a file then has no such key): camera_weight_g
 
     def summary(self) -> str:
-        """One line for tooltips and the assistant: the stated FOV, focal length, aperture and focus range."""
+        """One line for tooltips and the assistant: the maker, stated FOV, focal length, aperture and focus range."""
         fov = ' × '.join(f'{v:g}° {a}' for v, a in zip(tuple(self.sheet_fov)[:3], 'HVD') if _f(v) > 0)
         far = '∞' if math.isinf(_f(self.focus_far_m, math.inf)) else f'{self.focus_far_m:g} m'
-        parts = [f'{self.name} ({self.label})' if self.label else self.name, fov, f'{self.focal_mm:.3g} mm',
+        parts = [f'{self.name} ({self.label})' if self.label else self.name, self.maker, fov, f'{self.focal_mm:.3g} mm',
                  f'F{self.f_number:g}' if _f(self.f_number) > 0 else 'aperture not given',
                  f'focus {self.focus_near_m:g} m – {far}' if _f(self.focus_near_m) > 0 else 'focus not given']
         return ' · '.join(p for p in parts if p)
@@ -207,6 +272,12 @@ class Lens:
         d['pp_offset_px'] = list(self.pp_offset_px)
         d['focus_far_m'] = None if math.isinf(self.focus_far_m) else self.focus_far_m
         d['measured'] = [list(p) for p in self.measured]
+        d['radtan'] = list(self.radtan)
+        if not any(d['radtan']):           # a lens without the terms is written as it always was
+            del d['radtan']
+        for k in ('maker', 'module_weight_g'):     # likewise a lens without a maker or a weight of its own
+            if not d[k]:
+                del d[k]
         return d
 
     @staticmethod
@@ -219,15 +290,84 @@ class Lens:
             d['focus_far_m'] = math.inf
         d['measured'] = [tuple(p) for p in d.get('measured', [])]
         d['note'] = d.get('note') if isinstance(d.get('note'), str) else ''
+        d['radtan'] = _nums(d.get('radtan'), 5, RADTAN0)
+        d['maker'] = d.get('maker').strip() if isinstance(d.get('maker'), str) else ''
+        d['module_weight_g'] = max(0.0, _f(d.get('module_weight_g', 0.0)))
         known = Lens.__dataclass_fields__.keys()
         return Lens(**{k: v for k, v in d.items() if k in known})
 
 
 # ---------------------------------------------------------------- projection maths
-def r_of_theta(theta, f, projection, kb=(0, 0, 0, 0)):
+def _radial(radial):
+    """(k1, k2, k3) of a rectilinear lens's radial terms, or None when there are none to apply."""
+    if radial is None:
+        return None
+    k = (tuple(float(v) for v in radial) + (0.0, 0.0, 0.0))[:3]
+    return k if any(k) else None
+
+
+def radial_of(radtan) -> tuple:
+    """(k1, k2, k3) out of OpenCV's (k1, k2, p1, p2, k3)."""
+    q = (tuple(radtan or ()) + RADTAN0)[:5]
+    return float(q[0]), float(q[1]), float(q[4])
+
+
+def radial_limit(radial) -> float:
+    """tan θ where a rectilinear lens's radial curve t·(1 + k1t² + k2t⁴ + k3t⁶) stops rising (inf: it never does).
+    A radial polynomial fitted to an image is not meant to be used past that point: two rays would share a pixel."""
+    k = _radial(radial)
+    if k is None:
+        return math.inf
+    roots = np.roots([7 * k[2], 5 * k[1], 3 * k[0], 1.0])           # d/dt = 0 in s = t²
+    pos = [float(r.real) for r in np.atleast_1d(roots) if abs(r.imag) < 1e-9 * max(1.0, abs(r.real)) and r.real > 0]
+    return math.sqrt(min(pos)) if pos else math.inf
+
+
+_TAN_MAX = math.tan(math.radians(89.9))
+
+
+def _radial_curve(t, k):
+    t2 = t * t
+    return t * (1 + t2 * (k[0] + t2 * (k[1] + t2 * k[2])))
+
+
+def _radial_slope(t, k):
+    t2 = t * t
+    return 1 + t2 * (3 * k[0] + t2 * (5 * k[1] + t2 * 7 * k[2]))
+
+
+def _radial_inverse(x, k):
+    """t ≥ 0 with t·(1 + k1t² + k2t⁴ + k3t⁶) = x on the rising part of the curve (x past its top gives the top):
+    Newton's method, then bisection for any point it left short."""
+    x = np.asarray(x, float)
+    top = min(radial_limit(k), _TAN_MAX)
+    t = np.clip(np.array(x, float, copy=True), 0.0, top)
+    for i in range(40):
+        g = _radial_curve(t, k) - x
+        d = _radial_slope(t, k)
+        t = np.clip(t - g / np.where(np.abs(d) < 1e-9, 1e-9, d), 0.0, top)
+        if i >= 3 and not np.any(np.abs(g) > 1e-15):
+            break
+    bad = np.abs(_radial_curve(t, k) - x) > 1e-12 * (1 + np.abs(x))
+    if np.any(bad):
+        lo, hi = np.zeros_like(t), np.full_like(t, top)
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            below = _radial_curve(mid, k) < x
+            lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
+        t = np.where(bad, 0.5 * (lo + hi), t)
+    return t
+
+
+def r_of_theta(theta, f, projection, kb=(0, 0, 0, 0), radial=None):
+    """radial: a rectilinear lens's (k1, k2, k3) (None or zeros: the plain pinhole); past the angle where that curve
+    stops rising (radial_limit) r stays at its top."""
     t = np.asarray(theta, float)
     if projection == 'rectilinear':
-        return f * np.tan(np.minimum(t, math.radians(89.9)))
+        k = _radial(radial)
+        if k is None:
+            return f * np.tan(np.minimum(t, math.radians(89.9)))
+        return f * _radial_curve(np.minimum(np.tan(np.minimum(t, math.radians(89.9))), radial_limit(k)), k)
     if projection == 'equidistant':
         return f * t
     if projection == 'equisolid':
@@ -243,11 +383,15 @@ def r_of_theta(theta, f, projection, kb=(0, 0, 0, 0)):
     raise ValueError(projection)
 
 
-def dr_dtheta(theta, f, projection, kb=(0, 0, 0, 0)):
+def dr_dtheta(theta, f, projection, kb=(0, 0, 0, 0), radial=None):
     t = np.asarray(theta, float)
     if projection == 'rectilinear':
         c = np.cos(np.minimum(t, math.radians(89.9)))
-        return f / (c * c)
+        k = _radial(radial)
+        if k is None:
+            return f / (c * c)
+        tn = np.tan(np.minimum(t, math.radians(89.9)))
+        return np.where(tn < radial_limit(k), f / (c * c) * _radial_slope(tn, k), 0.0)
     if projection == 'equidistant':
         return f * np.ones_like(t)
     if projection == 'equisolid':
@@ -264,10 +408,11 @@ def dr_dtheta(theta, f, projection, kb=(0, 0, 0, 0)):
     raise ValueError(projection)
 
 
-def theta_of_r(r, f, projection, kb=(0, 0, 0, 0)):
+def theta_of_r(r, f, projection, kb=(0, 0, 0, 0), radial=None):
     x = np.asarray(r, float) / f
     if projection == 'rectilinear':
-        return np.arctan(x)
+        k = _radial(radial)
+        return np.arctan(x) if k is None else np.arctan(_radial_inverse(x, k))
     if projection == 'equidistant':
         return x
     if projection == 'equisolid':
@@ -287,6 +432,68 @@ def theta_of_r(r, f, projection, kb=(0, 0, 0, 0)):
                 break
         return t
     raise ValueError(projection)
+
+
+# ---------------------------------------------------------------- radial and tangential terms (rectilinear)
+def radtan_distort(xn, yn, radtan):
+    """Ideal pinhole coordinates (x = X/Z, y = Y/Z) -> distorted ones, by OpenCV's plumb-bob model with
+    radtan = (k1, k2, p1, p2, k3)."""
+    k1, k2, p1, p2, k3 = radtan
+    r2 = xn * xn + yn * yn
+    rad = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+    return (xn * rad + 2 * p1 * xn * yn + p2 * (r2 + 2 * xn * xn),
+            yn * rad + p1 * (r2 + 2 * yn * yn) + 2 * p2 * xn * yn)
+
+
+def radtan_jacobian(xn, yn, radtan):
+    """∂(xd, yd)/∂(xn, yn) of radtan_distort as (dxd/dxn, dxd/dyn, dyd/dxn, dyd/dyn)."""
+    k1, k2, p1, p2, k3 = radtan
+    r2 = xn * xn + yn * yn
+    rad = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+    dr = 2 * (k1 + r2 * (2 * k2 + r2 * 3 * k3))                    # d rad / d r², times 2 (r² = x² + y²)
+    cross = xn * yn * dr + 2 * p1 * xn + 2 * p2 * yn
+    return (rad + xn * xn * dr + 2 * p1 * yn + 6 * p2 * xn, cross,
+            cross, rad + yn * yn * dr + 6 * p1 * yn + 2 * p2 * xn)
+
+
+def radtan_undistort(xd, yd, radtan, tol=UNDISTORT_TOL, iters=50):
+    """Distorted pinhole coordinates -> (xn, yn, found): the ideal ones that radtan_distort maps back within tol,
+    by Newton's method on both coordinates from the inverse of the radial curve alone. found is False where no ray
+    on the rising part of the radial curve gives that point (a pixel the model does not image): xn, yn are then the
+    nearest point of that part along the pixel's direction."""
+    xd, yd = np.asarray(xd, float), np.asarray(yd, float)
+    k = radial_of(radtan)
+    top = min(radial_limit(k), _TAN_MAX)
+    rd = np.hypot(xd, yd)
+    r0 = _radial_inverse(rd, k) if _radial(k) else np.minimum(rd, top)
+    s0 = np.where(rd > 1e-300, r0 / np.where(rd > 1e-300, rd, 1.0), 1.0)
+    x, y = xd * s0, yd * s0
+    x0, y0 = x, y
+    for _ in range(iters):
+        fx, fy = radtan_distort(x, y, radtan)
+        ex, ey = fx - xd, fy - yd
+        if not np.any(np.hypot(ex, ey) > tol):
+            break
+        a, b, c, d = radtan_jacobian(x, y, radtan)
+        det = a * d - b * c
+        det = np.where(np.abs(det) < 1e-12, 1e-12, det)
+        x, y = x - (d * ex - b * ey) / det, y - (a * ey - c * ex) / det
+        r = np.hypot(x, y)                                           # stay on the rising part of the radial curve
+        over = r > top
+        x, y = np.where(over, x * top / np.where(over, r, 1.0), x), np.where(over, y * top / np.where(over, r, 1.0), y)
+    fx, fy = radtan_distort(x, y, radtan)
+    found = (np.hypot(fx - xd, fy - yd) <= tol * 10 * (1 + rd)) & np.isfinite(x) & np.isfinite(y)
+    return np.where(found, x, x0), np.where(found, y, y0), found
+
+
+def radial_as_kb(radial, max_theta, n=400):
+    """Kannala-Brandt k1..k4 that follow a rectilinear lens's radial curve tan θ·(1 + k1 tan²θ + k2 tan⁴θ + k3 tan⁶θ)
+    out to max_theta (radians), by least squares, and the largest difference in units of the focal length."""
+    th = np.linspace(max_theta / n, max_theta, n)
+    r = _radial_curve(np.tan(th), (tuple(radial) + (0.0, 0.0, 0.0))[:3])
+    A = np.stack([th ** (2 * i + 3) for i in range(4)], 1)          # r − θ = θ³k1 + θ⁵k2 + θ⁷k3 + θ⁹k4
+    kb, *_ = np.linalg.lstsq(A, r - th, rcond=None)
+    return tuple(float(x) for x in kb), float(np.abs(A @ kb - (r - th)).max())
 
 
 def fit_kb_to_fov(f_mm, sheet_fov_deg, half_sizes_mm, base='equisolid', ridge=1e-3, weight=8.0):
@@ -382,16 +589,47 @@ class Intrinsics:
     focus_near: float
     focus_far: float
     aspect: float = 1.0  # fy / fx
+    radtan: tuple = RADTAN0   # rectilinear only: k1, k2, p1, p2, k3 (OpenCV's order); zeros = the plain pinhole
 
     @property
     def f_px(self):
         return self.f_mm / self.pixel_mm
+
+    @property
+    def distorted(self) -> bool:
+        """A rectilinear lens with radial or tangential terms."""
+        return self.projection == 'rectilinear' and any(self.radtan)
+
+    @property
+    def radial(self):
+        """(k1, k2, k3) for r_of_theta / dr_dtheta / theta_of_r, None for a lens without radial terms."""
+        return _radial(radial_of(self.radtan)) if self.projection == 'rectilinear' else None
+
+    def _pinhole_coords(self, d_opt):
+        """x = X/Z, y = Y/Z of optical-frame directions, held on the rising part of the radial curve (and finite for
+        a ray at or behind the image plane, which the caller marks invalid)."""
+        x, y, z = d_opt[..., 0], d_opt[..., 1], d_opt[..., 2]
+        front = z > 1e-9
+        zs = np.where(front, z, 1.0)
+        xn, yn = np.where(front, x / zs, 0.0), np.where(front, y / zs, 0.0)
+        top = min(radial_limit(radial_of(self.radtan)), _TAN_MAX)
+        rn = np.hypot(xn, yn)
+        over = rn > top
+        k = np.where(over, top / np.where(over, rn, 1.0), 1.0)
+        return xn * k, yn * k, front & ~over
 
     def project_dirs(self, d_opt: np.ndarray):
         """Optical-frame directions (K,3) -> (u, v, theta, valid_in_image)."""
         x, y, z = d_opt[..., 0], d_opt[..., 1], d_opt[..., 2]
         rho = np.hypot(x, y)
         theta = np.arctan2(rho, z)
+        if self.distorted:
+            xn, yn, inside = self._pinhole_coords(d_opt)
+            xd, yd = radtan_distort(xn, yn, self.radtan)
+            u = self.cx + self.f_px * xd
+            v = self.cy + self.f_px * self.aspect * yd
+            ok = inside & (theta <= self.max_theta) & (u >= 0) & (u <= self.width) & (v >= 0) & (v <= self.height)
+            return u, v, theta, ok & (z > 1e-6)
         r = r_of_theta(theta, self.f_mm, self.projection, self.kb) / self.pixel_mm
         s = np.where(rho > 1e-12, r / np.where(rho > 1e-12, rho, 1.0), 0.0)
         u = self.cx + x * s
@@ -405,6 +643,13 @@ class Intrinsics:
         """Pixel coordinates -> optical-frame unit directions and theta."""
         x = (np.asarray(u, float) - self.cx) * self.pixel_mm
         y = (np.asarray(v, float) - self.cy) / self.aspect * self.pixel_mm
+        if self.distorted:
+            # the iterative inverse (radtan_undistort); a pixel no ray reaches comes back past max_theta
+            xn, yn, found = radtan_undistort(x / self.f_mm, y / self.f_mm, self.radtan)
+            n = np.sqrt(xn * xn + yn * yn + 1.0)
+            theta = np.arctan(np.hypot(xn, yn))
+            theta = np.where(found, theta, np.maximum(theta, self.max_theta + 1e-6))
+            return np.stack([xn / n, yn / n, 1.0 / n], axis=-1), theta
         r = np.hypot(x, y)
         theta = theta_of_r(r, self.f_mm, self.projection, self.kb)
         s = np.where(r > 1e-12, np.sin(theta) / np.where(r > 1e-12, r, 1.0), 0.0)
@@ -423,9 +668,44 @@ class Intrinsics:
         sqrt(radial x tangential) angular sampling, i.e. sqrt(pixels per cm^2).  fy = aspect * fx stretches every
         pixel area by the aspect, so the density by its square root."""
         th = np.maximum(theta, 1e-4)
-        radial = np.maximum(dr_dtheta(th, self.f_mm, self.projection, self.kb), 1e-6) / self.pixel_mm
-        tang = np.maximum(r_of_theta(th, self.f_mm, self.projection, self.kb), 1e-9) / self.pixel_mm / np.sin(np.minimum(th, math.pi - 1e-3))
+        k = self.radial                 # (a rectilinear lens's tangential terms are left out of this headline figure:
+                                        # jacobian() has them)
+        radial = np.maximum(dr_dtheta(th, self.f_mm, self.projection, self.kb, k), 1e-6) / self.pixel_mm
+        tang = np.maximum(r_of_theta(th, self.f_mm, self.projection, self.kb, k), 1e-9) / self.pixel_mm / np.sin(np.minimum(th, math.pi - 1e-3))
         return np.sqrt(radial * tang * self.aspect) / (np.maximum(rng_m, 1e-3) * 100.0)
+
+    def jacobian(self, p_opt: np.ndarray) -> np.ndarray:
+        """∂(u, v)/∂(X, Y, Z) in pixels per metre at optical-frame points (..., 3) in metres: the lens's local
+        magnification, exact for every projection model (the derivative of project_dirs, not a small-angle or cosine
+        estimate). Shape (..., 2, 3). Projected onto a surface's two tangent directions it gives the pixels a metre
+        of that surface covers, whatever its slant (core.resolution). Valid inside the lens's field."""
+        p = np.asarray(p_opt, float)
+        x, y, z = p[..., 0], p[..., 1], p[..., 2]
+        J = np.zeros(p.shape[:-1] + (2, 3))
+        if self.distorted:
+            zs = np.where(np.abs(z) > 1e-12, z, 1e-12)
+            xn, yn = x / zs, y / zs
+            a, b, c, d = radtan_jacobian(xn, yn, self.radtan)
+            f, fa = self.f_px, self.f_px * self.aspect
+            J[..., 0, 0], J[..., 0, 1], J[..., 0, 2] = f * a / zs, f * b / zs, -f * (a * xn + b * yn) / zs
+            J[..., 1, 0], J[..., 1, 1], J[..., 1, 2] = fa * c / zs, fa * d / zs, -fa * (c * xn + d * yn) / zs
+            return J
+        rho = np.hypot(x, y)
+        R2 = np.maximum(x * x + y * y + z * z, 1e-300)
+        theta = np.arctan2(rho, z)
+        r = r_of_theta(theta, self.f_mm, self.projection, self.kb) / self.pixel_mm           # px
+        rp = dr_dtheta(theta, self.f_mm, self.projection, self.kb) / self.pixel_mm           # px per radian
+        off = rho > 1e-9 * np.sqrt(R2)
+        rs = np.where(off, rho, 1.0)
+        ex, ey = np.where(off, x / rs, 1.0), np.where(off, y / rs, 0.0)
+        # r/ρ: on the axis θ ≈ ρ/Z, so r/ρ → r'(0)/Z
+        q = np.where(off, r / rs, rp / np.where(np.abs(z) > 1e-12, np.abs(z), 1e-12))
+        g = rp * z / R2
+        h = -rp * rho / R2
+        J[..., 0, 0], J[..., 0, 1], J[..., 0, 2] = g * ex * ex + q * ey * ey, (g - q) * ex * ey, h * ex
+        J[..., 1, 0], J[..., 1, 1], J[..., 1, 2] = (g - q) * ex * ey, g * ey * ey + q * ex * ex, h * ey
+        J[..., 1, :] *= self.aspect
+        return J
 
 
 def resolve(module: Module, lens: Lens) -> Intrinsics:
@@ -438,16 +718,72 @@ def resolve(module: Module, lens: Lens) -> Intrinsics:
         if d:
             max_half = min(d / 2 + 2.0, 95.0)
         else:
-            hd = math.hypot(module.sensor_w_mm, module.sensor_h_mm) / 2
+            win = _window(module)       # (a mode's view: the image circle is the lens's on the full frame)
+            hd = math.hypot(win[0], win[1]) / win[4] * pm / 2 if win else math.hypot(module.sensor_w_mm,
+                                                                                     module.sensor_h_mm) / 2
             # the same 95° cap as the datasheet path: a short lens would otherwise reach past 180° (behind itself)
-            max_half = min(math.degrees(float(theta_of_r(hd, lens.focal_mm, proj, kb))) + 1.0, 95.0)
+            max_half = min(math.degrees(float(theta_of_r(hd, lens.focal_mm, proj, kb, _lens_radial(lens)))) + 1.0,
+                           95.0)
+    radtan = RADTAN0
     if proj == 'rectilinear':
         max_half = min(max_half, 89.0)
+        radtan = _lens_radtan(lens)
+        if any(radtan):                 # the image ends before the radial curve stops rising (half a degree short:
+            lim = radial_limit(radial_of(radtan))                    # at the top itself the magnification is zero)
+            if math.isfinite(lim):
+                max_half = min(max_half, math.degrees(math.atan(lim)) - 0.5)
+    win = _window(module)
+    if win:     # a mode's view (core.sensor_modes): the principal point, stated on the full frame, seen in the window
+        W, H, x0, y0, s = win
+        cx, cy = (W / 2 + lens.pp_offset_px[0] - x0) / s, (H / 2 + lens.pp_offset_px[1] - y0) / s
+    else:
+        cx, cy = module.width_px / 2 + lens.pp_offset_px[0], module.height_px / 2 + lens.pp_offset_px[1]
     return Intrinsics(width=module.width_px, height=module.height_px, pixel_mm=pm, f_mm=lens.focal_mm,
-                      projection=proj, kb=kb,
-                      cx=module.width_px / 2 + lens.pp_offset_px[0], cy=module.height_px / 2 + lens.pp_offset_px[1],
+                      projection=proj, kb=kb, cx=cx, cy=cy,
                       max_theta=math.radians(max_half), focus_near=lens.focus_near_m, focus_far=lens.focus_far_m,
-                      aspect=float(lens.aspect or 1.0))
+                      aspect=float(lens.aspect or 1.0), radtan=radtan)
+
+
+def _window(module) -> tuple:
+    """(full width, full height, x0, y0, scale) of a mode's view of a module, () for the full frame (or junk)."""
+    w = _nums(getattr(module, 'window', ()), 5, ())
+    return w if w and w[0] > 0 and w[1] > 0 and w[4] >= 1 else ()
+
+
+def camera_weight_g(module: Module, lens: Lens) -> float:
+    """The camera's weight with this lens fitted, g: the lens's module_weight_g when its source states the weight per
+    lens (e-con: STURDeCAM31 40 g with the narrow lens, 45 g with the wide one), else the module's weight_g. 0 = not
+    given (the callers then use their typical figure)."""
+    w = _f(getattr(lens, 'module_weight_g', 0.0)) if lens is not None else 0.0
+    return w if w > 0 else max(0.0, _f(getattr(module, 'weight_g', 0.0)))
+
+
+def _lens_radtan(lens: Lens) -> tuple:
+    """A lens's (k1, k2, p1, p2, k3) as five finite floats (zeros for anything else: an older or hand-edited file)."""
+    return _nums(getattr(lens, 'radtan', None), 5, RADTAN0)
+
+
+def _lens_radial(lens: Lens, projection: str | None = None):
+    """(k1, k2, k3) for the r(θ) functions when the lens is rectilinear and has radial terms, else None."""
+    if (projection or lens.projection) != 'rectilinear' or lens.projection != 'rectilinear':
+        return None
+    return _radial(radial_of(_lens_radtan(lens)))
+
+
+def lens_from_plumb_bob(lid: str, K, D, image_size, pixel_um: float, name: str = '', note: str = '') -> Lens:
+    """A rectilinear Lens with the radial and tangential terms of an OpenCV / ROS / KITTI calibration: K (3 × 3,
+    OpenCV pixel coordinates: centres on whole numbers), D = (k1, k2, p1, p2, k3) (shorter: zeros), the image's
+    (width, height) and the pixel pitch. On a Module of that size and pitch, resolve() then projects as
+    cv2.projectPoints does with K and D (Vantage counts pixel centres at i + ½: add 0.5 to OpenCV's)."""
+    K = np.asarray(K, float).reshape(3, 3)
+    d = (tuple(float(v) for v in np.asarray(D, float).reshape(-1)) + RADTAN0)[:5]
+    w, h = float(image_size[0]), float(image_size[1])
+    fx, fy = float(K[0, 0]), float(K[1, 1])
+    corner = math.hypot(max(K[0, 2] + 0.5, w - K[0, 2] - 0.5) / fx, max(K[1, 2] + 0.5, h - K[1, 2] - 0.5) / fy)
+    reach = math.degrees(float(theta_of_r(corner, 1.0, 'rectilinear', radial=radial_of(d)))) + 1.0
+    return Lens(id=lid, name=name or lid, focal_mm=fx * float(pixel_um) * 1e-3, f_number=0.0, focus_near_m=0.0,
+                projection='rectilinear', pp_offset_px=(float(K[0, 2]) + 0.5 - w / 2, float(K[1, 2]) + 0.5 - h / 2),
+                aspect=fy / fx, max_half_deg=min(reach, 89.0), radtan=d, note=note)
 
 
 def model_fov(module: Module, lens: Lens, projection: str | None = None, kb=None, circle: bool = False):
@@ -461,8 +797,9 @@ def model_fov(module: Module, lens: Lens, projection: str | None = None, kb=None
     hd = math.hypot(hw, hh)
     lim = math.degrees(resolve(module, lens).max_theta) if circle else math.inf
     out = []
+    k = _lens_radial(lens, proj)
     for half in (hw, hh, hd):
-        out.append(2 * min(math.degrees(float(theta_of_r(half, lens.focal_mm, proj, kb))), lim))
+        out.append(2 * min(math.degrees(float(theta_of_r(half, lens.focal_mm, proj, kb, k))), lim))
     return tuple(out)
 
 
@@ -473,14 +810,16 @@ def derived(module: Module, lens: Lens) -> dict:
     fpx = lens.focal_mm / pm
     fh, fv, fd = model_fov(module, lens)
     th_h = math.radians(fh / 2)
-    px_deg_c = float(dr_dtheta(1e-4, lens.focal_mm, lens.projection, lens.kb)) / pm * math.pi / 180
-    px_deg_e = float(dr_dtheta(th_h, lens.focal_mm, lens.projection, lens.kb)) / pm * math.pi / 180
+    k = _lens_radial(lens)
+    px_deg_c = float(dr_dtheta(1e-4, lens.focal_mm, lens.projection, lens.kb, k)) / pm * math.pi / 180
+    px_deg_e = float(dr_dtheta(th_h, lens.focal_mm, lens.projection, lens.kb, k)) / pm * math.pi / 180
     fno = _f(lens.f_number)
     hyper = lens.focal_mm ** 2 / (fno * COC_MM) / 1000 + lens.focal_mm / 1000 if fno > 0 else None
     return {
         'fov': (fh, fv, fd), 'ifov_deg': math.degrees(pm / lens.focal_mm), 'px_per_deg_centre': px_deg_c,
         'px_per_deg_edge': px_deg_e, 'h_edge_deg': fh / 2, 'f_px': fpx, 'cx': intr.cx, 'cy': intr.cy,
-        'hyperfocal_m': hyper, 'image_circle_r_mm': float(r_of_theta(intr.max_theta, lens.focal_mm, lens.projection, lens.kb)),
+        'hyperfocal_m': hyper,
+        'image_circle_r_mm': float(r_of_theta(intr.max_theta, lens.focal_mm, lens.projection, lens.kb, k)),
         'max_half_deg': math.degrees(intr.max_theta), 'half_diag_mm': math.hypot(module.sensor_w_mm, module.sensor_h_mm) / 2,
     }
 
@@ -501,7 +840,7 @@ LIBRARY_NOTE = (
 
 def _module(mid, name, sensor, res, pixel_um, fmt, fps, *, shutter, dr_db, temp, size, urls, extra='', weight=0.0,
             cables=(15.0,), power=0.0, sync=False, ip='', chroma='colour', interface='GMSL2',
-            checked=CHECKED) -> Module:
+            checked=CHECKED, modes=()) -> Module:
     pages = ' and '.join(urls)
     note = f'Figures from e-con Systems\' page{"s" if len(urls) > 1 else ""} {pages} (read {checked}).'
     return Module(id=mid, name=name, vendor='e-con Systems', sensor=sensor, width_px=res[0], height_px=res[1],
@@ -509,7 +848,21 @@ def _module(mid, name, sensor, res, pixel_um, fmt, fps, *, shutter, dr_db, temp,
                   size_mm=tuple(float(v) for v in size), weight_g=weight, cables_m=tuple(float(c) for c in cables),
                   power_w=power, builtin=True, shutter=shutter, dynamic_range_db=dr_db, ip_rating=ip,
                   temp_c=tuple(float(t) for t in temp), chroma=chroma, url=urls[0],
-                  note=(note + ' ' + extra).strip())
+                  note=(note + ' ' + extra).strip(), modes=[replace(x) for x in modes])
+
+
+# The STURDeCAM31's modes on the Jetson besides its full 1920 × 1536 frame. e-con's isx031 device tree names two,
+# ISX031_MODE_1920X1536_CROP_30FPS and ISX031_MODE_1920X1080_CROP_30FPS, with the same line length and pixel clock: the
+# 1080 mode is a 1920-wide window over 1080 of the 1536 rows at the same pixel size. Which rows the camera's MCU reads
+# out is not documented: the window is taken as centred (rows 228 to 1307) and a camera can set its own row offset
+# (Camera.mode_y0_px).
+STURDECAM31_MODES = (
+    SensorMode(id='1080', label='1920 × 1080 crop', width_px=1920, height_px=1080, x0_px=0, y0_px=(1536 - 1080) // 2,
+               scale=1, fps=30.0,
+               source='e-con\'s isx031 device tree mode ISX031_MODE_1920X1080_CROP_30FPS (same line length and pixel '
+                      'clock as the 1920 × 1536 mode: a crop at the same pixel size); window position assumed centred '
+                      '(the camera\'s MCU sets it and e-con does not state it)'),
+)
 
 
 def builtin_modules() -> list[Module]:
@@ -524,8 +877,12 @@ def builtin_modules() -> list[Module]:
                 urls=(_E + '/camera-modules/sony-isx031-ip69k-gmsl2-hdr-camera.asp',
                       k + 'sony-isx031-ip69k-hdr-gmsl2-camera.asp'),
                 extra='1920 × 1536 at 30 fps with up to 8 cameras on one Orin (60 fps with up to 4). Weight 40 g with '
-                      'the lens. e-con gives the enclosure as 25 × 25 mm; the 43.8 mm length is the earlier library '
-                      'figure, not on e-con\'s current pages. 3 m cable by default, 15 m on request.'),
+                      'the narrow lens (H03R2) and 45 g with the wide lens (H05R2), e-con\'s STURDeCAM31 Module '
+                      'Datasheet (Rev 1.4): each lens carries the camera\'s weight with it fitted. e-con gives the '
+                      'enclosure as 25 × 25 mm; the 43.8 mm length is the earlier library figure, not on e-con\'s '
+                      'current pages. 3 m cable by default, 15 m on request. On the Jetson e-con\'s isx031 driver '
+                      'offers two modes, 1920 × 1536 and a 1920 × 1080 crop (STURDECAM31_MODES).',
+                modes=STURDECAM31_MODES),
         _module('sturdecam31fsh', 'STURDeCAM31FSH', 'Sony ISX031', (1920, 1536), 3.0, '1/2.42"', 30.0,
                 shutter='rolling', dr_db=120.0, temp=(-40, 85), size=(35.0, 35.0, 36.8), cables=(3.0, 15.0),
                 power=4.5, ip='IP69K',
@@ -661,14 +1018,15 @@ def builtin_modules() -> list[Module]:
                 checked=VENDOR_CHECKED, urls=(_E + '/camera-modules/5mp-sony-imx568-global-shutter-gmsl2-camera-module.asp',),
                 extra='Board camera (IP67 enclosure offered): 5 MP Pregius S global shutter at 90 fps, RAW Bayer, no '
                       'default firmware. Power "TBD"; dynamic range and frame sync are not stated.'),
-    ] + _vendor_modules() + _modality_library('modules')
+    ] + _vendor_modules() + _modality_library('modules') + _proxy_library('modules')
 
 
 # ---------------------------------------------------------------- other vendors
 VENDOR_NOTE = ('Modules from other makers, with the figures each maker states on its public pages and datasheets '
                f'(read {VENDOR_CHECKED}). Lenses sold with a camera carry their maker\'s stated FOV, focal length and '
                'aperture; a machine-vision camera sold without a lens carries the lens its dataset used (nuScenes, '
-               'KITTI) or one real lens product, modelled from its stated focal length.')
+               'KITTI) or one real lens product, modelled from its stated focal length (KITTI\'s hand-set varifocal '
+               'lens from the dataset\'s own calibration: KITTI_LENS).')
 
 
 def _vmod(mid, vendor, name, sensor, res, pixel_um, fmt, fps, *, interface, url, note, shutter='', dr_db=0.0,
@@ -844,6 +1202,24 @@ def _circle_reason(m: Module, h_deg, d_deg) -> str:
             f'as the image circle: the corners beyond {d_deg / 2:g}° off axis are dark.')
 
 
+# What e-con's STURDeCAM31 documents add about its two lenses (Module Datasheet Rev 1.4, Lens Datasheet Rev 1.2,
+# Release Notes Rev 1.15): the notes of h05r2 and h03r2 carry them. No lens part number is known.
+_STURDECAM31_LENS_FACTS = {
+    'wide': ('Made by Boowon: e-con\'s Release Notes (Rev 1.15) name its ISP data "Boowon Wide ISP boot data version '
+             '3.1.2.1" (no lens part number is given). The camera weighs 45 g with this lens (Module Datasheet Rev '
+             '1.4; 40 g with the narrow lens). Lens Datasheet Rev 1.2, Fig. 4 (the drawing): 25.0 mm long overall, '
+             'front element Ø22.0 mm standing 2.08 mm proud of the barrel, back focal length 4.03 mm ±5 %, 0.4 mm '
+             'cover glass. Thread: Table 2 says M12 × 0.4 but the drawing says M12.0 × P0.5-6g; the two disagree '
+             'and neither is taken here. Focus is set at the factory (0.35 m to infinity).'),
+    'narrow': ('Made by Boowon: e-con\'s Release Notes (Rev 1.15) list its ISP boot data as "Boowon Narrow …" (no lens '
+               'part number is given). The camera weighs 40 g with this lens (Module Datasheet Rev 1.4; 45 g '
+               'with the wide lens). Focus is set at the factory (1.28 m to infinity).'),
+    'both': ('Each camera keeps factory optical-centre compensation data in its EEPROM, which e-con\'s isx031 driver '
+             'does not expose: the principal point is probably near the image centre (as modelled) but must be '
+             'measured (Calibrate…).'),
+}
+
+
 def builtin_lenses() -> list[Lens]:
     """The lenses e-con states a field of view for, each on its module (h05r2 first: the default lens), then the
     other makers' lenses (VENDOR_NOTE)."""
@@ -853,15 +1229,18 @@ def builtin_lenses() -> list[Lens]:
               'gives a distortion table: the distortion terms are fitted to reproduce the stated FOV')
     wide = Lens(id='h05r2', name='H05R2', label='wide', module_id='sturdecam31', focal_mm=2.62, f_number=2.0,
                 focus_near_m=0.35, projection='kannala_brandt', sheet_fov=(128.7, 98.7, 170.1), builtin=True,
+                maker='Boowon', module_weight_g=45.0,
                 note=f'FOV 128.7° H × 98.7° V × 170.1° D as e-con states it for the wide lens (on request) on '
                      f'STURDeCAM31\'s pages (read {CHECKED}). Focal length 2.62 mm, aperture F2.0 and focus 0.35 m '
-                     f'to infinity {sheets}.')
+                     f'to infinity {sheets}. {_STURDECAM31_LENS_FACTS["wide"]} {_STURDECAM31_LENS_FACTS["both"]}')
     wide.kb = fit_kb_to_fov(2.62, wide.sheet_fov, hs, base='equisolid')
     narrow = Lens(id='h03r2', name='H03R2', label='narrow', module_id='sturdecam31', focal_mm=5.5, f_number=2.0,
                   focus_near_m=1.28, projection='kannala_brandt', sheet_fov=(54.04, 42.86, 70.17), builtin=True,
+                  maker='Boowon', module_weight_g=40.0,
                   note=f'e-con\'s default STURDeCAM31 lens (70° DFOV): FOV 54.04° H × 42.86° V × 70.17° D as e-con '
                        f'states it (read {CHECKED}). Focal length 5.5 mm, aperture F2.0 and focus 1.28 m to infinity '
-                       f'{sheets} (refitted in 2026-10: within 0.5°).')
+                       f'{sheets} (refitted in 2026-10: within 0.5°). {_STURDECAM31_LENS_FACTS["narrow"]} '
+                       f'{_STURDECAM31_LENS_FACTS["both"]}')
     narrow.kb = fit_sheet(5.5, narrow.sheet_fov, hs, base='equisolid')
     return [
         wide, narrow,
@@ -905,7 +1284,7 @@ def builtin_lenses() -> list[Lens]:
               checked=VENDOR_CHECKED),
         _lens('nilecam56_std', '113° DFOV', M['nilecam56'], (85.64, 72.25, 113.0), where='lens provided by e-con',
               checked=VENDOR_CHECKED),
-    ] + _vendor_lenses(M) + _modality_library('lenses')
+    ] + _vendor_lenses(M) + _modality_library('lenses') + _proxy_library('lenses')
 
 
 def _stated_base(focal, sheet, hs) -> str:
@@ -964,6 +1343,50 @@ def _vlens(lid, name, m: Module, *, url, basis, sheet=(0.0, 0.0, 0.0), focal=0.0
     return lens
 
 
+# KITTI's lens as its cameras were calibrated, not as the paper names it. The paper (Geiger et al. 2013, Sec. II) says
+# "Edmund Optics lenses, 4 mm, opening angle ~90°"; the set-up page lists a 4-8 mm varifocal (NT59-917), set by hand.
+# The dataset's own calibration (raw data, 2011-09-26, calib_cam_to_cam.txt: K_00..K_03, D_00..D_03 on the 1392 × 512
+# images; https://s3.eu-central-1.amazonaws.com/avg-kitti/raw_data/2011_09_26_calib.zip) gives the four units' focal
+# lengths as 984.2, 989.5 (grey), 959.8 and 903.8 px (colour): 4.58, 4.60, 4.46 and 4.20 mm on the 4.65 µm pixels, so
+# 4.2 to 4.6 mm, with barrel distortion k1 −0.364…−0.373, k2 0.179…0.204, k3 −0.053…−0.072 (tangential terms under
+# 0.0025). With that distortion the horizontal field over 1392 px is 82.6° to 91.2°: the paper's "~90°" is the
+# horizontal opening angle. A 4 mm distortion-free lens (this entry up to 0.10.0) gave 78.0° and a focal length 5 to
+# 13 % short. Each entry is the mean setting of its two cameras and the rounded mean radial curve of the four, written
+# as Kannala-Brandt terms (the model every part of Vantage reads), out to the corner of the calibrated image: beyond
+# it the calibration says nothing, and the model's image ends there.
+KITTI_LENS = {'grey_mm': 4.59, 'colour_mm': 4.33, 'range_mm': (4.20, 4.60), 'radial': (-0.37, 0.19, -0.06),
+              'image_px': (1392, 512), 'h_field_deg': (82.6, 91.2)}
+_KITTI_CALIB = 'https://s3.eu-central-1.amazonaws.com/avg-kitti/raw_data/2011_09_26_calib.zip'
+
+
+def _kitti_lens(lid, m: Module, focal, cams) -> Lens:
+    """KITTI's lens from the dataset's calibration (KITTI_LENS): the focal length its two cameras of this kind were
+    set to (their mean), the four cameras' mean radial curve as Kannala-Brandt terms, the image limited to the
+    calibrated field."""
+    k = KITTI_LENS['radial']
+    w, h = KITTI_LENS['image_px']
+    corner = math.hypot(w / 2, h / 2) * m.pixel_um * 1e-3 / focal            # the calibrated image's corner, r/f
+    reach = round(math.degrees(float(theta_of_r(corner, 1.0, 'rectilinear', radial=k))), 1)
+    kb, err = radial_as_kb(k, math.radians(reach))
+    lo, hi = KITTI_LENS['range_mm']
+    lens = Lens(id=lid, name='KITTI lens as calibrated (Edmund Optics 4–8 mm)', module_id=m.id, focal_mm=focal,
+                f_number=0.0, focus_near_m=0.0, projection='kannala_brandt', kb=kb, max_half_deg=reach, builtin=True)
+    hf = model_fov(replace(m, width_px=w, height_px=h), lens)[0]
+    lens.label = _fov_label(hf)
+    lens.note = (f'KITTI\'s lens as the dataset\'s own calibration gives it (raw data, 2011-09-26, K and D of the four '
+                 f'cameras): a 4–8 mm varifocal set by hand, calibrated between {lo:g} and {hi:g} mm; {focal:g} mm is '
+                 f'the mean of {cams}. The paper\'s "4 mm" is its nominal short end and its "opening angle ~90°" the '
+                 f'horizontal field: this model gives {hf:.1f}° over the 1392 px image (calibrated: '
+                 f'{KITTI_LENS["h_field_deg"][0]:g}° to {KITTI_LENS["h_field_deg"][1]:g}°). Barrel distortion: the four '
+                 f'cameras\' mean radial terms (k1 {k[0]:g}, k2 {k[1]:g}, k3 {k[2]:g}) as Kannala-Brandt terms, within '
+                 f'{err * focal / (m.pixel_um * 1e-3):.2f} px; the image ends {reach:g}° off axis, the corner of the '
+                 f'calibrated 1392 × 512 image (the sensor\'s corners beyond it are not calibrated). One car on one '
+                 f'day; aperture and focus not stated. Source: {_KITTI_CALIB} (the calibration: the figures the '
+                 f'validation check public_rigs.kitti_focal compares with) and '
+                 f'https://www.cvlibs.net/publications/Geiger2013IJRR.pdf (the paper, read {VENDOR_CHECKED}).')
+    return lens
+
+
 def _vendor_lenses(M) -> list[Lens]:
     li = 'https://leopardimaging.com/wp-content/uploads/'
     d3 = 'https://www.d3embedded.com/product/'
@@ -1017,13 +1440,11 @@ def _vendor_lenses(M) -> list[Lens]:
                url='https://arxiv.org/abs/2512.02448',
                basis='The front and side lens of nuScenes: 5.5 mm (nuScenes Revisited, Fong et al.); the nuScenes '
                      'paper gives a 70° FOV without its axis. The lens model is not named.'),
-        _vlens('kitti_4mm', 'KITTI 4 mm (Edmund Optics)', M['flir_fl2_14s3c'], focal=4.0,
-               url='https://www.cvlibs.net/publications/Geiger2013IJRR.pdf',
-               basis='KITTI\'s lens (Geiger et al. 2013, IJRR): Edmund Optics, 4 mm, "opening angle ~90°" (axis not '
-                     'stated; the diagonal on this sensor), part number not given.'),
-        _vlens('kitti_4mm_mono', 'KITTI 4 mm (Edmund Optics)', M['flir_fl2_14s3m'], focal=4.0,
-               url='https://www.cvlibs.net/publications/Geiger2013IJRR.pdf',
-               basis='KITTI\'s lens on its greyscale cameras (Geiger et al. 2013, IJRR).'),
+        # (the ids keep their "4mm": projects and the reference rig name them)
+        _kitti_lens('kitti_4mm', M['flir_fl2_14s3c'], KITTI_LENS['colour_mm'],
+                    'the two colour cameras (4.46 and 4.20 mm)'),
+        _kitti_lens('kitti_4mm_mono', M['flir_fl2_14s3m'], KITTI_LENS['grey_mm'],
+                    'the two greyscale cameras (4.58 and 4.60 mm)'),
         _vlens('computar_m0814_mp2_bfs', 'Computar M0814-MP2 (8 mm)', M['flir_bfs_pge_31s4c'], focal=8.0, fno=1.4,
                focus=0.1, url=computar,
                basis='A 2/3" C-mount lens for this 1/1.8" camera (a suggestion, not the maker\'s kit); Computar states '
@@ -1054,8 +1475,63 @@ def merge_builtins(modules: dict, lenses: dict) -> tuple[dict, dict]:
     user may have edited it). Lets projects saved before a library entry existed offer it."""
     mods = dict(modules)
     for m in builtin_modules():
-        mods.setdefault(m.id, m)
+        saved = mods.setdefault(m.id, m)
+        if saved is not m and saved.builtin and not saved.modes and m.modes:
+            saved.modes = [replace(x) for x in m.modes]      # a library copy saved before modes existed gains them
     lns = dict(lenses)
     for l in builtin_lenses():
-        lns.setdefault(l.id, l)
+        saved = lns.setdefault(l.id, l)
+        if saved is not l and saved.builtin:                # likewise the lens maker and the per-lens weight
+            saved.maker = saved.maker or l.maker
+            saved.module_weight_g = saved.module_weight_g or l.module_weight_g
     return mods, lns
+
+
+# ---------------------------------------------------------------- proxies (round 19, core.mast360)
+# A proxy is not a product: no maker, no datasheet, every figure assumed and said so in its note. It stands in for a
+# class of device the rig may carry (a consumer back-to-back 360 camera on a mast) so that its view and its bulk can
+# be studied before a model is chosen. The user edits its figures in the module editor like any other entry.
+PROXY360_MODULE = 'proxy360'
+PROXY360_LENS = 'proxy360_fisheye'
+PROXY360_PX_PER_DEG = 16.0            # about a 5.7K equirectangular video (5760 px / 360°): a typical consumer figure
+PROXY360_FIELD_DEG = 200.0            # each lens's circular field (back to back, the two overlap by 20° in all)
+PROXY360_SIZE_MM = (46.0, 120.0, 24.0)    # body width × height × thickness (both lenses), assumed
+PROXY360_LENS_SHARE_MM = (46.0, 50.0, 12.0)   # one lens's share round its lens (its housing stays inside the body)
+PROXY360_MASS_G = 180.0               # the whole camera, assumed; each lens record carries half (counted once)
+PROXY_WORD = 'PROXY'                  # every proxy note starts with it
+
+
+def proxy360_module(px_per_deg: float = PROXY360_PX_PER_DEG, field_deg: float = PROXY360_FIELD_DEG) -> Module:
+    """One lens of a consumer back-to-back 360 camera, as a square sensor that holds the lens's image circle."""
+    n = int(math.ceil(float(field_deg) * float(px_per_deg) - 1e-9))
+    return Module(id=PROXY360_MODULE, name='Consumer 360 camera (proxy)', vendor='', sensor='proxy (no datasheet)',
+                  width_px=n, height_px=n, pixel_um=1.0, interface='USB / Wi-Fi', fps=30.0, hw_sync=False,
+                  size_mm=PROXY360_LENS_SHARE_MM, weight_g=PROXY360_MASS_G / 2, builtin=True,
+                  note=f'{PROXY_WORD}, not a product: one lens of a consumer back-to-back 360 camera, modelled as a '
+                       f'{n} px square sensor holding a {field_deg:g}° image circle at {px_per_deg:g} px/deg (the '
+                       'pixel pitch of 1 µm is a placeholder that only scales the focal length). Assumed: the body '
+                       f'{PROXY360_SIZE_MM[0]:g} × {PROXY360_SIZE_MM[1]:g} × {PROXY360_SIZE_MM[2]:g} mm (width × '
+                       f'height × thickness, both lenses), {PROXY360_MASS_G:g} g for the camera (half on each '
+                       'lens record), 30 fps, no hardware frame sync. The size here is one lens\'s share of the body '
+                       '(half its thickness, 25 mm above and below the lens): the whole body is the 360 mast\'s '
+                       '"360 camera body" rig part. Replace them with your camera\'s figures.')
+
+
+def proxy360_lens(px_per_deg: float = PROXY360_PX_PER_DEG, field_deg: float = PROXY360_FIELD_DEG) -> Lens:
+    """The proxy 360 camera's fisheye: equidistant r = f·θ with f = px_per_deg · 180/π pixels, a circular field."""
+    f_px = float(px_per_deg) * 180.0 / math.pi
+    return Lens(id=PROXY360_LENS, name='360 fisheye (proxy)', label='fisheye', module_id=PROXY360_MODULE,
+                focal_mm=f_px * 1e-3, f_number=0.0, focus_near_m=0.0, projection='equidistant',
+                sheet_fov=(float(field_deg),) * 3, max_half_deg=float(field_deg) / 2, builtin=True,
+                note=f'{PROXY_WORD}: equidistant r = f·θ, f = {f_px:.1f} px ({px_per_deg:g} px/deg), a '
+                     f'{field_deg:g}° circular field; two of them back to back, 0.03 m apart, make the camera. Not '
+                     'from any datasheet: a typical consumer 360 camera, assumed.')
+
+
+def is_proxy(entry) -> bool:
+    """A proxy library entry (a module or lens that stands for no product)?"""
+    return str(getattr(entry, 'note', '') or '').startswith(PROXY_WORD)
+
+
+def _proxy_library(what) -> list:
+    return [proxy360_module()] if what == 'modules' else [proxy360_lens()]

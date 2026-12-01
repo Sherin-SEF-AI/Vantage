@@ -130,6 +130,7 @@ def test_the_export_folder_stays_inside_the_project_folder(text, want):
     assert rel == want and (bool(why) == (want is None))
 
 
+@pytest.mark.subprocess
 def test_resolve_out_dir_and_links_out_of_the_project(tmp_path, proj, eng):
     p = Project.load(proj.path)
     base = os.path.dirname(p.path)
@@ -216,6 +217,7 @@ def test_a_command_runs_only_once_approved_for_that_project_file(tmp_path):
 
 
 # ====================================================================== a run
+@pytest.mark.subprocess
 def test_a_run_regenerates_and_hands_the_command_its_environment(tmp_path, proj, eng):
     p = Project.load(proj.path)
     cmd, log = fake_command(tmp_path, code=3)
@@ -270,6 +272,7 @@ def test_a_run_regenerates_and_hands_the_command_its_environment(tmp_path, proj,
     assert json.load(open(paths[0]))['exit_code_batch'] == 3
 
 
+@pytest.mark.slow
 def test_changes_are_judged_by_content_not_time_stamps(tmp_path, proj, eng):
     p = Project.load(proj.path)
     st = AU.AutomationSettings(formats=['extrinsics_json', 'opencv_yaml', 'kitti_calib', 'report_pdf'])
@@ -364,6 +367,7 @@ def test_a_project_file_can_never_make_vantage_run_a_command(tmp_path, eng):
     assert AU.settings_of(q).out_dir == AU.DEFAULT_OUT_DIR
 
 
+@pytest.mark.subprocess
 def test_time_limit_and_stop_end_the_command_and_what_it_started(tmp_path, proj, eng):
     p = Project.load(proj.path)
     st = AU.AutomationSettings(formats=['extrinsics_json'], check=False)
@@ -401,6 +405,7 @@ def test_time_limit_and_stop_end_the_command_and_what_it_started(tmp_path, proj,
     assert not _alive(pid)
 
 
+@pytest.mark.subprocess
 def test_a_failed_regeneration_skips_the_command(tmp_path, proj, eng, monkeypatch):
     cmd, log = fake_command(tmp_path)
     q = data_rig()                              # never saved: no folder to write into
@@ -423,6 +428,7 @@ def test_a_failed_regeneration_skips_the_command(tmp_path, proj, eng, monkeypatc
     assert AU.exit_code_of(rec) == AU.EXIT_ERROR
 
 
+@pytest.mark.subprocess
 def test_the_requirements_check_decides_without_a_command(tmp_path, proj, eng):
     from vantage.core import requirements as RQ
     p = Project.load(proj.path)
@@ -472,7 +478,8 @@ def test_history_is_private_and_bounded(tmp_path):
     assert r.changed['added'] == [] and r.written == []
 
 
-def test_issues_name_a_failed_last_run(tmp_path):
+@pytest.mark.perf
+def test_issues_name_a_failed_last_run(tmp_path, perf_factor):
     h = AU.History(str(tmp_path / 'h.json'))
     p = data_rig()
     assert AU.issues(p, history=h) == []
@@ -492,7 +499,7 @@ def test_issues_name_a_failed_last_run(tmp_path):
     t = time.time()
     for _ in range(50):
         AU.issues(p, history=h)
-    assert (time.time() - t) / 50 < 0.03
+    assert (time.time() - t) / 50 < 0.03 * perf_factor
 
 
 def test_debouncer_fires_once_after_the_quiet_period():
@@ -510,6 +517,7 @@ def test_debouncer_fires_once_after_the_quiet_period():
 
 
 # ====================================================================== headless: --watch
+@pytest.mark.subprocess
 def test_watch_reruns_on_change_and_passes_the_exit_code_through(tmp_path, proj, eng):
     path = proj.path
     cmd, log = fake_command(tmp_path, code=7)
@@ -562,6 +570,7 @@ def test_watch_waits_out_an_unreadable_file_and_overrides(tmp_path, eng):
     assert not os.path.exists(os.path.join(os.path.dirname(path), 'exports'))
 
 
+@pytest.mark.subprocess
 def test_batch_options(tmp_path, proj):
     import argparse
     ap = argparse.ArgumentParser()
@@ -713,6 +722,8 @@ def _type(app, w, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_page_settings_undo_and_approving_the_command(app, win, page, tmp_path):
     pg, store = page, win.store
     ctl = pg.ctl
@@ -778,6 +789,8 @@ def test_page_settings_undo_and_approving_the_command(app, win, page, tmp_path):
     assert ctl.command() is None and pg.cmd.toPlainText() == '' and runs_of(log) == []
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_saving_runs_the_approved_command_and_keeps_a_history(app, win, page, tmp_path):
     pg, store, ctl = page, win.store, page.ctl
     cmd, log = fake_command(tmp_path, code=0)
@@ -829,6 +842,8 @@ def test_saving_runs_the_approved_command_and_keeps_a_history(app, win, page, tm
     assert len(paths) == 2 and json.load(open(paths[0]))['run_id'] == ctl.runs()[2].id
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_changes_run_once_after_the_quiet_period(app, win, page, tmp_path):
     pg, store, ctl = page, win.store, page.ctl
     cmd, log = fake_command(tmp_path)
@@ -856,6 +871,8 @@ def test_changes_run_once_after_the_quiet_period(app, win, page, tmp_path):
     assert store.variant.by_tag('F').x == pytest.approx(f.x, abs=1e-9) and not store.undo.isClean()
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_stop_decline_and_another_project(app, win, page, tmp_path):
     pg, store, ctl = page, win.store, page.ctl
     path = store.project.path

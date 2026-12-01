@@ -25,6 +25,7 @@ def test_the_sample_has_a_data_rig_variant():
     assert sensor_issues(p, Engine().vehicle_geom(p)) == []
 
 
+@pytest.mark.slow
 def test_batch_recording_budget(tmp_path):
     from vantage import batch
     from vantage.core import recording as RB
@@ -101,6 +102,7 @@ def test_trigger_lines_are_not_mirrored_and_dash_runs_free():
     assert next(c for c in res.cams if c['tag'] == 'MR')['sync'] == ''
 
 
+@pytest.mark.slow
 def test_sensor_coverage_batch_export_preview_and_assistant(tmp_path):
     from vantage import batch
     from vantage.assistant import tools as T

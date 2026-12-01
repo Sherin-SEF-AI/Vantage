@@ -107,7 +107,7 @@ vantage --desktop-shortcut          # Linux: the same, plus a Vantage launcher o
 vantage project.vantage --analyse report.json
 ```
 
-**Building the downloads.** Tag a version (`git tag v0.10.0 && git push origin v0.10.0`). The *Build installers*
+**Building the downloads.** Tag a version (`git tag v0.11.0 && git push origin v0.11.0`). The *Build installers*
 workflow builds and smoke-tests the two Linux bundles (x86_64 and arm64). When both pass, it publishes
 the GitHub release with `SHA256SUMS.txt` and the CHANGELOG entry as notes. Starting the workflow by hand from the Actions tab builds the
 bundles as artifacts only, without a release. To build for the machine you are on, in a fresh virtual environment

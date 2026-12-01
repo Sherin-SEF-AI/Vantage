@@ -18,7 +18,12 @@ projects in its team, publish to them, change their sharing, send perception rec
 its own team, the teams in its readers list ('*': every team) and admins; written by its team's members and admins.
 Its fleet joins another team's pooled fleet twin only when share_fleet is on; its perception records are accepted
 only when share_records is on (opt-in per project). Perception records are anonymised (core.perf_model.anonymise) and,
-once accepted, every member of the lab can read them (the point: everyone's runs train the model)."""
+once accepted, every member of the lab can read them (the point: everyone's runs train the model).
+
+Files: the lab remembers which team uploaded each file (blob_teams). A version may name a file only when the
+publisher's team uploaded it or can already read a version that holds it, and blobs/missing answers the same way, so
+knowing a file's SHA-256 is never enough to read another team's file or to learn that the lab holds it. A token can
+carry an expiry date (add_token(days=…)); past it the token is refused like a revoked one."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -56,6 +61,7 @@ CREATE TABLE IF NOT EXISTS versions(project TEXT NOT NULL REFERENCES projects(id
 CREATE TABLE IF NOT EXISTS blobs(sha TEXT PRIMARY KEY, size INTEGER NOT NULL, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS version_blobs(project TEXT NOT NULL, number INTEGER NOT NULL, sha TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS version_blobs_sha ON version_blobs(sha);
+CREATE TABLE IF NOT EXISTS blob_teams(sha TEXT NOT NULL, team TEXT NOT NULL, PRIMARY KEY(sha, team));
 CREATE TABLE IF NOT EXISTS records(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
     origin_id TEXT, project TEXT NOT NULL, team TEXT NOT NULL, created TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, team TEXT,
@@ -139,6 +145,8 @@ class LabStore:
             c.execute('PRAGMA journal_mode=WAL')
             c.executescript(SCHEMA_SQL)
             c.execute("INSERT OR IGNORE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
+            if 'expires' not in {r['name'] for r in c.execute('PRAGMA table_info(tokens)')}:
+                c.execute('ALTER TABLE tokens ADD COLUMN expires TEXT')      # a lab made before tokens could expire
 
     # ---------------------------------------------------------------- plumbing
     @property
@@ -174,21 +182,35 @@ class LabStore:
         with self.db() as c:
             return [r['name'] for r in c.execute('SELECT name FROM teams ORDER BY name')]
 
-    def add_token(self, team: str, role: str = 'member', name: str = '', who: Principal | None = None) -> dict:
-        """A new token for team (made if missing) with role; {'token' (shown once), 'id', 'team', 'role'}."""
+    def add_token(self, team: str, role: str = 'member', name: str = '', who: Principal | None = None,
+                  days: float | None = None) -> dict:
+        """A new token for team (made if missing) with role; {'token' (shown once), 'id', 'team', 'role',
+        'expires'}. days: it stops working that many days from now (None: until revoked)."""
         if role not in ROLES:
             raise LabError(400, f'role is one of {", ".join(ROLES)}')
+        expires = None
+        if days is not None:
+            try:
+                d = float(days)
+            except (TypeError, ValueError):
+                d = float('nan')
+            if not 0 < d <= 36500:
+                raise LabError(400, 'days is a number of days above 0 (a token\'s life)')
+            expires = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=d)).replace(microsecond=0) \
+                .isoformat().replace('+00:00', 'Z')
         team = self.add_team(team, who)
         tok = new_token()
         with self.db() as c:
-            cur = c.execute('INSERT INTO tokens(hash, team, role, name, created) VALUES(?,?,?,?,?)',
-                            (token_hash(tok), team, role, str(name)[:80], utc_now()))
+            cur = c.execute('INSERT INTO tokens(hash, team, role, name, created, expires) VALUES(?,?,?,?,?,?)',
+                            (token_hash(tok), team, role, str(name)[:80], utc_now(), expires))
             self.audit(c, who, 'token.add', f'{team}:{role}:{cur.lastrowid}')
-            return {'token': tok, 'id': cur.lastrowid, 'team': team, 'role': role, 'name': str(name)[:80]}
+            return {'token': tok, 'id': cur.lastrowid, 'team': team, 'role': role, 'name': str(name)[:80],
+                    'expires': expires}
 
     def tokens(self) -> list:
         with self.db() as c:
-            return [dict(r) for r in c.execute('SELECT id, team, role, name, created, revoked FROM tokens ORDER BY id')]
+            return [dict(r) for r in c.execute('SELECT id, team, role, name, created, revoked, expires FROM tokens '
+                                               'ORDER BY id')]
 
     def revoke(self, token_id: int, who: Principal | None = None) -> bool:
         with self.db() as c:
@@ -197,14 +219,16 @@ class LabStore:
         return n > 0
 
     def authenticate(self, token: str | None) -> Principal:
-        """The principal of a bearer token; 401 when it is missing, unknown or revoked."""
+        """The principal of a bearer token; 401 when it is missing, unknown, revoked or past its expiry."""
         if not token:
             raise LabError(401, 'no token: send "Authorization: Bearer <token>"')
         with self.db() as c:
-            r = c.execute('SELECT id, team, role, name, revoked FROM tokens WHERE hash=?',
+            r = c.execute('SELECT id, team, role, name, revoked, expires FROM tokens WHERE hash=?',
                           (token_hash(token.strip()),)).fetchone()
         if r is None or r['revoked']:
             raise LabError(401, 'the token is not valid (unknown or revoked)')
+        if r['expires'] and r['expires'] <= utc_now():      # both ISO 8601 in UTC: they sort as text
+            raise LabError(401, 'the token has expired: ask your lab admin for a new one')
         return Principal(r['team'], r['role'], r['id'], r['name'])
 
     # ---------------------------------------------------------------- projects
@@ -299,15 +323,29 @@ class LabStore:
     def has_blob(self, sha: str) -> bool:
         return os.path.isfile(self.blob_path(sha))
 
-    def missing(self, shas) -> list:
-        out = []
+    def missing(self, shas, who: Principal | None = None) -> list:
+        """The files of shas the caller still has to upload. With who (a request): a file the lab holds but the
+        caller's team neither uploaded nor can read through a version counts as missing too, so the answer never
+        tells whether the lab has another team's file. Without who (the lab's own upkeep): by existence alone."""
+        want = []
         for s in shas:
             s = str(s)
             if not SHA_RE.match(s):
                 raise LabError(400, f'not a SHA-256: {s[:70]!r}')
-            if not self.has_blob(s):
-                out.append(s)
-        return sorted(set(out))
+            want.append(s)
+        want = sorted(set(want))
+        if who is None:
+            return [s for s in want if not self.has_blob(s)]
+        with self.db() as c:
+            return [s for s in want if not (self.has_blob(s) and self._blob_usable(c, who, s))]
+
+    def _blob_usable(self, c, who: Principal, sha: str) -> bool:
+        """May who name this file in a version: its team uploaded it, or it can already read a version holding it."""
+        if who.admin or c.execute('SELECT 1 FROM blob_teams WHERE sha=? AND team=?', (sha, who.team)).fetchone():
+            return True
+        rows = c.execute('SELECT DISTINCT p.* FROM version_blobs vb JOIN projects p ON p.id = vb.project '
+                         'WHERE vb.sha=?', (sha,)).fetchall()
+        return any(self.can_read(who, r) for r in rows)
 
     def put_blob(self, who: Principal, sha: str, stream, length: int, max_bytes: int) -> dict:
         """Store an upload (read from stream, length bytes) when its SHA-256 is sha; idempotent."""
@@ -337,6 +375,8 @@ class LabStore:
                 os.replace(tmp, dst)
             with self.db() as c:
                 c.execute('INSERT OR IGNORE INTO blobs VALUES(?,?,?)', (sha, length, utc_now()))
+                # the team sent the whole file (its hash was checked above): it may name it in its versions
+                c.execute('INSERT OR IGNORE INTO blob_teams VALUES(?,?)', (sha, who.team))
             return {'sha256': sha, 'bytes': length}
         finally:
             if os.path.exists(tmp):
@@ -352,6 +392,11 @@ class LabStore:
     def read_blob(self, sha: str) -> bytes:
         with open(self.blob_path(sha), 'rb') as fh:
             return fh.read()
+
+    def open_blob(self, sha: str) -> tuple:
+        """(an open binary file, its size) to send a file in pieces: a large mesh is never held in memory whole."""
+        fh = open(self.blob_path(sha), 'rb')
+        return fh, os.fstat(fh.fileno()).st_size
 
     # ---------------------------------------------------------------- versions
     def publish(self, who: Principal, pid: str, manifest: dict, message: str = '', parent=None,
@@ -372,7 +417,12 @@ class LabStore:
             man[p] = s
         if 'project.json' not in man:
             raise LabError(400, 'a version needs project.json (a Vantage project folder)')
-        miss = self.missing(man.values())
+        with self.db() as c:                                   # who may publish here, before anything about files
+            if not self.can_write(who, self._project_row(c, pid)):
+                raise LabError(403, f'{who.team} cannot publish to {pid}')
+        # by who: another team's file counts as not uploaded (the publisher has to send the bytes itself), with the
+        # same answer as for a file the lab does not hold
+        miss = self.missing(man.values(), who)
         if miss:
             raise LabError(400, f'{len(miss)} file(s) were not uploaded first', missing=miss)
         sizes = {p: os.path.getsize(self.blob_path(s)) for p, s in man.items()}
@@ -513,6 +563,7 @@ class LabStore:
                     except OSError:
                         pass
                     c.execute('DELETE FROM blobs WHERE sha=?', (r['sha'],))
+                    c.execute('DELETE FROM blob_teams WHERE sha=?', (r['sha'],))
                     removed += 1
         return {'removed': removed}
 

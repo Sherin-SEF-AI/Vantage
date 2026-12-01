@@ -115,6 +115,7 @@ def test_design_agent_has_no_time_limit_unless_one_is_set():
 
 
 # ======================================================================= critical-target drives
+@pytest.mark.slow
 def test_a_drive_folder_with_files_vantage_did_not_write_is_left_alone(tmp_path, sample):
     from vantage.core import critical_carla as CC
     from vantage.core import simrig as SR
@@ -176,6 +177,7 @@ def test_the_second_recording_is_tested_with_a_calibration_fitted_without_it(mon
 
 
 # ======================================================================= the pages
+@pytest.mark.gui
 def test_page_helpers(sample, monkeypatch, qapp):
     from vantage.core import perf_model as PM
     from vantage.ui.widgets import ScrubSpinBox

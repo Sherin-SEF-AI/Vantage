@@ -95,18 +95,18 @@ from __future__ import annotations
 
 import copy
 import csv
-import hashlib
 import html
 import io
 import json
+import logging
 import math
 import os
-import threading
 import time
-from collections import OrderedDict
 from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
+
+from .cache import ResultCache, digest, safe_key
 
 SCHEMA = 'vantage.sotif/1'
 FRAME = 'vehicle (ISO 8855, rear axle): x forward, y left, z up'
@@ -1100,7 +1100,9 @@ def _cleaning_cover(p) -> dict:
         return {}
     try:
         return dict(fn(p) or {})
-    except Exception:                                            # noqa: BLE001
+    except Exception:                                            # noqa: BLE001 — judged without washers
+        logging.getLogger(__name__).warning('SOTIF: the washer cover could not be read; the cells are judged '
+                                            'without washers', exc_info=True)
         return {}
 
 
@@ -1186,7 +1188,9 @@ def _trace(p, res: SotifResult) -> list:
     from . import requirements as RQ
     try:
         items = RQ.settings_of(p).items
-    except Exception:                                            # noqa: BLE001
+    except Exception:                                            # noqa: BLE001 — no scorecard to relate to
+        logging.getLogger(__name__).warning('SOTIF: the scorecard could not be read; no requirement is related '
+                                            'to the matrix', exc_info=True)
         return []
     out = []
     clear = res.row('clear')
@@ -1303,9 +1307,8 @@ def _studies(ctx) -> dict:
 
 
 # =========================================================================== cache and issues
-_CACHE: OrderedDict = OrderedDict()
-_LOCK = threading.Lock()
 CACHE_KEPT = 4
+_CACHE = ResultCache(CACHE_KEPT, 'sotif')
 
 
 def cache_key(project, settings: SotifSettings | None = None, variant=None) -> str:
@@ -1326,30 +1329,21 @@ def cache_key(project, settings: SotifSettings | None = None, variant=None) -> s
            'studies': {k: getattr(an, k, None) for k in ('perception', 'weather', 'sensor_coverage', 'exposure',
                                                          'volume', 'isp', 'cleaning', 'requirements')},
            'cell': getattr(an, 'cell_m', None)}
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
+    return digest(doc)
 
 
 def _cache_put(key, res):
-    with _LOCK:
-        _CACHE.pop(key, None)
-        _CACHE[key] = res
-        while len(_CACHE) > CACHE_KEPT:
-            _CACHE.popitem(last=False)
+    _CACHE.put(key, res)
 
 
 def cached(project, settings: SotifSettings | None = None, variant=None) -> SotifResult | None:
-    """The result for exactly this design and these settings when it has been computed, else None (cheap)."""
-    try:
-        key = cache_key(project, settings, variant)
-    except Exception:                                            # noqa: BLE001
-        return None
-    with _LOCK:
-        return _CACHE.get(key)
+    """The result for exactly this design and these settings when it has been computed, else None (cheap). A
+    project too incomplete to key has none (the failure is logged, core.cache)."""
+    return _CACHE.get(safe_key(cache_key, project, settings, variant, what='sotif'))
 
 
 def clear_cache():
-    with _LOCK:
-        _CACHE.clear()
+    _CACHE.clear()
 
 
 def issues(project, vg=None) -> list:
@@ -1529,7 +1523,7 @@ def report_html(res: SotifResult, project=None) -> str:
                  + (_cell_html(child) if child else '<td>—</td>')
                  + (f'<td style="background:#d03b3b;color:#fff">{E(_fov_short(fov))}</td>'
                     if fov else '<td>—</td>')
-                 + f'<td>{"—" if r.get("max_kmh") is None else f"{r["max_kmh"]:.0f} km/h"}</td></tr>')
+                 + f'<td>{"—" if r.get("max_kmh") is None else format(r["max_kmh"], ".0f") + " km/h"}</td></tr>')
     h.append('</table><p class="muted">Range: the detection range in the ego lane corridor ahead of the bumper '
              'against the stopping distance at the target speed plus the margin. Every cell cites its study in the '
              'JSON (study, module, function).</p>')
@@ -1539,8 +1533,8 @@ def report_html(res: SotifResult, project=None) -> str:
         h.append(f'<tr><td>{E(r["label"])}</td><td>{"yes" if r["in_odd"] else "no"}</td><td>{E(ROAD_LABEL[r["road"]])}'
                  f' ({ROAD_MU[r["road"]]:g})</td><td>{r.get("decel_ms2", 0):.2f} m/s²</td>'
                  f'<td>{r.get("delay_s", 0):.2f} s</td><td>{E(r.get("binding") or "—")}</td>'
-                 f'<td>{"—" if r.get("binding_range_m") is None else f"{r["binding_range_m"]:.1f} m"}</td>'
-                 f'<td>{"—" if r.get("max_kmh") is None else f"{r["max_kmh"]:.0f} km/h"}</td></tr>')
+                 f'<td>{"—" if r.get("binding_range_m") is None else format(r["binding_range_m"], ".1f") + " m"}</td>'
+                 f'<td>{"—" if r.get("max_kmh") is None else format(r["max_kmh"], ".0f") + " km/h"}</td></tr>')
     h.append(f'</table><p class="muted">{E(ROAD_SOURCE)}</p>')
     h.append('<h2>Known and unknown scenarios</h2>')
     for a in res.areas:

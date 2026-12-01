@@ -1,0 +1,27 @@
+# Tested upper bounds: the newest versions the downloadable bundles are built and smoke-tested with
+# (packaging/requirements-bundle.txt pins exactly these). Use it to get an environment no newer than the tested one:
+#
+#   python -m pip install -e ".[dev]" -c constraints.txt
+#
+# Bounds, not pins: pip may still pick an older release where the newest has no wheel for your Python or machine
+# (Python 3.10, Linux arm64 with glibc older than 2.39). A package that is not being installed is ignored.
+# Raise a bound together with its pin in packaging/requirements-bundle.txt, after a CI run whose smoke test passes
+# (tests/test_r18_tooling.py checks the two files agree).
+PyQt6<=6.11.0
+PyQt6-Qt6<=6.11.2
+PyQt6-sip<=13.13.0
+numpy<=2.5.4
+scipy<=1.18.1
+PyOpenGL<=3.1.10
+PyYAML<=6.0.3
+opencv-python<=5.0.0.93
+opencv-python-headless<=5.0.0.93
+certifi<=2026.10.23
+keyring<=25.7.0
+anthropic<=2.3.0
+zstandard<=0.25.0
+lz4<=4.4.5
+tzdata<=2026.5
+pyte<=0.8.2
+pyinstaller<=6.22.3
+pyinstaller-hooks-contrib<=2026.9

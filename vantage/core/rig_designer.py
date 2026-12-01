@@ -52,6 +52,7 @@ import datetime as _dt
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import time
@@ -68,7 +69,8 @@ OBJECTIVE_LABEL = {'cost': 'Cost', 'power': 'Power (W)', 'margin': 'Requirement 
 AXES = ('cost', 'power', 'margin', 'detection', 'cameras', 'sensors')
 SCREEN_STUDIES = ('perception', 'coverage')        # study metrics fast enough to score every candidate (≈0.2 s each)
 LIMITS = {'options': (3, 7), 'budget_s': (0.0, 1800.0), 'evaluations': (10, 5000), 'seed': (0, 2 ** 31 - 1)}
-MAX_CAMERAS = 8                                    # core.project.MAX_CAMERAS: the colour slots and GMSL ports
+MAX_CAMERAS = 8                                    # core.project.MAX_CAMERAS: the colour slots, and the camera ports
+                                                   # of the default compute platform (a project's: max_cameras())
 MAX_LIDARS, MAX_RADARS = 3, 8
 SIDE_OFFSET_M = 0.06                               # a camera added beside an existing mount
 ROBUST_SAMPLES = 8
@@ -201,6 +203,15 @@ class DesignerSettings:
 
     def active_constraints(self) -> list:
         return [c for c in self.constraints if c.get('accepted', True)]
+
+
+def max_cameras(project) -> int:
+    """The most cameras a designed rig may have: the camera ports of the project's compute platform(s)
+    (Project.max_cameras; 8 on the default platform)."""
+    try:
+        return int(project.max_cameras())
+    except AttributeError:                             # a bare stand-in for a project
+        return MAX_CAMERAS
 
 
 def settings_of(project) -> DesignerSettings:
@@ -419,7 +430,8 @@ def learned_detection(model, project, v, grid, classes):
     try:
         feats = PM.describe_rig(q, v, grid)
         mean, std = model.predict(feats)
-    except Exception:
+    except Exception:                   # noqa: BLE001 — a rig the model cannot describe: no prediction (documented)
+        logging.getLogger(__name__).debug('designer: the performance model gave no prediction', exc_info=True)
         return None
     if not isinstance(mean, dict):
         return None
@@ -787,7 +799,7 @@ class Designer:
         same = [p for p in narrower if p[0] == c0['module_id']]
         pool = same if same and self.rng.random() < 0.6 else narrower
         mid, lid = pool[int(self.rng.integers(len(pool)))]
-        n_max = min(MAX_CAMERAS, self._limit('max_cameras', MAX_CAMERAS))
+        n_max = min(max_cameras(self.p), self._limit('max_cameras', max_cameras(self.p)))
         if self.st.vary_count and len(rig.cams) + len(u) <= n_max and self.rng.random() < 0.5:
             n0 = len(rig.cams)
             text = self._add_beside(rig, u, mid, lid)
@@ -817,7 +829,7 @@ class Designer:
         return f'{"/".join(c["tag"] for c in u)} → {self.p.modules[mid].name} with {self.p.lenses[lid].name}'
 
     def _op_add(self, rig):
-        n_max = min(MAX_CAMERAS, self._limit('max_cameras', MAX_CAMERAS),
+        n_max = min(max_cameras(self.p), self._limit('max_cameras', max_cameras(self.p)),
                     self._limit('max_sensors', 99) - len(rig.sensors))
         units = self._units(rig) or [[c] for c in rig.cams]
         if not units:
@@ -1318,7 +1330,8 @@ class Designer:
                     continue
                 try:
                     P = _box_corners(s, q.sensor_model_for(s))
-                except Exception:
+                except Exception:       # noqa: BLE001 — no housing size: not checked for being in view
+                    logging.getLogger(__name__).debug('designer: no housing box for %s', s.tag, exc_info=True)
                     continue
                 d = (P - c.pos()) @ W2O.T
                 if np.linalg.norm(P - c.pos(), axis=1).min() < 0.02:
@@ -1616,6 +1629,7 @@ def reference_seeds(project) -> list:
     lo, hi = mesh.bbox
     L, W, H, xr = float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2]), float(lo[0])
     out = []
+    n_ports = max_cameras(project)                     # a published rig with more cameras than ports is left out
     for rig in RR.library():
         if rig.layout == 'none' or not rig.cameras:
             continue
@@ -1625,7 +1639,8 @@ def reference_seeds(project) -> list:
         try:
             sp = body_spec(veh)
             Lr, Wr, Hr, xrr = float(sp.length), float(sp.width), float(sp.height), -float(sp.rear_overhang)
-        except Exception:
+        except Exception:               # noqa: BLE001 — a reference vehicle without a body spec: not a candidate
+            logging.getLogger(__name__).debug('designer: no body spec for a reference rig', exc_info=True)
             continue
         if any(isinstance(s.position_m, str) for s in rig.sensors):
             continue                                   # named (estimated) mounts: only on their own template body
@@ -1644,11 +1659,11 @@ def reference_seeds(project) -> list:
                 cams.append({'tag': f'C{i + 1}', 'name': c.name, 'location': c.role, 'slot': i % MAX_CAMERAS,
                              'x': round(float(pt[0]), 4), 'y': round(float(pt[1]), 4), 'z': round(float(pt[2]), 4),
                              'yaw': yaw, 'pitch': float(c.pitch or 0.0), 'roll': float(c.roll or 0.0),
-                             'module_id': mid, 'lens_id': lid, 'port': i + 1 if i < 8 else 0, 'sync': 'A',
+                             'module_id': mid, 'lens_id': lid, 'port': i + 1 if i < n_ports else 0, 'sync': 'A',
                              'cable_m': 3.0, 'standoff_mm': 12.0, 'bracket': 'Flat plate · 25 mm',
                              'snap_normal': False, 'locked': False, 'visible': True, 'route_extra_m': 0.0,
                              'route_note': '', 'link': ''})
-            if len(cams) > MAX_CAMERAS:
+            if len(cams) > n_ports:
                 continue
             k_l = k_r = 0
             for s in rig.lidars + rig.radars:
@@ -1839,9 +1854,9 @@ def _why_not(o, acc, cur='USD') -> str:
 
 
 def log_entries(project, res: DesignerResult, label: str, why: str = '', variant_name='') -> list:
-    """The design-log entries of an accepted option (assistant/memory.py's form): the brief, the requirements with
-    their sources, the options considered, the one accepted and why the others were not."""
-    from ..assistant import memory as M
+    """The design-log entries of an accepted option (core.design_log's form, the one the assistant reads): the brief,
+    the requirements with their sources, the options considered, the one accepted and why the others were not."""
+    from . import design_log as M
     st, cur = res.settings, res.settings.currency
     out = []
     docs = ', '.join(d.get('name', '') for d in st.documents if isinstance(d, dict))
@@ -1888,18 +1903,30 @@ def needs_approval(opt: dict) -> bool:
         ch.startswith(('add lidar', 'remove lidar')) for ch in opt.get('changes') or [])
 
 
+def _record_sha256(o) -> str:
+    """SHA-256 of o as compact JSON (keys sorted, no spaces, UTF-8 unescaped, anything else through str): the form
+    the Copilot's approval records are hashed in (vantage.assistant.copilot.sha256; a test holds the two equal, so
+    a record approved through either still matches). Core's own copy: core does not import the assistant."""
+    return hashlib.sha256(json.dumps(o, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+                                     default=str).encode('utf-8')).hexdigest()
+
+
+def _utc_now() -> str:
+    """Now in UTC to the second, 'YYYY-MM-DDTHH:MM:SSZ' (the Copilot's utc_now)."""
+    import datetime as _dt
+    return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 def option_sha256(opt: dict) -> str:
-    from ..assistant import copilot as CP
-    return CP.sha256({'rig': opt['rig'], 'changes': opt.get('changes') or [], 'label': opt['label']})
+    return _record_sha256({'rig': opt['rig'], 'changes': opt.get('changes') or [], 'label': opt['label']})
 
 
 def approve(project, opt: dict) -> dict:
     """The approval record of a large change set (the Copilot's form: what, its SHA-256, when), written into the
     designer's settings; accept() refuses a large option without an intact record."""
-    from ..assistant import copilot as CP
     st = settings_of(project)
     rec = {'option': opt['label'], 'sha256': option_sha256(opt), 'changes': list(opt.get('changes') or [])[:60],
-           'approved_utc': CP.utc_now()}
+           'approved_utc': _utc_now()}
     st.approvals = (st.approvals + [rec])[-40:]
     project.analysis.designer = st.to_dict()
     return rec
@@ -1909,7 +1936,7 @@ def accept(project, res: DesignerResult, label: str, why: str = '', name=None):
     """Accept option `label`: its variant added and made active, the design log written, the acceptance recorded
     (run inside store.edit(['variants', 'analysis'], ...) for one undo step). Returns the new Variant. Raises
     ValueError for an unknown option, or a large one without its approval record."""
-    from ..assistant import memory as M
+    from . import design_log as M
     opt = res.option(label)
     if opt is None:
         raise ValueError(f'No option {label!r}.')

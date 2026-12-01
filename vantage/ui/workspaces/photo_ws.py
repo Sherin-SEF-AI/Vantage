@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QInput
 
 from ...core import photos as ph
 from ..scene import MainScene
+from ..store import Section as S
 from ..theme import THEME, mono, sans, STATUS
 from ..viewport3d import make_viewport
 from ..widgets import label, button, tool_button
@@ -332,14 +333,29 @@ class PhotoPage(QWidget):
         lay.addWidget(split)
         self.timer = QTimer(self)
         self.timer.setInterval(180)
-        self.timer.timeout.connect(lambda: self.step(1))
-        ctx.store.changed.connect(lambda s: self.refresh() if 'photos' in s else None)
-        ctx.store.project_replaced.connect(self.refresh)
+        self.timer.timeout.connect(self._play_tick)
+        # an editor (photos, landmarks, the 3D view matched to a photo), not a study: no ui.pagebase.PageBase. It
+        # listens with bound slots and names the section it follows by the store's Section enum.
+        ctx.store.changed.connect(self._store_changed)
+        ctx.store.project_replaced.connect(self._project_replaced)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def _play_tick(self):
+        self.step(1)
+
+    def _store_changed(self, sections=None):
+        if S.PHOTOS in (sections or ()):
+            self.refresh()
+
+    def _project_replaced(self, *_):
+        self.refresh()
+
+    def _frame_3d(self):
+        self.vp.frame_box(*self.ctx.window.viewarea._bbox(), margin=0.85)
 
     def activate(self):
         self.refresh()
-        QTimer.singleShot(30, lambda: self.vp.frame_box(*self.ctx.window.viewarea._bbox(), margin=0.85))
+        QTimer.singleShot(30, self._frame_3d)
         self.setFocus()
 
     def refresh(self):

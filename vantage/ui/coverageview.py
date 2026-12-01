@@ -114,6 +114,12 @@ class CoverageController(QObject):
         self.ctx.store.edit('analysis', fn, text)
         return True
 
+    def set_extent(self, on: bool):
+        """Camera–lidar fusion: judge whether a camera sees an object by its extent (core.extent), not its centre."""
+        st = self.settings
+        st.extent_occlusion = 'on' if on else 'off'
+        return self._store(st, f'Lidar and radar coverage · objects judged by their {"extent" if on else "centre"}')
+
     def set_classes(self, classes, text='Lidar and radar coverage · object classes'):
         clean = [SC.clean_class(c) for c in classes]
         if not clean or any(c is None for c in clean):

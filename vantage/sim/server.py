@@ -214,7 +214,14 @@ def vantage_source() -> str:
                                                                 ('core', 'rosbag.py'), ('core', 'mathutil.py'),
                                                                 ('core', 'groundtruth.py'),
                                                                 ('sim', 'carla_bridge.py'), ('sim', 'record.py'),
-                                                                ('sim', 'frames.py'), ('sim', 'tonemap.py'))):
+                                                                ('sim', 'frames.py'), ('sim', 'tonemap.py'),
+                                                                # the bridge's parts (round 18's split)
+                                                                ('sim', 'carla_base.py'), ('sim', 'carla_inputs.py'),
+                                                                ('sim', 'carla_faults.py'),
+                                                                ('sim', 'carla_exposure.py'),
+                                                                ('sim', 'carla_scene.py'), ('sim', 'carla_sensors.py'),
+                                                                ('sim', 'carla_recording.py'),
+                                                                ('sim', 'carla_truth.py'))):
             return root
     return ''
 

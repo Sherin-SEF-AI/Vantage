@@ -231,7 +231,8 @@ def test_features_match_hand_computed_pixel_density():
     assert f['X']['pedestrian'][behind, PX] == math.log2(PM.PX_FLOOR)
 
 
-def test_features_of_a_variant_and_its_record_block_agree_and_are_fast():
+@pytest.mark.perf
+def test_features_of_a_variant_and_its_record_block_agree_and_are_fast(perf_factor):
     from vantage.core import samples
     p = samples.tigor_sample_project()
     v = next(v for v in p.variants if v.sensors)
@@ -244,7 +245,7 @@ def test_features_of_a_variant_and_its_record_block_agree_and_are_fast():
     import time
     t = time.perf_counter()
     PM.describe_rig(p, v)
-    assert time.perf_counter() - t < 0.2                    # cube maps cached: features in milliseconds
+    assert time.perf_counter() - t < 0.2 * perf_factor      # cube maps cached: features in milliseconds
     # the body hides part of some view; the lidar puts points on near objects; a quarter-resolution record halves px/m
     X = f1['X']['pedestrian']
     assert X[:, PM.FEATURE_NAMES.index('log2_lidar_pts')].max() > 3
@@ -431,6 +432,7 @@ def town_set(towns=('A', 'B', 'C', 'D'), seeds=(1, 2), rigs=4, seed=3, offset=0.
     return docs, feats
 
 
+@pytest.mark.slow
 def test_leave_one_town_out_and_the_learning_curve_over_towns_and_records():
     docs, feats = town_set()
     st = PM.PerfModelSettings(classes=['pedestrian'], restarts=1, objective={'pedestrian': 1.0})
@@ -676,6 +678,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_store_train_predict_propose_campaign_and_undo(app, win, tmp_path):
     from vantage.ui.workspaces.perf_model_ws import PerfModelPage
     p = win.ctx.store.project

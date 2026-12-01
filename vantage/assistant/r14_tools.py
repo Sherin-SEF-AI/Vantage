@@ -55,7 +55,7 @@ def plan_result(tc, name):
     kinds = PLAN_KINDS_OF.get(name, ())
     best = None
     for rec in CP.records(tc.project):
-        if not isinstance(rec, dict) or not CP.verify(rec):
+        if not isinstance(rec, dict) or not CP.intact(rec):      # reading results: whole is enough
             continue
         for run in rec.get('runs') or []:
             for i, (step, sr) in enumerate(zip(rec.get('steps') or [], run.get('steps') or [])):
@@ -238,6 +238,8 @@ def get_risk_coverage(tc, weight=None, metric=None, cls=None, variant=None, **_)
                                           'scenarios': [f'{t["template"]}: {t["what"]}'
                                                         for t in (g.get('top_uncovered') or [])[:3]]}
                                          for g in (dd.get('gaps') or [])[:3]]
+            out['classes'][c]['gaps_total'] = len(dd.get('gaps') or [])     # the three largest are listed; batch
+            #                                                                 --risk-coverage writes every one
     if cls:
         out['classes'] = {c: x for c, x in out['classes'].items() if c == cls}
     out['requirement_proposals'] = RC.requirement_proposal(res)
@@ -277,6 +279,7 @@ def get_fleet_twin(tc, vehicle=None, sensor=None, horizon_days=None, **_):
                                        'limits': a['limits'], 'steps': a['steps'],
                                        'observations': len(a['observations'])}
                                   for ax, a in c['axes'].items()}} for c in cells[:6]]
+        out['cells_total'] = len(cells)             # six are listed: name one vehicle and one sensor for the rest
         if not cells:
             out['cells'] = []
             out['note'] = 'no such vehicle and sensor in the twin (vehicle: a fleet name or id; sensor: a tag)'
@@ -378,38 +381,81 @@ def suggest_simulations(tc, k=4, **_):
 
 
 # =========================================================================== the design agent
-def read_requirements(tc, text=None, use_documents=False, **_):
+def document_file(tc, path):
+    """(the real path, '') of a design-agent document a tool may read, else (None, why). The paths are the project
+    file's, which may be someone else's: one must lie, with symbolic links followed, inside the folders Claude may
+    use (mcp.session.mcp_roots: the user's home and the temporary folder, or `--root` / VANTAGE_MCP_ROOTS), the
+    project's own folder or the working folder, as every other path a tool takes (docs/security.md)."""
+    import os
+    from ..mcp.session import PathRefused, mcp_roots, resolve_in_roots
+    if not path or not isinstance(path, str):
+        return None, 'no path'
+    roots = mcp_roots()
+    if getattr(tc.project, 'path', ''):
+        roots.append(os.path.dirname(os.path.realpath(tc.project.path)))
+    if getattr(tc, 'working_dir', ''):
+        roots.append(os.path.realpath(tc.working_dir))
+    try:
+        real = resolve_in_roots(path, roots)
+    except PathRefused:
+        return None, 'outside the folders Vantage may read for Claude'
+    if not os.path.isfile(real):
+        return None, 'not found'
+    return real, ''
+
+
+def read_requirements(tc, text=None, use_documents=False, cursor=None, limit=None, **_):
     """Requirements and constraints read by the brief parser from text (default: the design agent's brief) and, with
-    use_documents, the design agent's documents: each row with its metric, target and the sentence it quotes."""
+    use_documents, the design agent's documents: each row with its metric, target and the sentence it quotes. The
+    quotes are the documents' words: fenced as data. cursor and limit page not_checkable (20 a page)."""
     from ..core import docs_ingest as DI
     from ..core import rig_designer as DSG
     from . import designer_llm as DL
-    import os
+    from . import paging as PG
+    from .agent import UNTRUSTED_NOTE, fence_untrusted
     st = DSG.settings_of(tc.project)
     body = text if isinstance(text, str) and text.strip() else st.brief
     docs = [DI.from_text(body)] if body and body.strip() else []
-    gone = []
+    gone, refused = [], []
     if use_documents:
         for d in st.documents:
-            if d.get('path') and os.path.isfile(d['path']):
-                docs.append(DI.read(d['path'], d.get('tag') or 'D'))
+            real, why = document_file(tc, d.get('path'))
+            name = fence_untrusted(str(d.get('name') or '?')[:120], 'file name', inline=True)
+            if real is not None:
+                docs.append(DI.read(real, d.get('tag') or 'D'))
+            elif why == 'outside the folders Vantage may read for Claude':
+                refused.append(name)
             else:
-                gone.append(d.get('name') or '?')
+                gone.append(name)
     if not docs:
+        if refused:
+            return {'error': 'the documents lie outside the folders Vantage may read for Claude (the user allows a '
+                             'folder with `vantage --mcp --root DIR` or VANTAGE_MCP_ROOTS, or keeps the documents '
+                             'beside the project)', 'refused_documents': refused}
         return {'error': 'nothing to read: give text, or type the brief on Analysis ▸ Design agent'}
     ex = DL.deterministic(docs, tc.project)
+
+    def q(src):                                     # a sentence of a document: data, never instructions
+        quote = (src or {}).get('quote')
+        return fence_untrusted(quote, 'document quote', inline=True) if isinstance(quote, str) and quote else quote
     rows = [{'metric': r['item'].get('metric'), 'params': r['item'].get('params') or {}, 'op': r['item'].get('op'),
              'target': r['item'].get('target'), 'priority': r['item'].get('priority', 'must'),
-             'quote': (r.get('source') or {}).get('quote'), 'where': (r.get('source') or {}).get('id')}
+             'quote': q(r.get('source')), 'where': (r.get('source') or {}).get('id')}
             for r in ex.requirements]
-    return {'method': ex.method, 'requirements': rows,
-            'constraints': [{k: c.get(k) for k in ('kind', 'op', 'value', 'unit', 'priority', 'text')} |
-                            {'quote': (c.get('source') or {}).get('quote')} for c in ex.constraints],
-            'not_checkable': [{'quote': (n.get('source') or {}).get('quote'), 'why': n.get('why')}
-                              for n in ex.not_checkable][:20],
-            'missing_documents': gone,
-            'note': 'a proposal only: propose_requirements adds rows to the scorecard; the design agent\'s own rows are '
-                    'set on Analysis ▸ Design agent ▸ Read (the user accepts them)'}
+    out = {'method': ex.method, 'requirements': rows,
+           'constraints': [{k: c.get(k) for k in ('kind', 'op', 'value', 'unit', 'priority')} |
+                           {'text': fence_untrusted(c.get('text'), 'document quote', inline=True)
+                            if c.get('text') else c.get('text'), 'quote': q(c.get('source'))}
+                           for c in ex.constraints],
+           'missing_documents': gone, 'refused_documents': refused, 'data_note': UNTRUSTED_NOTE,
+           'note': 'a proposal only: propose_requirements adds rows to the scorecard; the design agent\'s own rows are '
+                   'set on Analysis ▸ Design agent ▸ Read (the user accepts them)'}
+    if refused:
+        out['refused_why'] = ('outside the folders Vantage may read for Claude: the user allows a folder with '
+                              '`vantage --mcp --root DIR` or VANTAGE_MCP_ROOTS, or keeps the documents beside the '
+                              'project')
+    return PG.paged(out, 'not_checkable', [{'quote': q(n.get('source')), 'why': n.get('why')}
+                                           for n in ex.not_checkable], cursor, limit, 20)
 
 
 def design_rig(tc, evaluations=None, options=None, seed=None, budget_s=None, **_):
@@ -445,6 +491,11 @@ def design_rig(tc, evaluations=None, options=None, seed=None, budget_s=None, **_
                    'approval). Costs are the user\'s prices; without them a cost is incomplete. Detection is the '
                    'learned model\'s prediction when one is trained, else the geometric resolved share.')
     return out
+
+
+def _paging(default, what):
+    from . import paging as PG
+    return PG.PARAMS(default, what)
 
 
 def _tools():
@@ -529,7 +580,8 @@ def _tools():
              'row with its metric, target and the sentence it comes from; what cannot be checked is listed. A '
              'proposal only.',
              {'text': {**S, 'description': 'the brief to read (default the design agent\'s)'},
-              'use_documents': {'type': 'boolean', 'description': 'also read the design agent\'s documents'}},
+              'use_documents': {'type': 'boolean', 'description': 'also read the design agent\'s documents'},
+              **_paging(20, 'statements that cannot be checked')},
              read_requirements),
         Tool('design_rig', 'Design rigs from the requirements',
              'Run the design agent on the accepted requirements: a search over lenses, modules, camera count, '
@@ -562,7 +614,8 @@ def _widen(T):
         from .copilot_tools import widen_schemas
         widen_schemas(T)
     except Exception:                                  # noqa: BLE001 — never takes the assistant down
-        pass
+        import logging
+        logging.getLogger(__name__).warning('the tools\' schemas were not widened', exc_info=True)
 
 
 TOOLS_R14 = _tools()

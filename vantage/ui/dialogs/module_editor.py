@@ -506,7 +506,10 @@ class ModuleEditor(VDialog):
                 continue
             if k == 'kannala_brandt' and not any(l.kb):
                 continue
-            r = r_of_theta(np.radians(th), l.focal_mm, k, l.kb)
+            # (the lens's own curve includes its radial distortion terms, where a rectilinear lens has them)
+            own = (l.radtan[0], l.radtan[1], l.radtan[4]) if k == l.projection == 'rectilinear' \
+                and len(getattr(l, 'radtan', ())) == 5 else None
+            r = r_of_theta(np.radians(th), l.focal_mm, k, l.kb, own)
             curves.append((PROJECTION_LABEL[k], th, np.where(np.abs(r) < 50, r, np.nan), 'sel' if k == l.projection else 'other'))
         pts = [(t, r) for t, r in l.measured]
         if not pts and l.sheet_fov[0]:
@@ -652,7 +655,7 @@ class ModuleEditor(VDialog):
                     k, v = row[0].strip(), row[1].strip()
                     try:
                         v = json.loads(v)
-                    except Exception:
+                    except ValueError:                  # not JSON (a plain word, a name): kept as the text it is
                         pass
                     d[k] = v
         self._apply_dict(d)
@@ -717,6 +720,13 @@ class ModuleEditor(VDialog):
             parts.append(para(m.note))
         if l.note:
             parts.append(para(l.note))
+        made = [f'Lens made by {l.maker}' if l.maker else '',
+                f'camera {l.module_weight_g:g} g with this lens' if l.module_weight_g > 0 else '']
+        if any(made):
+            parts.append(html.escape('; '.join(t for t in made if t)) + '.')
+        if m.modes:
+            parts.append(html.escape('Sensor modes besides the full frame: ' + '; '.join(
+                f'{x.label or x.id} ({x.width_px} × {x.height_px}, {x.source})' for x in m.modes) + '.'))
         if not parts:
             parts.append('No source recorded for this module and lens.')
         miss = m.missing() + l.missing()

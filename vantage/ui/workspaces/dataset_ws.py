@@ -6,12 +6,10 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 import time
-import traceback
 from collections import OrderedDict
 
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLineEdit, QPlainTextEdit,
                              QProgressBar, QScrollArea, QSlider, QSplitter, QVBoxLayout, QWidget)
 
@@ -20,6 +18,8 @@ from ...core import dataset as DSET
 from ...core import weather as WX
 from ...core.timing import plan_outline
 from ..datasetview import CameraGrid, TopView
+from ..jobs import JobManager
+from ..pagebase import scrolling
 from ..theme import THEME, mono
 from .. import icons
 from ..widgets import fit_width, ScrubSpinBox, SegmentedControl, ToggleSwitch, button, hline, label
@@ -61,14 +61,6 @@ TOGGLES = {
 }
 
 
-class _Sig(QObject):
-    preview = pyqtSignal(int, object)
-    preview_failed = pyqtSignal(int, str)
-    progress = pyqtSignal(float, str)
-    done = pyqtSignal(object)
-    failed = pyqtSignal(str)
-
-
 def _fmt_bytes(n) -> str:
     return f'{n / 1e9:.2f} GB' if n >= 1e9 else f'{n / 1e6:.1f} MB' if n >= 1e5 else f'{n / 1e3:.0f} kB'
 
@@ -93,12 +85,12 @@ class DatasetPage(QWidget):
         super().__init__()
         self.ctx = ctx
         self.setObjectName('base')
-        self.sig = _Sig()
-        self.sig.preview.connect(self._preview_done)
-        self.sig.preview_failed.connect(self._preview_failed)
-        self.sig.progress.connect(self._progress)
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
+        # every worker is a job of the window's JobManager (a page without a window has one of its own): the preview
+        # is bound to the project (a late one for a replaced project is dropped), the generation is not (the dataset
+        # is files on disk and is finished whatever is opened meanwhile), so its callbacks are guarded here
+        self.jobs = getattr(getattr(ctx, 'window', None), 'jobman', None) or JobManager(ctx.store, self)
+        self._job = None                   # the generation's job, when it runs on the page's own manager
+        self._job_gen = None               # the project generation the running generation was started on
         self.result: DSET.DatasetResult | None = None
         self.preview_data = None
         self.playing = False
@@ -110,7 +102,7 @@ class DatasetPage(QWidget):
         self._play_timer.setSingleShot(True)
         self._play_timer.timeout.connect(self._play_step)
         self.busy = False                  # a generation is running
-        self._cancel = threading.Event()
+        self._cancelling = False
         self._pgen = 0
         self._pbusy = False
         self._pagain = False
@@ -126,7 +118,7 @@ class DatasetPage(QWidget):
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
         split.addWidget(self._left())
-        split.addWidget(self._right())
+        split.addWidget(scrolling(self._right()))        # a small window scrolls the preview, it is never squeezed
         split.setSizes([330, 1270])
         lay.addWidget(split)
         ctx.store.changed.connect(self._on_change)
@@ -268,9 +260,9 @@ class DatasetPage(QWidget):
         head.addWidget(self.t_label)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setToolTip('The instant of the drive the preview shows')
-        self.slider.valueChanged.connect(lambda v: self.t_label.setText(f't = {v / 10:.1f} s'))
+        self.slider.valueChanged.connect(self._slider_moved)
         self.slider.sliderReleased.connect(self._slider_released)
-        self.slider.sliderPressed.connect(lambda: self.stop_play())
+        self.slider.sliderPressed.connect(self.stop_play)
         self.slider.setMinimumWidth(160)
         head.addWidget(self.slider, 1)
         self.speed = SegmentedControl([('0.5', '0.5×'), ('1', '1×'), ('2', '2×')], '1')
@@ -278,7 +270,7 @@ class DatasetPage(QWidget):
         head.addWidget(self.speed)
         self.reach = SegmentedControl([('20', '20 m'), ('40', '40 m'), ('80', '80 m')], '40')
         self.reach.setToolTip('How far the top view reaches from the vehicle')
-        self.reach.changed.connect(lambda v: self.top.set_reach(float(v)))
+        self.reach.changed.connect(self._set_reach)
         head.addWidget(self.reach)
         self.b_preview = button('Preview', 'ghost', 'refresh', 'Render this instant of the drive again')
         self.b_preview.clicked.connect(self.run_preview)
@@ -291,6 +283,8 @@ class DatasetPage(QWidget):
         self.top = TopView()
         self.top.setToolTip('Lidar points (coloured by height), radar detections and the ground-truth boxes at the '
                             'preview instant, in the vehicle frame')
+        self.grid.setMinimumSize(max(self.grid.minimumWidth(), 320), max(self.grid.minimumHeight(), 200))
+        self.top.setMinimumSize(max(self.top.minimumWidth(), 220), max(self.top.minimumHeight(), 200))
         body.addWidget(self.grid)
         body.addWidget(self.top)
         body.setSizes([760, 420])
@@ -307,7 +301,7 @@ class DatasetPage(QWidget):
         self.b_generate = button('Generate', 'primary', 'export',
                                  'Write the drive into a new folder in the working folder (nuscenes/, rosbag/, '
                                  'dataset.json); Generate into… picks another folder')
-        self.b_generate.clicked.connect(lambda: self.generate())
+        self.b_generate.clicked.connect(self._generate_clicked)
         row.addWidget(self.b_generate)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -339,6 +333,7 @@ class DatasetPage(QWidget):
         self.out.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)     # long paths wrap, never clipped
         self.out.setFont(mono(11))
         self.out.setPlaceholderText('What was written appears here, with the snippet to load it.')
+        self.out.setMinimumHeight(70)
         gl.addWidget(self.out, 1)
         right.addWidget(gw)
         right.setSizes([640, 240])
@@ -364,14 +359,15 @@ class DatasetPage(QWidget):
 
         def fn(p):
             p.analysis.dataset = new
-        self.ctx.store.edit('analysis', fn, f'Sample dataset · {text}')
+        # the study's own section: the coverage analysis does not read it and does not run again
+        self.ctx.store.edit_study('dataset', fn, f'Sample dataset · {text}')
         return True
 
     def _defaults(self):
         if self.ctx.store.project.analysis.dataset:
             def fn(p):
                 p.analysis.dataset = {}
-            self.ctx.store.edit('analysis', fn, 'Sample dataset · defaults')
+            self.ctx.store.edit_study('dataset', fn, 'Sample dataset · defaults')
 
     def _sync_fields(self):
         self._syncing = True
@@ -408,12 +404,14 @@ class DatasetPage(QWidget):
     def _on_replaced(self, *_):
         self.stop_play()
         self._frames.clear()
-        self._pgen += 1                        # a preview still rendering is for the old project
+        self._pgen += 1                        # a preview still rendering is for the old project (its job is dropped)
         self._pbusy = False
         self.preview_data = None
         self.result = None
         self.out.setPlainText('')
-        self.g_status.setText('')
+        self.out.setToolTip('')
+        # a generation still running goes on writing the project that was open before (_job_done says so at its end)
+        self.g_status.setText(self._other_text('is still being written') if self.busy else '')
         self.grid.set_empty('No preview yet.')
         self.top.set_empty('No preview yet.')
         self._on_change()
@@ -549,6 +547,15 @@ class DatasetPage(QWidget):
         super().hideEvent(e)
 
     # ------------------------------------------------------------------ preview
+    def _slider_moved(self, v):
+        self.t_label.setText(f't = {v / 10:.1f} s')
+
+    def _set_reach(self, v):
+        self.top.set_reach(float(v))
+
+    def _generate_clicked(self, *_):
+        self.generate()
+
     def _slider_released(self):
         self._pstale = True
         self.run_preview()
@@ -574,22 +581,22 @@ class DatasetPage(QWidget):
         self._pbusy, self._pagain, self._pstale = True, False, False
         self.p_status.setText(f'Rendering the drive at {t:.1f} s…')
 
-        def work():
-            try:
-                data = DSET.preview(snap, eng, st, t, width=PREVIEW_WIDTH)
-                self.sig.preview.emit(gen, (data, plan_outline(snap.vehicle.mesh)))
-            except RuntimeError:               # the window closed while rendering
-                pass
-            except Exception as e:
-                try:
-                    self.sig.preview_failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=work, daemon=True).start()
+        def work(progress, cancel):
+            return DSET.preview(snap, eng, st, t, width=PREVIEW_WIDTH), plan_outline(snap.vehicle.mesh)
+
+        def done(out):
+            self._preview_done(gen, out)
+
+        def failed(msg):
+            self._preview_failed(gen, msg)
+        # bound: a preview of a project replaced meanwhile is dropped by the manager; not listed in the job bar
+        if self.jobs.start('Dataset preview', work, done, failed, owner=self, bound=True, visible=False) is None:
+            self._pbusy = False                # the window is closing
+            return False
         return True
 
     def _preview_done(self, gen, out):
-        if gen != self._pgen:
+        if gen != self._pgen or out is None:
             return
         self._pbusy = False
         self._frames[self._pkey] = out
@@ -671,7 +678,8 @@ class DatasetPage(QWidget):
         snap = p.snapshot()
         eng = self._engine()
         self._for_project = p
-        self._cancel.clear()
+        self._cancelling = False
+        gen = self._job_gen = self.ctx.store.generation
         self.stop_play()
         self.busy = True
         self.result = None
@@ -679,45 +687,80 @@ class DatasetPage(QWidget):
         self.out.setPlainText('')
         self.g_status.setText(f'Writing the sample dataset into {short_path(folder)}…')
         self._update_buttons()
-        cancel_me = self._cancel
 
         def work(progress, cancel):
-            def prog(f, text=''):
-                progress(f, text)
-                self.sig.progress.emit(f, text)
-            return DSET.generate(snap, eng, st, folder, prog, lambda: cancel() or cancel_me.is_set())
+            return DSET.generate(snap, eng, st, folder, progress, cancel)
+
+        def done(res):
+            self._job_done(gen, res)
+
+        def failed(msg):
+            self._job_failed(gen, msg)
+        # Not bound to the project: the dataset is files on disk, and is finished whatever is opened meanwhile. The
+        # callbacks are guarded instead (_job_done): a dataset of the project before is never shown as this one's.
         win = self.ctx.window
         if win is not None and hasattr(win, 'run_job'):
-            if win.run_job(JOB, 'Sample dataset', work, self._done, self._failed):
-                return True
-            self.busy = False
-            self.g_status.setText('A sample dataset is already being written.')
-            self._update_buttons()
-            return False
-
-        def thread():
-            try:
-                self.sig.done.emit(work(lambda *a: None, lambda: False))
-            except RuntimeError:
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+            ok = win.run_job(JOB, 'Sample dataset', work, done, failed, on_progress=self._progress)
+        else:
+            self._job = self.jobs.start('Sample dataset', work, done, failed, kind=JOB, owner=self,
+                                        on_progress=self._progress, bound=False, exclusive=True)
+            ok = self._job is not None
+        if ok:
+            return True
+        self.busy, self._job_gen = False, None
+        self.g_status.setText('A sample dataset is already being written.')
+        self._update_buttons()
+        return False
 
     def cancel(self):
         if self.busy:
-            self._cancel.set()
+            self._cancelling = True
+            job = self.jobs.by_kind(JOB)
+            if job is not None:
+                self.jobs.cancel(job)
             self.g_status.setText('Cancelling…')
 
-    def _progress(self, f, text):
+    def _other(self) -> bool:
+        """The generation running (or just ended) was started on a project that is no longer the one open."""
+        return self._job_gen is not None and self._job_gen != self.ctx.store.generation
+
+    @staticmethod
+    def _other_text(what) -> str:
+        return f'The sample dataset of the project that was open before {what}.'
+
+    def _progress(self, f, text=''):
         if self.busy:
             self.bar.setValue(int(f * 1000))
-            if not self._cancel.is_set():
+            if self._other():
+                self.g_status.setText(self._other_text(f'is still being written · {f * 100:.0f} %'))
+            elif not self._cancelling:
                 self.g_status.setText(f'Writing · {f * 100:.0f} %' + (f' · {text}' if text else ''))
+
+    def _job_done(self, gen, res):
+        """The generation's job has ended. Another project was opened while it ran: the dataset is on disk, but it
+        is not this project's result (nothing of it is shown as such, nothing is logged in this project)."""
+        self._job = None
+        if gen == self.ctx.store.generation:
+            self._job_gen = None
+            self._done(res)
+            return
+        self.busy, self._job_gen = False, None
+        self.bar.setValue(0)
+        if res is None:
+            self.g_status.setText(self._other_text('was cancelled: what was written so far was removed'))
+        else:
+            self.g_status.setText(self._other_text(f'was written to {short_path(res.out_dir)}; it is not shown '
+                                                   'here'))
+            self.ctx.msg(f'Sample dataset written to {short_path(res.out_dir)}', 6000)
+        self._update_buttons()
+
+    def _job_failed(self, gen, msg):
+        self._job = None
+        other = gen != self.ctx.store.generation
+        self._job_gen = None
+        self._failed(msg)
+        if other:
+            self.g_status.setText(self._other_text('failed: ' + msg.splitlines()[0]))
 
     def _done(self, res):
         self.busy = False

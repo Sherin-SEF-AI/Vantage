@@ -578,8 +578,8 @@ def _occ_cube(ctx):
                                        'depth_rel_error_p95': float(np.percentile(de, 95)),
                                        'triangles': int(len(static.occ.tri))},
                    _sil_figure(sd, 'directions'), ok=worst <= SIL_DEG,
-                   note='A cube map texel stores the exact distance along its centre ray to the plane of the '
-                        'triangle drawn there (painted far to near by each triangle\'s nearest point): the depth '
+                   note='A cube map texel stores the exact distance along its centre ray to the first triangle '
+                        'that ray hits (the triangles are depth-tested per texel: a depth buffer): the depth '
                         'error left is the texel\'s size (a random direction lies up to half a texel off the centre '
                         'ray; most at grazing angles and silhouettes), see the median and 95th percentile here. Until '
                         '0.2.0 it stored the triangle centroid\'s distance: 15 % off in the median, over 3× at the '
@@ -657,9 +657,9 @@ def _occ_depth(ctx):
                                        'centre_rel_error_p99': float(np.percentile(fin, 99)) if len(fin) else None,
                                        'triangles': int(len(static.occ.tri))},
                    fig, ok=tot > 0,
-                   note='The texels off by more than 0.1 % lie at a silhouette or a crease: the triangle drawn there '
-                        'covers part of the texel but not its centre (a polygon\'s one-pixel outline), so the depth '
-                        'is of a surface within one texel of the centre ray.')
+                   note='The texels off by more than 0.1 % lie at a silhouette or a crease: the triangle stored '
+                        'there covers part of the texel but not its centre (a triangle\'s outline, one texel wide, '
+                        'counts as covering), so the depth is of a surface within one texel of the centre ray.')
 
 
 @check('occlusion.ground_visibility', 'occlusion', 'Which ground points a camera sees past the body',

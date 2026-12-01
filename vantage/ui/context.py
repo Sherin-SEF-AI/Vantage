@@ -24,7 +24,8 @@ OVERLAYS = [('frustums', 'Frustums', 'frustum', True), ('footprints', 'Footprint
             ('harness', 'Cable harness', 'cable', False),        # the routed cables, in the plan and 3D
             ('wipers', 'Wiper sweep', 'layers', False),          # Analysis ▸ Materials: the wipers on the windscreen
             ('cleaning', 'Cleaning cones', 'weather', False),    # Analysis ▸ Cleaning and de-icing: nozzles, heaters
-            ('clocktree', 'Timestamp error (lidar points × 50)', 'sync', False)]   # Analysis ▸ Clock tree and time sync
+            ('clocktree', 'Timestamp error (lidar points × 50)', 'sync', False),   # Analysis ▸ Clock tree and time sync
+            ('traffic', 'Traffic neighbours', 'truck', False)]   # Analysis ▸ Traffic occlusion: the scene picked there
 HEATMAPS = [('none', 'None'), ('coverage', 'Coverage'), ('density', 'Density'), ('redundancy', 'Redundancy'),
             ('stitched', 'Objects'),       # objects standing in the stitched bird's-eye view
             ('bevfeat', 'BEV features'),   # feature cells per BEV pillar (Lift-Splat / BEVFormer grid), 50 m

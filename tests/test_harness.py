@@ -740,6 +740,7 @@ def _fresh(app, pg):
     pump(app, 0.05)
 
 
+@pytest.mark.gui
 def test_page_routes_edits_undoes_and_exports(app, win, tmp_path):
     from PyQt6.QtCore import QPoint, Qt
     from PyQt6.QtTest import QTest
@@ -885,6 +886,7 @@ def test_page_routes_edits_undoes_and_exports(app, win, tmp_path):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_main_view_drawings(app, win):
     from vantage.ui import harnessview as HV
     from vantage.ui.viewport3d import LineDraw

@@ -129,6 +129,7 @@ def test_systemd_unit_and_install_files(proj, tmp_path):
     assert 'systemctl enable --now vantage-edge' in (tmp_path / 'README.md').read_text()
 
 
+@pytest.mark.subprocess
 def test_real_systemd_unit_verifies(tmp_path):
     exe = '/usr/bin/systemd-analyze'
     if not os.path.exists(exe):
@@ -225,6 +226,7 @@ FAULTS = [{'kind': 'knock', 'camera': 'ML', 'at_s': 6.0, 'yaw': 2.5},
           {'kind': 'drop', 'camera': 'MR', 'at_s': 4.0, 'dur_s': 5.0, 'keep_every': 3}]
 
 
+@pytest.mark.slow
 def test_dry_run_catches_every_fault_on_a_synthetic_drive(proj):
     res = ED.dry_run(proj, None, FAULTS, seconds=12.0, fps=10.0, width=320)
     m = res.metrics
@@ -244,6 +246,7 @@ def test_dry_run_catches_every_fault_on_a_synthetic_drive(proj):
     assert 'false alarm' not in ED.to_csv(res)
 
 
+@pytest.mark.slow
 def test_dry_run_clean_drive_is_quiet(proj, tmp_path):
     res = ED.dry_run(proj, None, [], seconds=10.0, fps=10.0, width=320, seed=4)
     assert res.report['alerts'] == [] and res.metrics['false_alarms'] == 0
@@ -307,6 +310,7 @@ def test_recordings_folders_videos_and_bags(cfg, tmp_path):
     assert [a['check'] for a in rep['alerts'] if a['camera'] == 'F'] == ['frozen']
 
 
+@pytest.mark.slow
 def test_live_file_streams_freeze_fires(cfg, tmp_path):
     """The watchdog reading video files as live streams (capture.LiveSource, played at their own rate)."""
     import cv2
@@ -545,6 +549,7 @@ def test_ros2_source_with_a_fake_rclpy(monkeypatch):
 
 
 # ---------------------------------------------------------------------------------------------- footprint, command line
+@pytest.mark.subprocess
 def test_command_line_and_no_qt(cfg, tmp_path):
     c = _small_cfg(cfg, ('ML', 'F'), fps=10.0)
     _write_recording(c, tmp_path, seconds=5.0, kinds=('images',))
@@ -573,6 +578,7 @@ def test_command_line_and_no_qt(cfg, tmp_path):
     assert r.returncode == 2
 
 
+@pytest.mark.slow
 def test_validation_checks_pass():
     from vantage.validation.suite import Outcome
     specs = ED.validation_checks()
@@ -619,6 +625,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_settings_config_and_dry_run(app, win, monkeypatch):
     from vantage.ui.workspaces.edge_ws import EdgePage
     pg = _open(win, 'edge', EdgePage)

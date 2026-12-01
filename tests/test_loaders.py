@@ -183,7 +183,8 @@ PERF = pytest.mark.skipif(os.environ.get('VANTAGE_SKIP_PERF') == '1',
 
 
 @PERF
-def test_obj_perf_200k_triangles(tmp_path):
+@pytest.mark.perf
+def test_obj_perf_200k_triangles(tmp_path, perf_factor):
     n = 317  # 316*316*2 = 199,712 triangles
     xs, ys = np.meshgrid(np.arange(n, dtype=float), np.arange(n, dtype=float))
     V = np.stack([xs.ravel() * 0.01, ys.ravel() * 0.01, np.sin(xs.ravel() * 0.1) * 0.05], 1)
@@ -205,7 +206,7 @@ def test_obj_perf_200k_triangles(tmp_path):
     m = load_mesh(str(p))
     dt = time.perf_counter() - t0
     assert len(m.faces) == (n - 1) * (n - 1) * 2
-    assert dt < 2.5, f'OBJ load took {dt:.2f}s'
+    assert dt < 2.5 * perf_factor, f'OBJ load took {dt:.2f}s'
 
 
 # ----------------------------------------------------------------------------

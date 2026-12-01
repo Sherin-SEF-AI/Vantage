@@ -5,6 +5,7 @@ import glob
 import importlib
 import importlib.util
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -51,6 +52,7 @@ def _run(*args, timeout=60):
                           text=True, timeout=timeout, env=env, cwd=ROOT)
 
 
+@pytest.mark.subprocess
 def test_version_flag_needs_no_qt():
     from vantage import __version__
     code = ('import sys; from vantage import app\n'
@@ -93,6 +95,7 @@ def _req_name(line):
     return re.split(r'[;<>=!~\[ ]', line.split('#')[0].strip(), 1)[0].lower()
 
 
+@pytest.mark.release
 def test_requirements_match_the_dependencies():
     deps = {_req_name(d) for d in _pyproject()['project']['dependencies']}
     with open(os.path.join(ROOT, 'requirements.txt')) as fh:
@@ -100,6 +103,7 @@ def test_requirements_match_the_dependencies():
     assert deps == reqs and 'tzdata' in deps
 
 
+@pytest.mark.gui
 def test_icons_are_valid():
     from vantage.app import APP_ICON
     with open(APP_ICON, 'rb') as fh:
@@ -112,6 +116,7 @@ def test_icons_are_valid():
         assert head[:4] == b'icns' and struct.unpack('>I', head[4:])[0] == os.path.getsize(fh.name)
 
 
+@pytest.mark.subprocess
 def test_self_test_passes():
     """The self-test from source: every check runs and none fails (warnings are allowed here: a developer machine may
     lack a GPU, libxcb-cursor0 or zstandard); the exports, pages and bags checks pass outright."""
@@ -192,12 +197,15 @@ def test_desktop_shortcut(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------------------------------- the release
+@pytest.mark.release
 def test_version_tops_the_changelog():
-    """The version (0.10.0: new sensors, the rig's hardware and safety, the lab, the hardening pass) is the CHANGELOG's top entry, which the release job
-    publishes as the notes, with the sections a user needs before downloading: the Linux downloads only."""
+    """The version is the CHANGELOG's top entry, which the release job publishes as the notes, with the sections a
+    user needs before downloading: the Linux downloads only. (No version is written here: the package, release.py
+    and the CHANGELOG must agree with each other, whatever the number is.)"""
     from vantage import __version__
     release = _packaging_module('release')
-    assert __version__ == '0.10.0' == release.version()
+    assert __version__ == release.version()
+    assert re.fullmatch(r'\d+\.\d+\.\d+', __version__), __version__
     entries = release.changelog()
     assert entries and entries[0][0] == __version__
     assert len({v for v, _, _ in entries}) == len(entries)                  # one entry per version
@@ -213,6 +221,8 @@ def test_version_tops_the_changelog():
         release.notes('9.9.9')
 
 
+@pytest.mark.subprocess
+@pytest.mark.release
 def test_release_notes_command():
     """What the workflow runs: the notes for the matching tag on stdout (UTF-8), a mismatched tag fails."""
     from vantage import __version__
@@ -226,6 +236,7 @@ def test_release_notes_command():
     assert r.stdout.strip() == __version__
 
 
+@pytest.mark.gui
 def test_spec_collects_every_page():
     """The pages are imported by name (mainwindow.PAGE_CLASSES through importlib), so no import statement leads
     PyInstaller to them: the spec collects every vantage module and checks each page made it into the bundle."""
@@ -301,6 +312,7 @@ def test_spec_platform_details():
     assert "'PyQt6/Qt6/translations/'" in spec
 
 
+@pytest.mark.release
 def test_bundle_requirements():
     """packaging/requirements-bundle.txt pins every requirement of the app (OpenCV as its headless build), the
     optional modules the bundles carry and PyInstaller, each to one version."""
@@ -336,6 +348,7 @@ def _workflow():
     return doc, doc.get('on', doc.get(True))       # YAML 1.1 reads the key `on` as True
 
 
+@pytest.mark.release
 def test_workflow_releases_only_after_every_bundle():
     doc, on = _workflow()
     assert 'workflow_dispatch' in on and on['push']['tags'] == ['v*']
@@ -391,6 +404,7 @@ def test_self_test_problems():
     assert build.self_test_problems(out(end='self-test FAILED in 3 s')) == ['no "self-test passed" line']
 
 
+@pytest.mark.release
 def test_archive_names_match_the_installers():
     """The file names build.py writes are the ones the Inno Setup script, the README and the CHANGELOG use."""
     build = _packaging_module('build')
@@ -482,6 +496,7 @@ def _glib_exec_argv(path):
     return None
 
 
+@pytest.mark.subprocess
 def test_exec_line_escaping(tmp_path):
     """install.sh's escaping of the program path for the Exec line, checked against the spec's reading and GLib's
     for every character that needs care."""
@@ -501,6 +516,7 @@ def test_exec_line_escaping(tmp_path):
         assert glib is None or glib == [path.replace('%', '%%'), '%f'], (path, line, glib)
 
 
+@pytest.mark.subprocess
 @pytest.mark.skipif(not sys.platform.startswith('linux') or not shutil.which('sh'), reason='Linux installer')
 def test_install_and_uninstall_sh(tmp_path):
     """install.sh from an extracted bundle into a home with a space and a $ in its path, with XDG_DATA_HOME

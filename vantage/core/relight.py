@@ -36,6 +36,7 @@ sensor's. A relit frame is a what-if, not a recording of that weather.
 """
 from __future__ import annotations
 
+import zlib
 import math
 import os
 from dataclasses import asdict, dataclass
@@ -383,7 +384,8 @@ _RAYS = {}
 
 
 def _rays(model):
-    key = (model.width, model.height, round(model.fx, 5), round(model.cx, 5), model.projection, model.kb)
+    key = (model.width, model.height, round(model.fx, 5), round(model.cx, 5), model.projection, model.kb,
+           tuple(getattr(model, 'radtan', ())))    # (a rectilinear lens's distortion terms change the rays too)
     if key not in _RAYS:
         if len(_RAYS) > 32:
             _RAYS.clear()
@@ -405,7 +407,8 @@ def relighter(settings: dict, ts, emissive=None):
 
     def fn(rgb, rng, idx, cam, t):
         nonlocal diff
-        key = (hash(cam.tag) & 0xFFFF) * 100003 + int(round(t * 1000))
+        # crc32, not hash(): Python salts str hashes per process, which made the relit frames differ run to run
+        key = (zlib.crc32(str(cam.tag).encode('utf-8')) & 0xFFFF) * 100003 + int(round(t * 1000))
         if diff == 'pending':
             try:
                 diff = _diffusion(getattr(ts.dev, 'type', 'auto'), 5.0)      # the process stays under 6 GB

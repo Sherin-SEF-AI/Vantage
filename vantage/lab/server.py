@@ -10,8 +10,9 @@ Auth: every request but /api/v1/health carries "Authorization: Bearer <token>". 
 token's team or role may not do this; 404: no such thing; 409: a conflict (a version published since, a name taken);
 413: too large. Bodies and answers are JSON (blobs: raw bytes).
 
-TLS: the server speaks plain HTTP and listens on 127.0.0.1 by default. To reach it from other machines put a reverse
-proxy in front that terminates HTTPS, e.g. Caddy (automatic certificates):
+TLS: the server listens on 127.0.0.1 and speaks plain HTTP by default. To reach it from other machines either give it
+a certificate (`--cert FULLCHAIN.pem --key PRIVKEY.pem`: it then speaks HTTPS itself, TLS 1.2 or newer, with Python's
+ssl module) or put a reverse proxy in front that terminates HTTPS, e.g. Caddy (automatic certificates):
 
     lab.example.org {
         reverse_proxy 127.0.0.1:8765
@@ -19,7 +20,13 @@ proxy in front that terminates HTTPS, e.g. Caddy (automatic certificates):
 
 or nginx (with a certificate): `location / { proxy_pass http://127.0.0.1:8765; client_max_body_size 1g;
 proxy_request_buffering off; }` inside a `listen 443 ssl` server block. Tokens travel in a header: never expose the
-plain HTTP port beyond the machine (--host 0.0.0.0 prints a warning).
+plain HTTP port beyond the machine (--host 0.0.0.0 without --cert prints a warning, and the client refuses plain
+http to another machine unless VANTAGE_LAB_ALLOW_HTTP=1).
+
+Limits (docs/security.md): a connection that sends or takes nothing for --timeout seconds (60) is closed; each token
+gets --rate-limit requests a minute (1200; 0: no limit), then 429 with Retry-After (the client waits and asks
+again); a JSON body over --max-json-mb (64) or a file over --max-blob-mb is 413, a request line over 8 kB 414;
+a token made with --days N stops working after N days. Files are sent in pieces, never read into memory whole.
 
 Endpoints (all under /api/v1):
     GET    health                                   {service, api, version} (no token)
@@ -39,7 +46,8 @@ Endpoints (all under /api/v1):
                                                     projects the team can read whose fleets are shared
     POST   records                                  {project, records: [...]} anonymised perception records
     GET    records?after=SEQ&limit=N                every record of the lab, oldest first
-    GET    teams, POST teams {name}, GET tokens, POST tokens {team, role, name}, DELETE tokens/ID, GET stats (admin)
+    GET    teams, POST teams {name}, GET tokens, POST tokens {team, role, name, days?}, DELETE tokens/ID,
+           GET stats (admin)
 """
 from __future__ import annotations
 
@@ -47,8 +55,10 @@ import argparse
 import json
 import os
 import re
+import ssl
 import sys
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -58,6 +68,11 @@ from .store import LabError, LabStore, Principal
 
 MAX_JSON = 64 << 20
 MAX_BLOB = 1 << 30
+MAX_SMALL_JSON = 4 << 20            # bodies that are a few fields or a list of hashes (never a manifest or records)
+MAX_URL = 8192                      # a request line longer than this is refused (414)
+SOCKET_TIMEOUT = 60.0               # seconds a connection may send or take nothing before it is closed
+RATE_LIMIT = 1200                   # requests a minute per token (0: no limit); a publish of many files stays under
+CHUNK = 1 << 20
 PROJECT = r'projects/(?P<pid>[a-z0-9][a-z0-9._-]{0,62}/[a-z0-9][a-z0-9._-]{0,62})'
 
 
@@ -98,21 +113,71 @@ def validate_record(doc) -> list:
     return errs
 
 
+class RateLimiter:
+    """Requests a minute per key (a token's id): a token bucket of `per_min` that refills evenly. take() is 0.0 when
+    the request may go, else the seconds until the next one may."""
+
+    def __init__(self, per_min: float, clock=time.monotonic):
+        self.per_min = float(per_min)
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.buckets = {}                              # key -> [tokens left, time of the last refill]
+
+    def take(self, key, cost: float = 1.0) -> float:
+        if self.per_min <= 0:
+            return 0.0
+        now = self.clock()
+        with self.lock:
+            b = self.buckets.get(key)
+            if b is None:
+                if len(self.buckets) > 20000:          # full buckets carry nothing: forget them
+                    self.buckets = {k: v for k, v in self.buckets.items()
+                                    if v[0] + (now - v[1]) * self.per_min / 60.0 < self.per_min}
+                b = self.buckets[key] = [self.per_min, now]
+            b[0] = min(self.per_min, b[0] + (now - b[1]) * self.per_min / 60.0)
+            b[1] = now
+            if b[0] >= cost:
+                b[0] -= cost
+                return 0.0
+            return (cost - b[0]) * 60.0 / self.per_min
+
+
 class LabServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, store: LabStore, max_blob: int = MAX_BLOB, quiet: bool = False):
+    def __init__(self, addr, store: LabStore, max_blob: int = MAX_BLOB, quiet: bool = False,
+                 timeout_s: float = SOCKET_TIMEOUT, rate_limit: float = RATE_LIMIT, max_json: int = MAX_JSON,
+                 cert: str | None = None, key: str | None = None):
         super().__init__(addr, LabHandler)
         self.store = store
         self.max_blob = int(max_blob)
+        self.max_json = int(max_json)
         self.quiet = quiet
         self.cache = _ProjectCache()
+        self.timeout_s = float(timeout_s) if timeout_s and timeout_s > 0 else None
+        self.rate = RateLimiter(rate_limit)
+        self.tls = bool(cert)
+        if cert:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(cert, key or None)
+            # the handshake is done in the request's own thread (LabHandler.setup), under the socket timeout: a
+            # client that connects and says nothing never holds up the others
+            self.socket = ctx.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
 
     @property
     def url(self) -> str:
         host, port = self.server_address[:2]
-        return f'http://{host}:{port}'
+        return f'{"https" if self.tls else "http"}://{host}:{port}'
+
+    def handle_error(self, request, client_address):
+        if not self.quiet:                             # a dropped or timed-out connection is not worth a traceback
+            exc = sys.exc_info()[1]
+            if isinstance(exc, (OSError, ssl.SSLError)):
+                sys.stderr.write(f'{client_address[0]}: connection closed ({type(exc).__name__})\n')
+            else:
+                super().handle_error(request, client_address)
 
 
 class LabHandler(BaseHTTPRequestHandler):
@@ -147,6 +212,12 @@ class LabHandler(BaseHTTPRequestHandler):
     _COMPILED = [(m, re.compile(rf'^/api/v{API_VERSION}/{p}/?$'), h, a) for m, p, h, a in ROUTES]
 
     # ---------------------------------------------------------------- plumbing
+    def setup(self):
+        self.timeout = self.server.timeout_s           # StreamRequestHandler puts it on the socket: every read and
+        super().setup()                                # write of this connection gives up after it
+        if self.server.tls:
+            self.connection.do_handshake()
+
     def log_message(self, fmt, *args):
         if not self.server.quiet:
             sys.stderr.write(f'{self.log_date_time_string()} {self.address_string()} {fmt % args}\n')
@@ -168,12 +239,14 @@ class LabHandler(BaseHTTPRequestHandler):
 
     def _error(self, status: int, message: str, **extra):
         headers = {'WWW-Authenticate': 'Bearer realm="vantage-lab"'} if status == 401 else None
+        if status == 429 and 'retry_after' in extra:
+            headers = {'Retry-After': f'{max(float(extra["retry_after"]), 0.0):.2f}'}
         body = json.dumps({'error': message, 'status': status, **extra}, default=str).encode('utf-8')
         self._send(status, body, headers=headers)
 
-    def _body_json(self):
+    def _body_json(self, limit: int | None = None):
         n = self._length()
-        if n > MAX_JSON:
+        if n > min(limit or self.server.max_json, self.server.max_json):
             raise LabError(413, 'the request is too large')
         raw = self.rfile.read(n) if n else b''
         if not raw:
@@ -197,12 +270,36 @@ class LabHandler(BaseHTTPRequestHandler):
             raise LabError(400, 'bad Content-Length')
         return n
 
+    def _drain(self):
+        """Read and drop the body of a request that is refused before its body was read (the rate limit): a client
+        still sending a large file then gets the answer, and asks again later, instead of a broken connection."""
+        try:
+            left = self._length()
+        except LabError:
+            left = -1
+        if left < 0 or left > self.server.max_blob:
+            self.close_connection = True
+            return
+        while left > 0:
+            chunk = self.rfile.read(min(left, CHUNK))
+            if not chunk:
+                break
+            left -= len(chunk)
+
     def _who(self) -> Principal:
+        """The request's principal, within its token's requests a minute (else 429 with Retry-After)."""
         auth = self.headers.get('Authorization', '')
         tok = auth[7:].strip() if auth.lower().startswith('bearer ') else None
-        return self.server.store.authenticate(tok)
+        who = self.server.store.authenticate(tok)
+        wait = self.server.rate.take(who.token_id)
+        if wait > 0:
+            raise LabError(429, 'too many requests with this token: slow down', retry_after=round(wait, 2))
+        return who
 
     def _dispatch(self):
+        if len(self.path) > MAX_URL:
+            self.close_connection = True
+            return self._error(414, 'the request address is too long')
         url = urlparse(self.path)
         path = unquote(url.path)
         self.query = {k: v[-1] for k, v in parse_qs(url.query).items()}
@@ -218,10 +315,13 @@ class LabHandler(BaseHTTPRequestHandler):
                 who = self._who() if auth else None
                 return getattr(self, handler)(who, **g.groupdict())
             except LabError as e:
+                if e.status == 429 and self.command in ('POST', 'PUT', 'PATCH'):
+                    self._drain()                         # so the client reads "wait" and not a reset connection
                 if e.status in (400, 411, 413) and self.command in ('POST', 'PUT', 'PATCH'):
                     self.close_connection = True          # the body may not have been read
                 return self._error(e.status, e.message, **e.extra)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True              # the client went away, or sent nothing for timeout_s
                 return None
             except Exception as e:                        # noqa: BLE001  never a traceback to the client
                 if not self.server.quiet:
@@ -250,7 +350,7 @@ class LabHandler(BaseHTTPRequestHandler):
         self._json(200, {'projects': self.server.store.projects(who)})
 
     def register(self, who):
-        b = self._body_json()
+        b = self._body_json(MAX_SMALL_JSON)
         doc = self.server.store.register(who, str(b.get('name') or ''), b.get('readers') or (),
                                          bool(b.get('share_fleet')), bool(b.get('share_records')))
         self._json(201, doc)
@@ -259,7 +359,7 @@ class LabHandler(BaseHTTPRequestHandler):
         self._json(200, self.server.store.project(who, pid))
 
     def patch_project(self, who, pid):
-        b = self._body_json()
+        b = self._body_json(MAX_SMALL_JSON)
         kw = {k: b[k] for k in ('readers', 'share_fleet', 'share_records', 'name') if k in b}
         self._json(200, self.server.store.patch(who, pid, **kw))
 
@@ -288,11 +388,11 @@ class LabHandler(BaseHTTPRequestHandler):
         self._json(200, {'diff': doc, 'text': PD.diff_text(doc)})
 
     def missing(self, who):
-        b = self._body_json()
+        b = self._body_json(MAX_SMALL_JSON)
         shas = b.get('sha256') or []
         if not isinstance(shas, list) or len(shas) > 20000:
             raise LabError(400, 'sha256 is a list (at most 20000)')
-        self._json(200, {'missing': self.server.store.missing(shas)})
+        self._json(200, {'missing': self.server.store.missing(shas, who)})    # by who: never an existence oracle
 
     def put_blob(self, who, sha):
         n = self._length()
@@ -303,7 +403,23 @@ class LabHandler(BaseHTTPRequestHandler):
         st = self.server.store
         if not st.has_blob(sha) or not st.blob_readable(who, sha):
             raise LabError(404, 'no such file in a project you can read')
-        self._send(200, st.read_blob(sha), 'application/octet-stream', {'X-Content-SHA256': sha})
+        fh, size = st.open_blob(sha)
+        with fh:                                          # in pieces: a 1 GB mesh never sits in memory
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(size))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('X-Content-SHA256', sha)
+            self.end_headers()
+            left = size
+            while left > 0:
+                chunk = fh.read(min(CHUNK, left))
+                if not chunk:                             # the file shrank under us: the client sees a short body
+                    self.close_connection = True
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
 
     def fleet_pool(self, who):
         from ..core import fleet_twin as FT
@@ -349,7 +465,8 @@ class LabHandler(BaseHTTPRequestHandler):
 
     def add_team(self, who):
         self._admin(who)
-        self._json(201, {'team': self.server.store.add_team(str(self._body_json().get('name') or ''), who)})
+        self._json(201, {'team': self.server.store.add_team(str(self._body_json(MAX_SMALL_JSON).get('name') or ''),
+                                                            who)})
 
     def list_tokens(self, who):
         self._admin(who)
@@ -357,9 +474,9 @@ class LabHandler(BaseHTTPRequestHandler):
 
     def add_token(self, who):
         self._admin(who)
-        b = self._body_json()
+        b = self._body_json(MAX_SMALL_JSON)
         self._json(201, self.server.store.add_token(str(b.get('team') or ''), str(b.get('role') or 'member'),
-                                                    str(b.get('name') or ''), who))
+                                                    str(b.get('name') or ''), who, days=b.get('days')))
 
     def revoke_token(self, who, tid):
         self._admin(who)
@@ -374,9 +491,14 @@ class LabHandler(BaseHTTPRequestHandler):
 
 # =========================================================================== running it
 def make_server(root: str, host: str = '127.0.0.1', port: int = DEFAULT_PORT, max_blob: int = MAX_BLOB,
-                quiet: bool = False, create: bool = True) -> LabServer:
-    """The server on (host, port) over the lab folder root (port 0: a free port the system picks)."""
-    return LabServer((host, int(port)), LabStore(root, create=create), max_blob=max_blob, quiet=quiet)
+                quiet: bool = False, create: bool = True, timeout_s: float = SOCKET_TIMEOUT,
+                rate_limit: float = RATE_LIMIT, max_json: int = MAX_JSON, cert: str | None = None,
+                key: str | None = None) -> LabServer:
+    """The server on (host, port) over the lab folder root (port 0: a free port the system picks). cert and key (PEM
+    files): it speaks HTTPS. timeout_s: seconds an idle connection is kept; rate_limit: requests a minute per token
+    (0: no limit); max_json: the largest JSON body, bytes."""
+    return LabServer((host, int(port)), LabStore(root, create=create), max_blob=max_blob, quiet=quiet,
+                     timeout_s=timeout_s, rate_limit=rate_limit, max_json=max_json, cert=cert, key=key)
 
 
 def serve_in_thread(server: LabServer) -> threading.Thread:
@@ -405,6 +527,13 @@ def main(argv=None) -> int:
     s.add_argument('--host', default='127.0.0.1')
     s.add_argument('--port', type=int, default=DEFAULT_PORT)
     s.add_argument('--max-blob-mb', type=float, default=MAX_BLOB / 2 ** 20)
+    s.add_argument('--max-json-mb', type=float, default=MAX_JSON / 2 ** 20, help='the largest JSON request (64)')
+    s.add_argument('--timeout', type=float, default=SOCKET_TIMEOUT,
+                   help='seconds a connection may send or take nothing before it is closed (60)')
+    s.add_argument('--rate-limit', type=float, default=RATE_LIMIT,
+                   help='requests a minute per token, then 429 (1200; 0: no limit)')
+    s.add_argument('--cert', help='a PEM certificate (with its chain): the server speaks HTTPS itself')
+    s.add_argument('--key', help='the certificate\'s private key (PEM), when it is not in --cert')
     s.add_argument('--quiet', action='store_true')
     i = with_root('init', 'make the lab and its first admin token')
     i.add_argument('--team', required=True)
@@ -412,6 +541,7 @@ def main(argv=None) -> int:
     t.add_argument('--team', required=True)
     t.add_argument('--role', default='member', choices=ROLES)
     t.add_argument('--name', default='')
+    t.add_argument('--days', type=float, default=None, help='the token stops working after this many days')
     r = with_root('revoke', 'revoke a token by its id')
     r.add_argument('id', type=int)
     with_root('teams', 'list the teams')
@@ -423,10 +553,19 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == 'serve':
-            srv = make_server(a.root, a.host, a.port, int(a.max_blob_mb * 2 ** 20), a.quiet)
-            if a.host not in ('127.0.0.1', 'localhost', '::1'):
-                print('warning: the lab speaks plain HTTP: put a reverse proxy with HTTPS in front of it '
-                      '(see vantage/lab/server.py)', file=sys.stderr)
+            if a.key and not a.cert:
+                print('vantage lab: --key needs --cert', file=sys.stderr)
+                return 2
+            try:
+                srv = make_server(a.root, a.host, a.port, int(a.max_blob_mb * 2 ** 20), a.quiet,
+                                  timeout_s=a.timeout, rate_limit=a.rate_limit,
+                                  max_json=int(a.max_json_mb * 2 ** 20), cert=a.cert, key=a.key)
+            except ssl.SSLError as e:
+                print(f'vantage lab: the certificate or key could not be read: {e}', file=sys.stderr)
+                return 2
+            if a.host not in ('127.0.0.1', 'localhost', '::1') and not a.cert:
+                print('warning: the lab speaks plain HTTP: give it --cert and --key, or put a reverse proxy with '
+                      'HTTPS in front of it (see vantage/lab/server.py)', file=sys.stderr)
             print(f'Vantage lab on {srv.url} (folder {os.path.abspath(a.root)}); Ctrl+C stops it', file=sys.stderr)
             try:
                 srv.serve_forever()
@@ -441,7 +580,7 @@ def main(argv=None) -> int:
             print(json.dumps({'team': tok['team'], 'role': 'admin', 'token': tok['token'],
                               'note': 'shown once: keep it in a password manager'}, indent=1))
         elif a.cmd == 'token':
-            print(json.dumps(st.add_token(a.team, a.role, a.name), indent=1))
+            print(json.dumps(st.add_token(a.team, a.role, a.name, days=a.days), indent=1))
         elif a.cmd == 'revoke':
             return 0 if st.revoke(a.id) else 1
         elif a.cmd == 'teams':

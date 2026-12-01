@@ -2,25 +2,22 @@
 (where, when, at which headings), the flare risk just outside their field, the lidars' solar background, and how
 exposed every lens, lidar window and radar fascia is to dirt, spray and rain (a heuristic), with cleaning advice.
 The study runs as a background job (well under a second for the sample's data rig) and again by itself after edits
-while the page shows."""
+while the page shows (ui.pagebase.PageBase: the shell, the run, the out-of-date mark, the export)."""
 from __future__ import annotations
 
 import datetime
-import json
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QLineEdit, QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
-                             QVBoxLayout, QWidget)
+                             QLineEdit, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import exposure as X
 from ..exposureview import DirtMap, HeadingRose, ImageTracks, SkyChart, SunHeatmap, item_color
+from ..pagebase import PageBase, Section as S
 from ..theme import STATUS, THEME, mono
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, label
 
 JOB = 'exposure'
 from ... import CPU_SLOWDOWN
@@ -66,165 +63,6 @@ TABLE_COLS = (('Sensor', 'The camera, lidar or radar'),
 HEAD_KEYS = [('worst', 'Worst')] + [(str(h), X.compass(h)) for h in X.TRACK_HEADINGS]
 
 
-def inputs_key(project) -> str:
-    """Everything the study reads, as text: a result made from other inputs is stale."""
-    m = project.vehicle.mesh
-    v = project.variant
-    return json.dumps({'mesh': [id(m), getattr(m, 'n_tris', 0), project.vehicle.occluder_target],
-                       'wheels': project.vehicle.wheel_centres, 'variant': v.to_dict(),
-                       'rig': [r.to_dict() for r in project.rig], 'exposure': project.analysis.exposure,
-                       'library': project.section('library')}, sort_keys=True, default=str)
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
-
-
-def controller(ctx) -> 'ExposureController':
-    c = getattr(ctx, 'exposure', None)
-    if c is None:
-        c = ctx.exposure = ExposureController(ctx)
-    return c
-
-
-class ExposureController(QObject):
-    """The project's sun glare and dirt study: run on demand (Run: a main-window job with Cancel) and again by itself
-    after edits while the page shows it and a run is quick."""
-    changed = pyqtSignal()
-    progress = pyqtSignal(float)
-
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: X.ExposureResult | None = None
-        self.stale = False
-        self.busy = False
-        self.status = ''
-        self.active = False
-        self._gen = 0
-        self._for = None                 # (project, inputs key) of the result
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.progress.emit(f) if g == self._gen else None)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(300)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
-        ctx.store.changed.connect(self._on_edit)
-        ctx.store.project_replaced.connect(self._reset)
-
-    @property
-    def settings(self) -> X.ExposureSettings:
-        return X.ExposureSettings.from_dict(self.ctx.store.project.analysis.exposure)
-
-    def store(self, st: X.ExposureSettings, text) -> bool:
-        """Settings as one undo step (saved with the project); False when nothing changes."""
-        new = X.ExposureSettings.from_dict(st.to_dict()).to_dict()
-        if new == self.settings.to_dict():
-            return False
-
-        def fn(p):
-            p.analysis.exposure = new
-        self.ctx.store.edit('analysis', fn, f'Sun glare and dirt · {text}')
-        return True
-
-    def _quick(self):
-        return self.result is None or self.result.metrics.get('seconds', 99) < AUTO_MAX_S
-
-    def _on_edit(self, *_):
-        if not (self.active or self.result is not None):
-            return                         # never shown: nothing to keep up to date
-        if self._for is None or inputs_key(self.ctx.store.project) != self._for[1]:
-            if self.result is not None and not self.stale:
-                self.stale = True
-                self.changed.emit()
-            if self.active and self._quick() and not self.busy:
-                self.timer.start()
-
-    def set_active(self, on: bool):
-        self.active = on
-        if on and (self.result is None or self.stale) and self._quick() and not self.busy:
-            self.timer.start()
-
-    def _reset(self, *_):
-        self._gen += 1
-        self.result, self._for, self.stale, self.busy, self.status = None, None, False, False, ''
-        self.changed.emit()
-        if self.active:
-            self.timer.start()
-
-    def run(self, quiet=False) -> bool:
-        ctx = self.ctx
-        p = ctx.store.project
-        win = ctx.window
-        if self.busy:
-            if quiet or (win is not None and JOB in win._jobs):
-                return False
-            self._gen += 1
-        project = p.snapshot()
-        st = X.ExposureSettings.from_dict(project.analysis.exposure)
-        eng = win._shared_engine() if win is not None else ctx.analysis.engine.share()
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status = 'Computing the sun glare and dirt exposure…'
-        key = (p, inputs_key(p))
-
-        def work(progress, cancel):
-            return key, X.run(project, eng, st, progress=progress, cancel=cancel)
-        if not quiet and win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Sun glare and dirt', work, lambda out: self._done(gen, out),
-                             lambda m: self._failed(gen, m))
-            self.changed.emit()
-            return ok
-        self.changed.emit()
-
-        def thread():
-            try:
-                out = work(lambda f, *_: self.sig.progress.emit(gen, f), lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except RuntimeError:            # the window closed while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status = 'Cancelled' if res is None else ''
-            self.changed.emit()
-            return
-        self.result, self._for = res, key
-        self.stale = key[1] != inputs_key(self.ctx.store.project)
-        m = res.metrics
-        n = {k: sum(1 for i in res.items if i.kind == k) for k in ('camera', 'lidar', 'radar')}
-        self.status = (', '.join(f'{v} {k}{"s" * (v != 1)}' for k, v in n.items() if v or k == 'camera')
-                       + f' · {m["samples"] / 1000:,.0f} k samples ({m["days_sampled"]} days × '
-                         f'{m["time_samples"] // max(m["days_sampled"], 1)} times × {m["headings"]} headings) · '
-                         f'{m["seconds"]:.1f} s' + (f' · {m["note"]}' if m['note'] else ''))
-        self.changed.emit()
-        if self.stale and self.active and self._quick():
-            self.timer.start()
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status = 'Failed: ' + msg.splitlines()[0]
-        self.changed.emit()
-
-
 # =========================================================================== the page
 def _num(text, tip='', color=None):
     it = QTableWidgetItem(text)
@@ -252,20 +90,45 @@ def _pct(v):
     return '—' if v is None else f'{100 * v:.1f}'
 
 
-class ExposurePage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.ctl = controller(ctx)
+class ExposurePage(PageBase):
+    """The project's sun glare and dirt study: Run starts it as a job with Cancel; while the page shows it runs again
+    by itself after edits as long as a run is quick. The page is also what `ctx.exposure` names (the assistant's page
+    guide and the tests read its result, busy and stale there)."""
+    title = 'Sun glare and dirt'
+    subtitle = 'every camera, a campaign'
+    blurb = ('When the sun shines into each camera over a data-collection campaign (washed-out frames, flare), from '
+             'the sun\'s position at every sampled time and heading through the real lens and the body; and how '
+             'exposed each lens, lidar window and radar fascia is to dirt, spray and rain. Clear sky, a flat horizon; '
+             'the dirt score is a heuristic.')
+    # the body mesh and the wheels, the active variant, the rig and the modules' optics: what core.exposure.run reads
+    depends = {S.VARIANT, S.VEHICLE, S.RIG, S.LIBRARY}
+    study_id = 'exposure'
+    job_kind = JOB
+    auto_delay_ms = 300
+    run_tip = 'Work the sun glare and dirt exposure out now'
+    export_tip = ('Every camera\'s, lidar\'s and radar\'s figures, the sun tracks and the findings as JSON, the '
+                  'month × hour heatmaps and the dirt map as PNG')
+    export_caption = 'Export the sun glare and dirt exposure into'
+    exported_text = 'Exported the sun glare and dirt exposure to {folder}'
+    side_min_width = 320
+    split_sizes = (330, 1300)
+
+    def init_state(self):
+        self.ctx.exposure = self
         self.sel_uid = ''
-        self._shown = None
-        self._syncing = False
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+        self._drawn = None                  # the result the table and the charts show
+        self._by_user = False               # the run in progress was started with Run (the button waits for it)
+        self.status_text = 'Run the study'
+        self.fields = {}
+        self.texts = {}
+        self.findings: list[StatusLine] = []
+
+    @property
+    def auto(self) -> bool:
+        """Follows edits by itself only while a run is quick."""
+        return self.result is None or self.result.metrics.get('seconds', 99) < AUTO_MAX_S
+
+    def build_main(self):
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
         # ---------------- the table
@@ -292,6 +155,7 @@ class ExposurePage(QWidget):
         hh.setSectionResizeMode(len(TABLE_COLS) - 1, QHeaderView.ResizeMode.Stretch)
         t.itemSelectionChanged.connect(self._row_picked)
         t.itemChanged.connect(self._item_changed)
+        t.setMinimumHeight(ROW_H * 5)           # the header and four rows: below that the pane scrolls
         tl.addWidget(t, 1)
         right.addWidget(tw)
         # ---------------- the selected camera: heatmap, sky, tracks
@@ -300,8 +164,11 @@ class ExposurePage(QWidget):
         cl = QHBoxLayout(cw)
         cl.setContentsMargins(8, 6, 8, 6)
         cl.setSpacing(12)
+        # honest minimums (the titles and legends fit): a small window scrolls instead of squeezing them
         self.heat = SunHeatmap()
+        self.heat.setMinimumSize(330, 230)
         self.sky = SkyChart()
+        self.sky.setMinimumSize(250, 230)
         cl.addWidget(self.heat, 3)
         cl.addWidget(self.sky, 3)
         trk = QWidget()
@@ -310,9 +177,10 @@ class ExposurePage(QWidget):
         tv.setSpacing(4)
         self.head = SegmentedControl(HEAD_KEYS, 'worst')
         self.head.setToolTip('The heading the sun\'s path is drawn for: the camera\'s worst, or a compass heading')
-        self.head.changed.connect(lambda k: self.tracks.set_data(self._item(), k))
+        self.head.changed.connect(self._head_picked)
         tv.addWidget(self.head)
         self.tracks = ImageTracks()
+        self.tracks.setMinimumSize(360, 200)
         tv.addWidget(self.tracks, 1)
         cl.addWidget(trk, 4)
         right.addWidget(cw)
@@ -324,6 +192,7 @@ class ExposurePage(QWidget):
         dl = QVBoxLayout(dw)
         dl.setContentsMargins(8, 6, 8, 6)
         self.dirt = DirtMap()
+        self.dirt.setMinimumSize(440, 250)
         self.dirt.picked.connect(self.select)
         dl.addWidget(self.dirt)
         bottom.addWidget(dw)
@@ -341,42 +210,23 @@ class ExposurePage(QWidget):
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
+        sc.setMinimumSize(280, 160)
         fl.addWidget(sc, 1)
-        self.findings: list[StatusLine] = []
         bottom.addWidget(fw)
         bottom.setSizes([760, 520])
         right.addWidget(bottom)
         right.setSizes([250, 330, 330])
-        split.addWidget(right)
-        split.setSizes([330, 1300])
-        lay.addWidget(split)
-        self.ctl.changed.connect(self.refresh)
-        ctx.store.changed.connect(lambda *_: self._sync_fields())
-        ctx.store.project_replaced.connect(self._sync_fields)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        return right
 
     # ------------------------------------------------------------------ settings panel
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
         w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Sun glare and dirt'))
-        top.addStretch(1)
-        top.addWidget(label('every camera, a campaign', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('When the sun shines into each camera over a data-collection campaign (washed-out frames, '
-                           'flare), from the sun\'s position at every sampled time and heading through the real lens '
-                           'and the body; and how exposed each lens, lidar window and radar fascia is to dirt, spray '
-                           'and rain. Clear sky, a flat horizon; the dirt score is a heuristic.',
-                           muted=True, small=True, wrap=True))
-        self.fields = {}
-        self.texts = {}
+        grid = None
+        group = None
         grid = None
         group = None
 
@@ -425,35 +275,12 @@ class ExposurePage(QWidget):
                     row(ttext, e, ttip)
                     self.texts[tkey] = e
         ll.addLayout(grid)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        self.ctl.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         b_def = self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default campaign and glare settings')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'Every camera\'s, lidar\'s and radar\'s figures, the sun '
-                                                           'tracks and the findings as JSON, the month × hour heatmaps '
-                                                           'and the dirt map as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        self.b_run = button('Run', 'primary')
-        self.b_run.clicked.connect(lambda: self.ctl.run())
-        bl.addWidget(self.b_export)
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(320)
-        return sc
+        row.addWidget(b_def)
 
     def _headings_group(self, ll, new_group):
         new_group('Route headings')
@@ -505,13 +332,22 @@ class ExposurePage(QWidget):
 
     @property
     def settings(self) -> X.ExposureSettings:
-        return self.ctl.settings
+        return X.ExposureSettings.from_dict(self.ctx.store.project.analysis.exposure)
+
+    def store_settings(self, st: X.ExposureSettings, text) -> bool:
+        """Settings as one undo step (saved with the project); False when nothing changes."""
+        new = X.ExposureSettings.from_dict(st.to_dict()).to_dict()
+        if new == self.settings.to_dict():
+            return False
+        return self.edit_settings(new, f'Sun glare and dirt · {text}')
 
     def _set(self, text, **kw) -> bool:
+        if self._syncing:
+            return False
         st = self.settings
         for k, v in kw.items():
             setattr(st, k, v)
-        if not self.ctl.store(st, text):
+        if not self.store_settings(st, text):
             self._sync_fields()                 # nothing changed (a clamped value): show what is stored
             return False
         return True
@@ -579,9 +415,7 @@ class ExposurePage(QWidget):
 
     def _defaults(self):
         if self.ctx.store.project.analysis.exposure:
-            def fn(p):
-                p.analysis.exposure = {}
-            self.ctx.store.edit('analysis', fn, 'Sun glare and dirt · defaults')
+            self.edit_settings({}, 'Sun glare and dirt · defaults')
 
     def import_route(self, path=None):
         if path is None:
@@ -598,14 +432,17 @@ class ExposurePage(QWidget):
         st.route = {k: r[k] for k in ('name', 'headings', 'lat', 'lon', 'km', 'hours') if r.get(k) is not None}
         st.headings = r['headings']
         st.lat, st.lon = r['lat'], r['lon']
-        self.ctl.store(st, f'headings from {r["name"]}')
+        self.store_settings(st, f'headings from {r["name"]}')
         self.ctx.msg(f'{r["name"]}: {r["km"]:.1f} km, {len(r["headings"])} headings weighted by {r["weighting"]}; '
                      f'location set to its centre ({r["lat"]:.3f}, {r["lon"]:.3f})', 6000)
         return r
 
-    def _sync_fields(self):
+    def sync_settings(self):
+        self._sync_fields()
+
+    def _sync_fields(self, *_):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             d = st.to_dict()
             for key, f in self.fields.items():
@@ -632,31 +469,47 @@ class ExposurePage(QWidget):
             else:
                 self.route_lbl.setText(f'Every {360 / len(h):g}° equally likely')
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ state
-    def _retheme(self, *_):
-        self._shown = None
-        self.refresh()
+    def _theme_changed(self, *_):
+        self._drawn = False                 # the table's and the charts' colours: drawn again
+        super()._theme_changed()
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.ctl.set_active(True)
+    def _head_picked(self, key):
+        self.tracks.set_data(self._item(), key)
 
-    def hideEvent(self, e):
-        super().hideEvent(e)
-        self.ctl.set_active(False)
+    # ------------------------------------------------------------------ the run
+    def run(self, quiet=False) -> bool:
+        self._by_user = not quiet
+        return super().run(quiet)
 
-    def activate(self):
-        self.ctl.set_active(True)
+    def running_text(self, snapshot):
+        return 'Computing the sun glare and dirt exposure…'
+
+    def compute(self, snapshot, engine, progress, cancel):
+        return X.run(snapshot, engine, X.ExposureSettings.from_dict(snapshot.analysis.exposure), progress=progress,
+                     cancel=cancel)
+
+    def describe(self, res):
+        m = res.metrics
+        n = {k: sum(1 for i in res.items if i.kind == k) for k in ('camera', 'lidar', 'radar')}
+        return (', '.join(f'{v} {k}{"s" * (v != 1)}' for k, v in n.items() if v or k == 'camera')
+                + f' · {m["samples"] / 1000:,.0f} k samples ({m["days_sampled"]} days × '
+                  f'{m["time_samples"] // max(m["days_sampled"], 1)} times × {m["headings"]} headings) · '
+                  f'{m["seconds"]:.1f} s' + (f' · {m["note"]}' if m['note'] else ''))
+
+    def refresh_status(self):
+        super().refresh_status()
+        self.b_run.setEnabled(not (self.busy and self._by_user))      # a run asked for by hand: Cancel, not Run again
 
     def _item(self):
-        res = self.ctl.result
+        res = self.result
         return res.item(self.sel_uid) if res is not None and self.sel_uid else None
 
     def select(self, uid):
         """Pick a camera or sensor: the table row, the charts and the dirt map's marker follow."""
-        res = self.ctl.result
+        res = self.result
         if res is None or res.item(uid) is None:
             return
         self.sel_uid = uid
@@ -668,7 +521,7 @@ class ExposurePage(QWidget):
         self._show_item()
 
     def _row_picked(self):
-        res = self.ctl.result
+        res = self.result
         r = self.table.currentRow()
         if res is not None and 0 <= r < len(res.items):
             self.sel_uid = res.items[r].uid
@@ -677,7 +530,7 @@ class ExposurePage(QWidget):
     def _item_changed(self, item):
         if self._syncing or item.column() != 9:
             return
-        res = self.ctl.result
+        res = self.result
         r = item.row()
         if res is None or not 0 <= r < len(res.items):
             return
@@ -690,18 +543,10 @@ class ExposurePage(QWidget):
         rec = rec | {it.uid} if on else rec - {it.uid}
         self._set(f'{it.tag} ' + ('recessed' if on else 'not recessed'), recessed=sorted(rec))
 
-    def refresh(self):
-        ctl = self.ctl
-        res = ctl.result
-        win = self.ctx.window
-        self.b_run.setEnabled(not (ctl.busy and win is not None and JOB in win._jobs))
-        self.bar.setVisible(ctl.busy)
-        self.b_export.setEnabled(res is not None)
-        self.status.setText((ctl.status or 'Run the study') +
-                            (' · stale: the design or the settings changed' if ctl.stale and res else ''))
-        if res is self._shown:
+    def show_result(self, res):
+        if res is self._drawn:
             return
-        self._shown = res
+        self._drawn = res
         self._fill_table(res)
         self._fill_findings(res)
         self.dirt.set_data(res, self.sel_uid)
@@ -719,7 +564,7 @@ class ExposurePage(QWidget):
             self._show_item()
 
     def _show_item(self):
-        res = self.ctl.result
+        res = self.result
         it = self._item()
         if res is None:
             return
@@ -734,7 +579,7 @@ class ExposurePage(QWidget):
 
     def _fill_table(self, res):
         t = self.table
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         t.blockSignals(True)
         try:
             items = res.items if res is not None else []
@@ -786,7 +631,7 @@ class ExposurePage(QWidget):
                 t.setItem(r, 10, _text(d['advice'], d['advice']))
         finally:
             t.blockSignals(False)
-            self._syncing = False
+            self._syncing = was
 
     def _fill_findings(self, res):
         for w in self.findings:
@@ -800,15 +645,6 @@ class ExposurePage(QWidget):
             self.findings.append(w)
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        res = self.ctl.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the sun glare and dirt exposure into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(X.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the sun glare and dirt exposure to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(X.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

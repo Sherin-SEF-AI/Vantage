@@ -17,6 +17,8 @@ from vantage.core.mathutil import rot_zyx
 from vantage.core.stitch import build_lut, stitch, lut_files
 from vantage.core.synth import render_capture
 
+pytestmark = pytest.mark.gui
+
 
 @pytest.fixture(scope='module')
 def qapp():
@@ -245,7 +247,7 @@ def test_batch_analyse_and_export(sample, tmp_path):
     code = batch.run(_args(analyse=str(out), export=str(tmp_path / 'x'), formats='extrinsics_json,bev_lut'))
     doc = json.loads(out.read_text('utf-8'))
     assert code == 2                                   # the sample has a small blind patch (critical issue)
-    assert doc['metrics']['blind_m2'] == pytest.approx(0.010, abs=0.003)
+    assert doc['metrics']['blind_m2'] == pytest.approx(0.005, abs=0.003)    # two 5 cm cells (four until 0.10.0)
     assert [c['tag'] for c in doc['cameras']] == ['F', 'R', 'ML', 'MR', 'QL', 'QR']
     assert doc['link_budget'][0]['load_pct'] == pytest.approx(62.3, abs=0.2)
     assert (tmp_path / 'x' / 'extrinsics.json').is_file() and (tmp_path / 'x' / 'bev_lut' / 'F_map.bin').is_file()
@@ -439,6 +441,7 @@ def test_reference_stitcher_cpp_matches(exposed, tmp_path):
     assert bad.returncode == 1 and 'frames for' in bad.stderr
 
 
+@pytest.mark.subprocess
 def test_reference_stitcher_py_matches(exposed, tmp_path):
     import subprocess
     import sys

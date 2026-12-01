@@ -18,7 +18,10 @@ are reproducible: every random draw comes from the seed (ValidationSettings.seed
 
 Limits: the suite checks the models against references for the cases it builds; it does not show that a model
 describes a real vehicle, lens or sensor (that needs measurements of them: the as-built and drive-log checks). Where a
-model is a documented approximation, its check's tolerance and note say how far it is from the exact answer.
+model is a documented approximation, its check's tolerance and note say how far it is from the exact answer. The one
+exception is the public_rigs model (checks_public_rigs, docs/validation-public-rigs.md): two rigs whose makers
+published both a description and a calibration, KITTI's and nuScenes', one compared with the other through Vantage;
+with VANTAGE_PUBLIC_DATA set it also reads a user's copy of those datasets' files.
 """
 from __future__ import annotations
 

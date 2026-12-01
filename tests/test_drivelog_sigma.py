@@ -83,6 +83,7 @@ def test_travel_from_odometry_from_a_speed_and_from_nothing():
     assert DL._travel(DL.Motion('none'), [0.0, 1.0]) is None
 
 
+@pytest.mark.slow
 def test_the_synthetic_drive_lies_within_its_standard_errors(tmp_path_factory):
     """test_drivelog's drive (ML rendered 0.6° off in yaw): every checked camera's pinned-down axes within three
     standard errors of the truth, and its frames counted by their independent worth (the vehicle stands for half the

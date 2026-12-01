@@ -456,6 +456,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 @needs_gcc
 def test_page_generates_checks_edits_and_exports(app, win, tmp_path):
     from vantage.ui.workspaces.trigger_fw_ws import TriggerFirmwarePage

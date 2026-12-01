@@ -7,28 +7,35 @@ Preferences), the budget, power, tolerance and camera-count fields, the prices o
 and Run. Centre: the requirements and constraints read from the brief (each with its quoted source; accept or reject
 each row, edit its target), what Vantage cannot check, the Pareto chart on two chosen axes and the option cards.
 Right: the selected option against the current variant, why each sensor is there, its self-critique, and Create
-variant (an option that changes many things shows its change set for approval first)."""
+variant (an option that changes many things shows its change set for approval first).
+
+A ui.pagebase.PageBase: the design run is the page's study (long work: it runs from its Run button only; its key is
+core.rig_designer.inputs_key, so options worked out for other requirements, prices or another design carry the
+badge until it is run again, and an undo back to those inputs clears it). Reading the requirements is a second,
+short job of its own, bound to the project open now (its rows are written into that project). The settings are the
+study's own section (store.edit_study): typing the brief or a price does not run the coverage analysis again."""
 from __future__ import annotations
 
+import logging
 import copy
 import math
 import os
 import threading
-import traceback
 
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
                              QGridLayout, QHBoxLayout, QHeaderView, QLineEdit, QListWidget, QPlainTextEdit,
-                             QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget,
-                             QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                             QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
+                             QVBoxLayout, QWidget)
 
 from ...core import docs_ingest as DI
 from ...core import requirements as RQ
 from ...core import rig_designer as RD
 from .. import icons
+from ..pagebase import PageBase
 from ..theme import CAMERA, STATUS, THEME, mono, sans
-from ..widgets import ROW_H, button, fit_width, hline, label
+from ..widgets import ROW_H, button, label
 
 JOB = 'designer'
 REQ_COLS = ('Use', 'Kind', 'Requirement', 'Check', 'Target', 'Priority', 'Source')
@@ -37,13 +44,6 @@ SEN_COLS = ('Sensor', 'What', 'Serves', 'Why it is there')
 METHODS = (('deterministic', 'Brief parser (no LLM)'), ('groq', 'Groq (your key)'), ('claude', 'Claude (your key)'))
 SEV_COLOR = {'critical': STATUS['critical'], 'serious': STATUS['serious'], 'warning': STATUS['warning'],
              'note': '#898781'}
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-    read = pyqtSignal(int, object, str)
 
 
 def _table(cols):
@@ -241,67 +241,67 @@ class OptionCard(QFrame):
 
 
 # =========================================================================== the page
-class DesignerPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.res: RD.DesignerResult | None = None
+class DesignerPage(PageBase):
+    title = 'Design agent'
+    subtitle = 'requirements → rigs'
+    blurb = ('State what the rig must do, or add the documents that say it. The agent proposes complete rigs trading '
+             'cost, power, margin and detection; nothing changes until you create one.')
+    study_id = 'designer'
+    settings_key = 'designer'
+    depends = None                      # key() is the core's inputs_key: the studies behind it read half the project
+    auto = False                        # minutes of search: from the Run button only
+    job_kind = JOB
+    run_tip = 'Search for rigs that meet the accepted requirements'
+    export_tip = 'The options as JSON and CSV, why each sensor (CSV) and the chart (PNG)'
+    export_caption = 'Export the design options into'
+    exported_text = 'Exported the design options to {folder}'
+    side_min_width = 330
+    split_sizes = (340, 810, 430)
+
+    def init_state(self):
         self.sel = None
         self.pending = None                 # an option waiting for approval
-        self.busy = self.reading = False
-        self._gen = 0
+        self.reading = False                # the requirements are being read
         self._rgen = 0
-        self._cancel = threading.Event()
+        self._read_job = None
+        self._cancel = threading.Event()    # stops the reading (the provider's reply is not waited for)
         self._filling = False
-        self._dirty = True
-        self.status_text = ''
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.sig.read.connect(self._read_done)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._centre())
-        split.addWidget(self._right())
-        split.setSizes([330, 820, 430])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._reset)
-        self.refresh()
+        self.card_widgets = []
+
+    # the result under the name the assistant and the tests know it by
+    @property
+    def res(self) -> RD.DesignerResult | None:
+        return self.result
+
+    @res.setter
+    def res(self, value):
+        """A result handed to the page (not worked out by run()): it counts as of the design as it is. Nothing is
+        drawn here (refresh() does)."""
+        v = self.ctx.store.project.variant
+        self.result = value
+        self._result_key = None if value is None else self.current_key()
+        self._result_for = ('', '') if value is None else (v.uid, v.name)
 
     @property
     def settings(self) -> RD.DesignerSettings:
         return RD.settings_of(self.ctx.store.project)
 
-    def _edit(self, fn, text):
-        """One undoable edit of the designer's settings: fn(st) changes them."""
+    def _edit(self, fn, text, merge_key=None):
+        """One undoable edit of the designer's settings: fn(st) changes them. The study's own section: the coverage
+        analysis does not run again for a brief, a price or a search setting."""
         def apply(p):
             st = RD.settings_of(p)
             fn(st)
             p.analysis.designer = st.to_dict()
-        self.ctx.store.edit('analysis', apply, text)
+        self.ctx.store.edit_study(self.settings_key, apply, text, merge_key)
 
     # ------------------------------------------------------------------ layout
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
         w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 4, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Design agent'))
-        top.addStretch(1)
-        top.addWidget(label('requirements → rigs', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('State what the rig must do, or add the documents that say it. The agent proposes complete '
-                           'rigs trading cost, power, margin and detection; nothing changes until you create one.',
-                           muted=True, small=True, wrap=True))
         ll.addWidget(label('Brief', bold=True))
         self.brief = QPlainTextEdit()
         self.brief.setPlaceholderText('e.g. Robotaxi, pedestrians at 80 m forward, 360° up to 30 m, budget under $6k, '
@@ -316,7 +316,7 @@ class DesignerPage(QWidget):
         dr = QHBoxLayout()
         self.b_add_docs = button('Add documents…', None, 'file', 'An ODD specification, a regulation excerpt, a test '
                                                                'catalogue: .txt, .md, .pdf, .docx or .html')
-        self.b_add_docs.clicked.connect(lambda: self.add_documents())
+        self.b_add_docs.clicked.connect(self._add_docs_clicked)
         self.b_rm_doc = button('Remove', 'ghost', 'trash', 'Remove the selected document')
         self.b_rm_doc.clicked.connect(self.remove_document)
         dr.addWidget(self.b_add_docs)
@@ -333,7 +333,7 @@ class DesignerPage(QWidget):
         self.b_read = button('Read requirements', 'primary', 'sparkle', 'Read the brief and the documents into '
                                                                          'requirements and constraints, each with its '
                                                                          'quoted source')
-        self.b_read.clicked.connect(lambda: self.read_requirements())
+        self.b_read.clicked.connect(self._read_clicked)
         mr.addWidget(self.method, 1)
         mr.addWidget(self.b_read)
         ll.addLayout(mr)
@@ -360,9 +360,8 @@ class DesignerPage(QWidget):
                                               'it (with the compute, recorder, switch and time server)')
         self.f_tol = spin(0, 50, 1, ' mm', 'The mounting tolerance every must requirement has to survive (0 = none)')
         self.f_cams = QSpinBox()
-        self.f_cams.setRange(0, RD.MAX_CAMERAS)
         self.f_cams.setSpecialValueText('any')
-        self.f_cams.setToolTip('At most this many cameras (any = up to 8)')
+        self._sync_camera_limit()           # the range: the camera ports of the project's compute platform
         for r, (t, wdg) in enumerate((('Budget', self.f_budget), ('Currency', self.f_currency),
                                       ('Power under', self.f_power), ('Tolerance', self.f_tol),
                                       ('Cameras ≤', self.f_cams))):
@@ -444,33 +443,31 @@ class DesignerPage(QWidget):
             cb.toggled.connect(lambda v, k=key: self._set_search(k, bool(v)))
             self.checks[key] = cb
             ll.addWidget(cb)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
-        self.b_export = button('Export…', None, 'export', 'The options as JSON and CSV, why each sensor (CSV) and the '
-                                                          'chart (PNG)')
-        self.b_export.clicked.connect(lambda: self.export())
-        self.b_cancel = button('Cancel', 'ghost', 'stop', 'Stop the design run')
-        self.b_cancel.clicked.connect(self.cancel)
-        self.b_run = button('Run', 'primary', 'optimise', 'Search for rigs that meet the accepted requirements')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_export)
-        bl.addStretch(1)
-        bl.addWidget(self.b_cancel)
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(280)
-        return sc
+        lay.addWidget(w)
+
+    def build_footer(self, row):
+        self.bar = self.progress_bar        # the name the page had for it
+
+    def build_main(self):
+        return [self._centre(), self._right()]
+
+    def _add_docs_clicked(self, *_):
+        self.add_documents()
+
+    def _read_clicked(self, *_):
+        self.read_requirements()
+
+    def _create_clicked(self, *_):
+        self.create_variant(self.sel)
+
+    def _sync_camera_limit(self):
+        """The camera-count field's range from the project's compute platform (core.platforms: its camera ports; it
+        was fixed at the default platform's 8). Called whenever the fields are synchronised: after an edit of the
+        compute units, an undo, another project."""
+        n = RD.max_cameras(self.ctx.store.project)
+        if self.f_cams.maximum() != n:
+            self.f_cams.setRange(0, n)
+        self.f_cams.setToolTip(f'At most this many cameras (any = up to {n}: the camera ports of the compute platform)')
 
     def _centre(self):
         w = QWidget()
@@ -502,6 +499,7 @@ class DesignerPage(QWidget):
         self.rejected = _table(('Row', 'Source', 'Why it was rejected'))
         self.rejected.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.tabs.addTab(self.rejected, 'Rejected')
+        self.tabs.setMinimumSize(360, ROW_H * 6)        # honest minimums: a smaller window scrolls the pane
         cl.addWidget(self.tabs, 3)
         ch = QHBoxLayout()
         ch.addWidget(label('Options', bold=True))
@@ -519,6 +517,7 @@ class DesignerPage(QWidget):
         cl.addLayout(ch)
         self.chart = ParetoChart()
         self.chart.picked.connect(self.select_option)
+        self.chart.setMinimumSize(max(self.chart.minimumWidth(), 320), max(self.chart.minimumHeight(), 170))
         cl.addWidget(self.chart, 2)
         self.cards_host = QWidget()
         self.cards = QHBoxLayout(self.cards_host)
@@ -531,7 +530,6 @@ class DesignerPage(QWidget):
         sc.setFixedHeight(200)
         sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         cl.addWidget(sc)
-        self.card_widgets = []
         self.search_note = label('', muted=True, small=True, wrap=True)
         cl.addWidget(self.search_note)
         return w
@@ -549,14 +547,17 @@ class DesignerPage(QWidget):
         rl.addWidget(label('Against the current variant', bold=True))
         self.cmp = _table(OPT_COLS)
         self.cmp.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.cmp.setMinimumSize(300, ROW_H * 4)
         rl.addWidget(self.cmp, 2)
         rl.addWidget(label('Why each sensor', bold=True))
         self.sens = _table(SEN_COLS)
         self.sens.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.sens.setMinimumSize(300, ROW_H * 4)
         rl.addWidget(self.sens, 2)
         rl.addWidget(label('Self-critique', bold=True))
         self.crit = QListWidget()
         self.crit.setWordWrap(True)
+        self.crit.setMinimumHeight(60)
         rl.addWidget(self.crit, 2)
         self.approve_box = QWidget()
         al = QVBoxLayout(self.approve_box)
@@ -587,7 +588,7 @@ class DesignerPage(QWidget):
         self.b_compare.clicked.connect(self.open_compare)
         self.b_create = button('Create variant', 'primary', 'plus', 'Add the selected option to the project as a new '
                                                                      'variant (one undo step)')
-        self.b_create.clicked.connect(lambda: self.create_variant(self.sel))
+        self.b_create.clicked.connect(self._create_clicked)
         br.addWidget(self.b_compare)
         br.addStretch(1)
         br.addWidget(self.b_create)
@@ -595,32 +596,25 @@ class DesignerPage(QWidget):
         return w
 
     # ------------------------------------------------------------------ state
-    def _on_change(self, sections=None):
-        if self.isVisible():
-            self.refresh()
-        else:
-            self._dirty = True
+    def key(self):
+        """The core's own key: the accepted requirements and constraints, the prices, the search settings and what
+        the requirements' studies read of the active variant."""
+        p = self.ctx.store.project
+        return RD.inputs_key(p, RD.settings_of(p))
 
-    def _reset(self, *_):
-        self._gen += 1
+    def _project_replaced(self, *_):
         self._rgen += 1
         self._cancel.set()
-        self.busy = self.reading = False
-        self.res, self.sel, self.pending = None, None, None
-        self.status_text = ''
-        self._on_change()
+        if self._read_job is not None:
+            self.jobs.forget(self._read_job)
+            self._read_job = None
+        self.reading = False
+        self.sel, self.pending = None, None
+        self.approve_box.hide()
+        super()._project_replaced()
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
-
-    def activate(self):
-        if self._dirty:
-            self.refresh()
-
-    def refresh(self):
-        self._dirty = False
+    def sync_settings(self):
+        """The fields, the requirement rows, the prices and the option cards from the project's settings."""
         st = self.settings
         self._filling = True
         try:
@@ -637,6 +631,7 @@ class DesignerPage(QWidget):
             pw = [r for r in st.requirements if r['item']['metric'] == 'power.steady_w' and r.get('accepted', True)]
             self.f_power.setValue(min(float(r['item']['target']) for r in pw) if pw else 0.0)
             self.f_tol.setValue(cs['tolerance_mm']['value'] if 'tolerance_mm' in cs else 0.0)
+            self._sync_camera_limit()
             self.f_cams.setValue(int(cs['max_cameras']['value']) if 'max_cameras' in cs else 0)
             self.s_options.setValue(st.options)
             self.s_evals.setValue(st.evaluations)
@@ -651,39 +646,36 @@ class DesignerPage(QWidget):
         self._fill_requirements()
         self._fill_prices()
         self._fill_options()
-        self._fill_state()
 
-    def _fill_state(self):
+    def show_result(self, res):
+        self._fill_prices()                 # the options' hardware joins the price list
+        self._fill_options()
+
+    def refresh_status(self):
+        super().refresh_status()
         st = self.settings
         n = sum(1 for r in st.requirements if r.get('accepted', True))
         self.b_run.setEnabled(not self.busy and n > 0)
-        self.b_cancel.setEnabled(self.busy or self.reading)
+        self.b_cancel.setVisible(self.busy or self.reading)
         self.b_read.setEnabled(not self.reading and bool(st.brief.strip() or st.documents))
-        self.b_export.setEnabled(self.res is not None and not self.busy)
+        self.b_export.setEnabled(self.result is not None and not self.busy)
         self.b_rm_doc.setEnabled(bool(st.documents))
-        self.bar.setVisible(self.busy or self.reading)
-        opt = self.res.option(self.sel) if self.res is not None and self.sel else None
+        opt = self.result.option(self.sel) if self.result is not None and self.sel else None
         self.b_create.setEnabled(opt is not None and not self.busy)
         self.b_compare.setEnabled(any(a.get('variant_uid') and self.ctx.store.project.variant_by_uid(a['variant_uid'])
                                       for a in st.accepted))
-        stale = self.res is not None and self.res.inputs_key != RD.inputs_key(self.ctx.store.project, st)
-        self.status.setText(self.status_text + (' · the inputs changed since this run: run again'
-                                                if stale and not self.busy else ''))
+
+    _fill_state = refresh_status
 
     # ------------------------------------------------------------------ brief and documents
     def _brief_typed(self):
-        if self._filling:
+        if self._filling or self._syncing:
             return
         text = self.brief.toPlainText()
 
         def fn(st):
             st.brief = text
-        self.ctx.store.edit('analysis', lambda p: self._apply(p, fn), 'Design brief edited', merge_key='designer-brief')
-
-    def _apply(self, p, fn):
-        st = RD.settings_of(p)
-        fn(st)
-        p.analysis.designer = st.to_dict()
+        self._edit(fn, 'Design brief edited', merge_key='designer-brief')
 
     def add_documents(self, paths=None):
         if paths is None:
@@ -764,14 +756,11 @@ class DesignerPage(QWidget):
                 method = 'deterministic'
         self._rgen += 1
         gen = self._rgen
-        self.reading = True
-        self.status_text = 'Reading the requirements…'
         self._cancel = threading.Event()
         cancel = self._cancel
-        self._fill_state()
         snap = p.snapshot()
 
-        def work():
+        def work(progress=None, job_cancel=None):
             from ...assistant import designer_llm as DL
             note = ''
             try:
@@ -781,28 +770,38 @@ class DesignerPage(QWidget):
                 ex = DL.deterministic(docs, snap)
             return ex, note
         if wait:
+            self.reading = True
             ex, note = work()
             self._read_done(gen, ex, note)
             return True
+        page = self
 
-        def thread():
-            try:
-                ex, note = work()
-                self.sig.read.emit(gen, ex, note)
-            except RuntimeError:
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(-gen, f'{type(e).__name__}: {e}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
+        def done(out):
+            if out is not None:
+                page._read_done(gen, *out)
+
+        def failed(msg):
+            page._read_failed(gen, msg)
+        # bound: the rows are written into the project open now; opened another meanwhile, the reading is dropped
+        self._read_job = self.jobs.start('Reading the requirements', work, done, failed, owner=self, bound=True)
+        if self._read_job is None:                          # the window is closing
+            return False
+        self.reading = True
+        self.status_text = 'Reading the requirements…'
+        self.refresh_status()
         return True
 
-    def _read_done(self, gen, ex, note):
-        if gen != self._rgen:
+    def _read_failed(self, gen, msg):
+        if gen != self._rgen or self._gone():
             return
-        self.reading = False
+        self.reading, self._read_job = False, None
+        self.status_text = 'Failed: ' + (msg.splitlines()[0] if msg else 'unknown error')
+        self.refresh_status()
+
+    def _read_done(self, gen, ex, note):
+        if gen != self._rgen or self._gone():
+            return
+        self.reading, self._read_job = False, None
         keep_r = [r for r in self.settings.requirements if r.get('origin') == 'user']
         keep_c = [c for c in self.settings.constraints if c.get('origin') == 'user']
 
@@ -1051,105 +1050,80 @@ class DesignerPage(QWidget):
         self._edit(fn, f'Price of {key} ' + ('cleared' if value is None else f'set to {value:g}'))
 
     # ------------------------------------------------------------------ running
-    def run(self, wait=False) -> bool:
-        ctx = self.ctx
-        p = ctx.store.project
-        st = self.settings
+    def run(self, wait=False, quiet=False) -> bool:
+        """Search for rigs that meet the accepted requirements, in the background. wait: here and now (the tests,
+        a script): returns once the options are in."""
         if self.busy:
             return False
-        if not any(r.get('accepted', True) for r in st.requirements):
-            ctx.msg('No accepted requirements: read them from the brief or add a limit first.', 5000)
+        if not any(r.get('accepted', True) for r in self.settings.requirements):
+            self.ctx.msg('No accepted requirements: read them from the brief or add a limit first.', 5000)
             return False
-        win = ctx.window
-        snap = p.snapshot()
-        eng = win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else \
-            ctx.analysis.engine.share()
+        if not wait:
+            return super().run(quiet)
+        store = self.ctx.store
+        snapshot = store.project.snapshot()
+        key, v = self.current_key(), store.project.variant
         self._gen += 1
         gen = self._gen
-        self.busy = True
-        self.status_text = 'Designing…'
-        self.bar.setValue(0)
-        self._cancel = threading.Event()
-        cancel = self._cancel
+        self.busy, self._running_key = True, key
+        self.status_text = self.running_text(snapshot)
+        page = self
 
-        def work(progress, cancel_fn):
-            def prog(f, text=''):
-                if progress is not None:
-                    progress(f, text)
-                self.sig.progress.emit(gen, f, text)
-            return p, RD.run(snap, eng, st, progress=prog, cancel=lambda: cancel.is_set() or bool(cancel_fn()))
-        if wait:
-            try:
-                self._done(gen, work(None, lambda: False))
-            except Exception as e:
-                self._failed(gen, f'{type(e).__name__}: {e}')
+        def moved(f, text=''):
+            page._progress(gen, f, text)
+        try:
+            res = self.compute(snapshot, self.engine_for(snapshot), moved, lambda: False)
+        except Exception as e:                              # noqa: BLE001 — shown, like a failed run
+            self._failed(gen, f'{type(e).__name__}: {e}')
             return True
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Design agent', work, lambda out: self._done(gen, out),
-                             lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.status_text = 'The previous run is still finishing: try again in a moment.'
-            self._fill_state()
-            return ok
-        self._fill_state()
-
-        def thread():
-            try:
-                out = work(None, lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except RuntimeError:
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
+        self._done(gen, key, (v.uid, v.name), res)
         return True
 
-    def cancel(self):
-        self._cancel.set()
-        win = self.ctx.window
-        if win is not None and JOB in getattr(win, '_jobs', {}):
-            win._jobs[JOB]['cancel'].set()
+    def running_text(self, snapshot):
+        return 'Designing…'
 
-    def _progress(self, gen, f, text):
-        if gen == self._gen:
-            self.bar.setValue(int(f * 1000))
-            if text:
-                self.status_text = f'Designing… {text}'
-                self.status.setText(self.status_text)
+    def compute(self, snapshot, engine, progress, cancel):
+        return RD.run(snapshot, engine, RD.settings_of(snapshot), progress=progress, cancel=cancel)
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        p, res = out if out is not None else (None, None)
-        if res is None or p is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self._fill_state()
-            return
-        self.res = res
-        self.sel = res.options[0]['label'] if res.options else None
+    def describe(self, res):
         s = res.search
-        self.status_text = (f'{len(res.options)} options · {s["rigs_scored"]} rigs scored in {s["seconds"]:.0f} s'
-                            + ('' if s['stopped'] == 'finished' else f' · stopped: {s["stopped"]}'))
-        self.ctx.store.project.add_log('designer', self.status_text)
-        self._fill_prices()
-        self._fill_options()
-        self._fill_state()
+        return (f'{len(res.options)} options · {s["rigs_scored"]} rigs scored in {s["seconds"]:.0f} s'
+                + ('' if s['stopped'] == 'finished' else f' · stopped: {s["stopped"]}'))
 
-    def _failed(self, gen, msg):
-        if gen < 0:
-            if -gen != self._rgen:
-                return
-            self.reading = False
-        elif gen != self._gen:
+    def cancel(self):
+        """Stop the design run, and a reading of the requirements that waits for the provider (it then falls back
+        to the brief parser)."""
+        self._cancel.set()
+        return super().cancel()
+
+    def _progress(self, gen, f, text=''):
+        super()._progress(gen, f, text)
+        if gen == self._gen and text and not self._gone():
+            self.status_text = f'Designing… {text}'
+            self.status.setText(self.status_text)
+
+    def _done(self, gen, *args):
+        if len(args) == 1:                                  # the plan runner's older call: (project, result)
+            p, res = args[0]
+            if p is self.ctx.store.project:
+                self.take_result(res)
             return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self._fill_state()
+        key, variant, res = args
+        mine = gen == self._gen and not self._gone() and res is not None
+        if mine:
+            self.sel = res.options[0]['label'] if res.options else None
+        super()._done(gen, key, variant, res)
+        if mine:
+            self.ctx.store.project.add_log('designer', self.status_text)
+
+    def take_result(self, res) -> bool:
+        """Options worked out elsewhere for the project as it is now (a step of an approved plan, on a snapshot with
+        the settings the plan has just put here): shown as this page's own, current, as if its Run had made them."""
+        if res is None or self._gone():
+            return False
+        v = self.ctx.store.project.variant
+        self._done(self._gen, self.current_key(), (v.uid, v.name), res)
+        return True
 
     # ------------------------------------------------------------------ options
     def _axes_picked(self):
@@ -1312,18 +1286,12 @@ class DesignerPage(QWidget):
             win.set_page('compare')
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        if self.res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the design options into')
-            if not folder:
-                return []
-        paths = RD.export(self.res, self.ctx.store.project, folder)
+    def write_export(self, res, folder):
+        paths = RD.export(res, self.ctx.store.project, folder)
         try:
             from ...core import provenance as PV
             paths = PV.stamp_paths(paths, self.ctx.store.project, folder)
-        except Exception:
-            pass
-        self.ctx.msg(f'Exported the design options to {folder}', 5000)
+        except Exception:                                   # noqa: BLE001 — the files are written, not stamped: said
+            logging.getLogger(__name__).warning('the export to %s was not stamped with its provenance', folder,
+                                                exc_info=True)
         return paths

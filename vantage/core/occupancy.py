@@ -129,7 +129,8 @@ def voxel_area_px(cam, intr, P, a):
 def lidar_samples(s, model, pos, P, a, cube=None):
     """Expected lidar samples per sweep passing through axis-aligned cubes of side a centred at P (K, 3) from a lidar
     at pos: spinning, the channels whose elevation lies in the cube's elevation span times its azimuth span over
-    h_res; otherwise the points per sweep spread evenly over the h_fov × v_fov. Zero beyond range, outside the field,
+    h_res; otherwise the points per sweep spread evenly over the h_fov × v_fov; a lidar with a rosette or raster scan
+    pattern (core.lidar_patterns) by that pattern's density towards the cube. Zero beyond range, outside the field,
     or where the vehicle (cube, own mount within 15 cm left out) stops the ray first."""
     from . import sensors as S
     P = np.asarray(P, float)
@@ -149,7 +150,14 @@ def lidar_samples(s, model, pos, P, a, cube=None):
     hf = float(model.h_fov or 360.0)
     if hf < 359.0:
         ok &= np.abs(az) <= hf / 2
-    if model.scan == 'spinning' and model.channels:
+    # -- scan pattern (core.lidar_patterns, round 18): a rosette or raster lidar by its own long-run points in the
+    # cube's angular box (its azimuth span × its elevation span: the pattern's density integrated over the box, which
+    # matters near a rosette's dense centre); None for the default rings, counted as before
+    from .lidar_patterns import counter as _pattern_counter
+    pattern = _pattern_counter(model)
+    if pattern is not None:
+        n = pattern.expected(az, el - delv / 2, el + delv / 2, dphi)[1]
+    elif model.scan == 'spinning' and model.channels:
         els = np.sort(np.asarray(model.elevations(), float))
         lo = np.searchsorted(els, el - delv / 2, side='left')
         hi = np.searchsorted(els, el + delv / 2, side='right')

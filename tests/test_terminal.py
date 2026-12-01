@@ -9,6 +9,8 @@ from PyQt6.QtCore import Qt
 
 from vantage.ui import terminal as TM
 
+pytestmark = pytest.mark.gui
+
 K, M = Qt.Key, Qt.KeyboardModifier
 
 

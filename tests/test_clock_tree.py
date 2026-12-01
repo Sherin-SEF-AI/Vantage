@@ -418,10 +418,94 @@ def test_overlays(rig):
                                                                                               dt_s=0.0)[0][1])
 
 
+# =========================================================================== the compute platform's boards
+def _deser_rows(p):
+    return [(n.id, n.label, n.info['ports']) for n in CT.build_topology(p).nodes if n.kind == 'deser']
+
+
+def test_the_default_platform_keeps_boards_a_and_b_of_four():
+    """Round 18: the deserializers come from the project's compute platform (core.platforms.layout). On the default
+    platform nothing moves: ports 1-4 are A and 5 and up B, with or without the project, the tree's nodes carry the
+    same ids, labels and port text as before, and the sync plan's deserializer rule says the same."""
+    from vantage.core import platforms as PF
+    p = samples.tigor_sample_project()
+    assert PF.layout(p).total_ports == 8 and [b.name for b in PF.layout(p).boards] == ['A', 'B']
+    old = ['', 'A', 'A', 'A', 'A', 'B', 'B', 'B', 'B', 'B', 'B']               # the rule before platforms: ports 0-10
+    assert [TM.deserializer_of(k) for k in range(11)] == old
+    assert [TM.deserializer_of(k, p) for k in range(11)] == old
+    assert [TM.deserializer_of(k, p.ecu) for k in range(11)] == old
+    assert [TM.deserializer_of(k, PF.layout(p)) for k in range(11)] == old
+    assert TM.deserializer_of(None, p) == '' and TM.deserializer_of('x', p) == '' and TM.deserializer_of('3', p) == 'A'
+    for v in p.variants:
+        p.active_uid = v.uid
+        want = [('deser:A', 'Deserializer A', 'GMSL ports 1–4')]
+        if any(c.port > 4 for c in v.cameras if c.visible):
+            want.append(('deser:B', 'Deserializer B', 'GMSL ports 5–8'))
+        assert _deser_rows(p) == want, v.name
+    # a camera without a port is counted on the first board, in the words the note always had
+    p.active_uid = p.variants[0].uid
+    cam = p.variant.cameras[0]
+    cam.port = 0
+    topo = CT.build_topology(p)
+    assert topo.node(f'cam:{cam.uid}').parent == 'deser:A'
+    assert f'{cam.tag} has no GMSL port; counted on deserializer A.' in topo.notes
+    # the rule's messages on two boards are word for word the old ones
+    q = samples.tigor_sample_project()
+    q.active_uid = next(v.uid for v in q.variants if v.name.startswith('Data rig'))
+    for c in q.variant.cameras:
+        c.sync = 'A'
+    msg = [d['message'] for d in TM.deserializer_check(q) if d['kind'] == 'trigger']
+    assert msg == ["Trigger line A drives 6 cameras, more than one deserializer's 4 links (A: F R ML MR; B: QL QR): "
+                   'wire the line to the frame-sync input of both deserializers so their frames start together.']
+    for c in q.variant.cameras[2:]:
+        c.sync = '-'
+    q.variant.cameras[1].port, q.variant.cameras[4].port = 5, 7           # R to board B; port 2 is free on A
+    msg = [d['message'] for d in TM.deserializer_check(q) if d['kind'] == 'trigger']
+    assert msg == ['Trigger line A drives cameras on both deserializers (A: F; B: R): sub-millisecond sync needs '
+                   'them on one (or the line wired to the frame-sync input of both). Move R to port 2.']
+
+
+def test_a_four_by_four_platform_gives_four_boards():
+    """jetson_agx_orin_gmsl2_4x4: 16 ports on four quad deserializers. The tree shows the boards the cameras are
+    on, the rule counts a line over four boards, and a run of the study follows the tree."""
+    from vantage.core import platforms as PF
+    p = samples.tigor_sample_project()
+    p.active_uid = next(v.uid for v in p.variants if v.name.startswith('Data rig'))
+    PF.set_platform(p, 'jetson_agx_orin_gmsl2_4x4')
+    assert p.ecu.total_ports() == 16 and [b.name for b in PF.layout(p).boards] == ['A', 'B', 'C', 'D']
+    assert [TM.deserializer_of(k, p) for k in (0, 1, 4, 5, 8, 9, 12, 13, 16, 17)] == \
+        ['', 'A', 'A', 'B', 'B', 'C', 'C', 'D', 'D', 'D']
+    for c, port in zip(p.variant.cameras, (1, 5, 9, 13, 14, 2)):
+        c.port, c.sync = port, 'A'
+    assert _deser_rows(p) == [('deser:A', 'Deserializer A', 'GMSL ports 1–4'),
+                              ('deser:B', 'Deserializer B', 'GMSL ports 5–8'),
+                              ('deser:C', 'Deserializer C', 'GMSL ports 9–12'),
+                              ('deser:D', 'Deserializer D', 'GMSL ports 13–16')]
+    topo = CT.build_topology(p)
+    tags = {d: [n.info['tag'] for n in _cam_nodes(topo, f'deser:{d}')] for d in 'ABCD'}
+    assert tags == {'A': ['F', 'QR'], 'B': ['R'], 'C': ['ML'], 'D': ['MR', 'QL']}
+    note = [d for d in TM.deserializer_check(p) if d['kind'] == 'trigger']
+    assert len(note) == 1 and note[0]['severity'] == 'note'
+    assert '(A: F QR; B: R; C: ML; D: MR QL)' in note[0]['message'] and 'all 4 deserializers' in note[0]['message']
+    # two cameras of one line on boards C and D: the fix names a free port of the first of them
+    for c in p.variant.cameras:
+        c.sync = '-'
+    ml, mr = p.variant.cameras[2], p.variant.cameras[3]
+    ml.sync = mr.sync = 'B'
+    warn = [d for d in TM.deserializer_check(p) if d['kind'] == 'trigger']
+    assert len(warn) == 1 and warn[0]['severity'] == 'warning' and 'both deserializers (C: ML; D: MR)' in \
+        warn[0]['message'] and warn[0]['message'].endswith('Move MR to port 10.')
+    # the Monte Carlo runs on that tree: every camera has figures and its FSYNC clock is its own board's
+    res = CT.run(p, settings=_st(runs=4, duration_s=20.0))
+    assert [n.id for n in res.topology.nodes if n.kind == 'deser'] == ['deser:A', 'deser:B', 'deser:C', 'deser:D']
+    assert len(res.projection) == 6 and all(c['dt_p95_ms'] is not None for c in res.projection)
+
+
 # =========================================================================== the page
 from test_gui import app, pump, settle, win  # noqa: E402,F401
 
 
+@pytest.mark.gui
 def test_page(app, win, tmp_path):
     from PyQt6.QtCore import QPoint, Qt
     from PyQt6.QtTest import QTest
@@ -484,5 +568,6 @@ def test_page(app, win, tmp_path):
     finally:
         pg.cancel()
         pg.hide()
+        pg.shutdown()
         pg.deleteLater()
         pump(app, 0.1)

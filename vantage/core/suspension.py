@@ -70,11 +70,12 @@ import json
 import math
 import os
 import re
-import threading
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache, log_key_error
+from .lens import camera_weight_g
 from .mathutil import euler_zyx
 
 SCHEMA = 'vantage.suspension/1'
@@ -686,8 +687,7 @@ def _read_cases(rd, lst, s) -> list:
 
 
 # =========================================================================== geometry from the vehicle
-_GEOM_CACHE: dict = {}
-_LOCK = threading.Lock()                # the caches are shared by the UI thread and background studies
+_GEOM_CACHE = ResultCache(16, 'suspension geometry')    # shared by the UI thread and background studies
 
 
 def vehicle_geometry(project) -> dict:
@@ -699,8 +699,7 @@ def vehicle_geometry(project) -> dict:
     wc = veh.wheel_centres or {}
     mesh = veh.mesh
     key = (id(mesh), getattr(mesh, 'n_tris', 0), json.dumps(wc, sort_keys=True, default=float))
-    with _LOCK:
-        hit = _GEOM_CACHE.get(key)
+    hit = _GEOM_CACHE.get(key)
     if hit is not None:
         return hit
     xs = {}
@@ -746,10 +745,7 @@ def vehicle_geometry(project) -> dict:
     dims = veh.measured() if mesh is not None else {}
     out = {'x': xs, 'track': track, 'ride': {c: ride.get(c) for c in CORNERS}, 'dims': dims,
            'measured': bool(wc)}
-    with _LOCK:
-        if len(_GEOM_CACHE) > 16:
-            _GEOM_CACHE.pop(next(iter(_GEOM_CACHE)))
-        _GEOM_CACHE[key] = out
+    _GEOM_CACHE.put(key, out)
     return out
 
 
@@ -901,8 +897,8 @@ def rig_components(project, st: SuspensionSettings | None = None, variant=None) 
         if not c.visible:
             continue
         mod = project.module_for(c)
-        try:
-            w = float(mod.weight_g) / 1000.0
+        try:            # (with its lens: e-con states the STURDeCAM31's weight per lens)
+            w = float(camera_weight_g(mod, project.nominal_lens_for(c))) / 1000.0
         except (TypeError, ValueError):
             w = float('nan')
         if math.isfinite(w) and w > 0:
@@ -1475,7 +1471,7 @@ def _findings(res: SuspensionResult) -> list:
     return out
 
 
-_ISSUE_CACHE: dict = {}
+_ISSUE_CACHE = ResultCache(32, 'suspension issues')
 
 
 def issues(project, vg=None) -> list:
@@ -1490,15 +1486,15 @@ def issues(project, vg=None) -> list:
     try:
         key = json.dumps([project.analysis.suspension, project.vehicle.wheel_centres, id(project.vehicle.mesh),
                           [(c.uid, c.visible, c.x, c.y, c.z, c.yaw, c.pitch, c.roll, c.module_id,
-                            project.module_for(c).weight_g) for c in v.cameras],
+                            camera_weight_g(project.module_for(c), project.nominal_lens_for(c))) for c in v.cameras],
                           [(s.uid, s.visible, s.x, s.y, s.z, s.yaw, s.pitch, s.roll, s.model_id,
                             project.sensor_model_for(s).size_mm) for s in v.sensors],
                           [p.to_dict() for p in project.rig], [project.ecu.x, project.ecu.y, project.ecu.z]],
                          sort_keys=True, default=str)
     except (TypeError, ValueError):
+        log_key_error('suspension issues')                 # no key: computed each time, and the reason is logged
         key = None
-    with _LOCK:
-        hit = _ISSUE_CACHE.get(key) if key is not None else None
+    hit = _ISSUE_CACHE.get(key) if key is not None else None
     if hit is not None:
         return list(hit)
     res = solve_cases(project)
@@ -1511,10 +1507,7 @@ def issues(project, vg=None) -> list:
         out.append(rules.Issue(f['severity'], f['message'] + tail, ', '.join(tags) or f'{res.variant} · load cases',
                                list(f['uids'])))
     if key is not None:
-        with _LOCK:
-            if len(_ISSUE_CACHE) > 32:
-                _ISSUE_CACHE.pop(next(iter(_ISSUE_CACHE)))
-            _ISSUE_CACHE[key] = out
+        _ISSUE_CACHE.put(key, out)
     return list(out)
 
 

@@ -72,6 +72,7 @@ def _rig():
     return p
 
 
+@pytest.mark.slow
 def test_new_export_formats_write_their_files(tmp_path):
     from vantage.core import exporters as ex
     p = _rig()
@@ -124,6 +125,7 @@ def _batch(tmp_path, p, **kw):
     return batch.run(a)
 
 
+@pytest.mark.slow
 def test_batch_flags_and_exit_codes(tmp_path):
     from vantage import batch
     from test_advanced import _args
@@ -166,6 +168,7 @@ def _with_targets(p, *labels):
     return p
 
 
+@pytest.mark.slow
 def test_batch_flags_of_round_six(tmp_path, capsys):
     """--observability, --harness, --terrain, --critical-targets, --materials, --weather (with --condition),
     --ci-templates and --watch: their files and exit codes."""
@@ -257,6 +260,7 @@ def test_batch_flags_of_round_six(tmp_path, capsys):
         batch.run(_args(on_change='exit 7'))                  # --on-change needs --watch
 
 
+@pytest.mark.gui
 def test_assistant_reads_the_rig_studies():
     from vantage.assistant import tools as T
     from vantage.core.analysis import Engine
@@ -346,6 +350,9 @@ def test_rig_study_issues_reach_the_issues_list():
 from test_gui import app, win, pump, settle, _wait     # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_every_rig_page_opens_from_its_menu(app, win):
     menus = {a.text().replace('&', ''): a.menu() for a in win.menuBar().actions()}
     for act_id, (page, menu) in PAGES.items():
@@ -375,6 +382,7 @@ def test_every_rig_page_opens_from_its_menu(app, win):
     assert {'Critical targets', 'Wiper sweep'} <= {a.text() for a in ov.actions()}
 
 
+@pytest.mark.gui
 def test_new_overlays_draw_in_the_main_views(app, win):
     """View ▸ Overlays ▸ Critical targets, Cable harness and Wiper sweep draw through the plan view's and the 3D scene's
     hooks, only while switched on; the critical page's own views do not draw the targets twice."""
@@ -435,6 +443,8 @@ def test_new_overlays_draw_in_the_main_views(app, win):
         settle(app, win)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_automation_runs_when_the_window_saves(app, win, tmp_path):
     """The window owns the automation controller from the start (the page need not be open) and its saves trigger a
     run, also a save with nothing changed."""
@@ -457,6 +467,8 @@ def test_automation_runs_when_the_window_saves(app, win, tmp_path):
     settle(app, win)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_recording_page_lists_an_imu(app, win):
     """A variant with an IMU (and antennas, which record nothing themselves) opens on the recording budget page."""
     st = win.store
@@ -480,6 +492,7 @@ def test_recording_page_lists_an_imu(app, win):
     settle(app, win)
 
 
+@pytest.mark.gui
 def test_export_dialog_fits_the_screen(app, win):
     """With every format listed the list is taller than a laptop screen: it scrolls, and the dialog (with its Export
     button) stays on the screen it opens on."""
@@ -499,6 +512,7 @@ def test_export_dialog_fits_the_screen(app, win):
 
 
 # ----------------------------------------------------------------------------- the working folder
+@pytest.mark.gui
 def test_working_folder_paths(tmp_path):
     import datetime as dt
     from PyQt6.QtCore import QSettings
@@ -518,6 +532,8 @@ def test_working_folder_paths(tmp_path):
     assert workdir.put(st, '') == workdir.default()
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_a_sample_dataset_is_a_plan_step_the_user_approves(tmp_path):
     """The assistant cannot write a dataset: it plans one (the Copilot's sample_dataset step, written after the user
     approves it, tests/test_copilot.py); the dataset the page writes is one the drive-log check knows."""
@@ -549,6 +565,7 @@ def test_a_sample_dataset_is_a_plan_step_the_user_approves(tmp_path):
     assert res.out_dir == str(folder)
 
 
+@pytest.mark.gui
 def test_dataset_page_and_preferences_use_the_working_folder(app, win, tmp_path):
     from vantage import workdir
     from vantage.ui.dialogs.misc import PreferencesDialog
@@ -580,6 +597,8 @@ def test_dataset_page_and_preferences_use_the_working_folder(app, win, tmp_path)
         settle(app, win)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_dataset_page_picks_its_own_weather(app, win):
     """The sample dataset follows the perception page's weather unless the page picks a condition of its own (one undo
     step); the perception controller notices a weather edit made while its page is hidden."""
@@ -607,6 +626,8 @@ def test_dataset_page_picks_its_own_weather(app, win):
     settle(app, win)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_dataset_preview_plays_the_drive(app, win):
     """Play steps the preview through the drive at the chosen speed, loops, and replays played frames from the cache
     without rendering them again; pause, the slider and leaving the page stop it."""
@@ -654,6 +675,7 @@ def test_dataset_preview_plays_the_drive(app, win):
         settle(app, win)
 
 
+@pytest.mark.gui
 def test_camera_menu_opens_the_parking_guidelines(app, win):
     menus = {a.text().replace('&', ''): a.menu() for a in win.menuBar().actions()}
     act = win.actions_by_id['parking']
@@ -692,6 +714,7 @@ def _with_experiment(p, design='oat'):
     return st
 
 
+@pytest.mark.gui
 def test_experiment_export_format_runs_the_project_experiment(tmp_path):
     from vantage.core import exporters as ex
     from vantage.core import experiments as EXP
@@ -716,6 +739,7 @@ def test_experiment_export_format_runs_the_project_experiment(tmp_path):
     assert EXP.load_spec(spec, p).to_dict()['factors'][0]['target'] == p.variant.by_tag('F').uid
 
 
+@pytest.mark.subprocess
 def test_batch_flags_of_round_seven(tmp_path, capsys, monkeypatch):
     """--experiment, --validate (with --validate-models, --validate-quick), --carla-rig and --carla-run: their files
     and exit codes, each JSON stamped with its provenance."""
@@ -800,6 +824,7 @@ def test_batch_flags_of_round_seven(tmp_path, capsys, monkeypatch):
     assert 'no Python for CARLA' in capsys.readouterr().err
 
 
+@pytest.mark.subprocess
 def test_batch_carla_run_with_the_fake_carla(tmp_path, monkeypatch):
     """--carla-run end to end against tests/fake_carla (a listening socket stands for the server): the rig exported
     into OUT/rig, the bridge run in its own process, the recording and run.json written and stamped; exit 0."""
@@ -831,6 +856,8 @@ def test_batch_carla_run_with_the_fake_carla(tmp_path, monkeypatch):
     assert json.loads((out / 'dataset.json').read_text())['generator'] == 'carla'
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_assistant_reads_experiments_validation_provenance_and_the_carla_rig(tmp_path):
     from vantage.assistant import tools as T
     from vantage.core import exporters as ex
@@ -879,6 +906,7 @@ def test_assistant_reads_experiments_validation_provenance_and_the_carla_rig(tmp
     assert 'error' in json.loads(T.run(tc, 'get_sim_rig', {'variant': 'nope'})[0])
 
 
+@pytest.mark.gui
 def test_validation_from_the_help_menu_and_stamped_page_exports(app, win, tmp_path):
     """Help ▸ Validate the models runs in the background and writes its report into the folder given (stamped with
     the provenance); a study page's Export button stamps its JSON too."""
@@ -1025,6 +1053,7 @@ def gt_drive(tmp_path_factory):
     return {'p': p, 'dir': out}
 
 
+@pytest.mark.gui
 def test_round8_batch_modifiers_and_wanted():
     from vantage import batch
     from test_advanced import _args
@@ -1045,6 +1074,7 @@ def test_round8_batch_modifiers_and_wanted():
     assert a.carla_live == ['5', 'out'] and len(a.live_fault) == 2 and a.campaign_phase == 'analyse'
 
 
+@pytest.mark.subprocess
 def test_batch_carla_options_ground_truth_summary_and_reproduce(tmp_path, capsys, monkeypatch):
     """--carla-rig and --carla-run carry --carla-scenario, --carla-faults, --carla-actors, --carla-ground-truth,
     --carla-walkers and --carla-spawn-point into the rig, each checked first (exit 2); a fake drive with them, its
@@ -1120,6 +1150,8 @@ def test_batch_carla_options_ground_truth_summary_and_reproduce(tmp_path, capsys
     assert batch.run(a) == 2 and 'has no ground truth' in capsys.readouterr().err
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_batch_detection_quality_and_its_export_format(gt_drive, tmp_path, capsys, monkeypatch):
     """--detection-quality: 2 with nothing to evaluate, 8 without the model (or a failed download); with a stand-in
     detector that finds every labelled object, recall and precision 1 and its files stamped. The export format
@@ -1188,6 +1220,7 @@ def _campaign(out=None, **kw):
     return SC.CampaignSettings.from_dict(d).to_dict()
 
 
+@pytest.mark.subprocess
 def test_batch_campaign_through_the_fake_bridge(tmp_path, capsys, monkeypatch):
     """--campaign: the project's campaign driven (each drive a bridge process against the fake carla), checked,
     analysed and exported (stamped); run again it reuses every drive; --campaign-phase analyse needs no server; the
@@ -1261,6 +1294,7 @@ def test_batch_campaign_through_the_fake_bridge(tmp_path, capsys, monkeypatch):
     assert '0 of 2 drives done, 2 failed' in capsys.readouterr().err
 
 
+@pytest.mark.subprocess
 def test_batch_critical_targets_in_carla(tmp_path, capsys, monkeypatch):
     """--critical-carla: 2 with no target, or no drive in --critical-carla-drives; 7 with no server; one target
     stood in the fake CARLA, compared and exported (stamped); compared again from its drives without CARLA, which
@@ -1306,6 +1340,7 @@ def test_batch_critical_targets_in_carla(tmp_path, capsys, monkeypatch):
     assert batch.run(a) == 4                                        # the run that drove CARLA is not driven again
 
 
+@pytest.mark.subprocess
 def test_batch_carla_live_session(tmp_path, capsys, monkeypatch):
     """--carla-live: the cameras live in the fake CARLA, rig health on their streams, a fault injected on time: a
     frozen camera is a fault (exit 3), rig_health.json stamped; bad options 2, no server 7; never reproduced."""
@@ -1342,6 +1377,7 @@ def test_batch_carla_live_session(tmp_path, capsys, monkeypatch):
     assert batch.run(a) == 4
 
 
+@pytest.mark.gui
 def test_assistant_reads_round8(gt_drive, tmp_path):
     """The read-only tools of round 8: the pages' results when there are, else what is set up; a drive's ground truth
     inside the working folder only; no URL or machine path ever."""
@@ -1385,6 +1421,8 @@ def test_assistant_reads_round8(gt_drive, tmp_path):
     assert 'error' in json.loads(T.run(tc, 'get_ground_truth', {'run': 'proj'})[0])               # no ground truth
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_experiments_detection_responses_drive_carla_per_point(gt_drive, tmp_path, monkeypatch):
     """detection.recall and detection.rig_recall: in the catalogue with their parameters, CARLA-backed (an
     experiment's estimate states their measured cost instead of driving CARLA); without the model each point says why;
@@ -1456,6 +1494,8 @@ def test_experiments_detection_responses_drive_carla_per_point(gt_drive, tmp_pat
     assert len(drives) == 2 and np.allclose(res2.Y, 100.0)
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_round8_hooks_carla_guards_and_live_drift(app, win, gt_drive, tmp_path, monkeypatch):
     """The CARLA page embeds the live rig panel (Simulate ▸ CARLA live rig shows it); the critical-targets page opens
     Critical targets in CARLA; after a run with ground truth the CARLA page opens it in Detection quality; one CARLA
@@ -1573,6 +1613,8 @@ def test_round8_hooks_carla_guards_and_live_drift(app, win, gt_drive, tmp_path, 
     settle(app, win)
 
 
+@pytest.mark.gui
+@pytest.mark.release
 def test_format_page_and_docs_name_round8():
     """docs/project-format.md names every key of the new settings; docs/command-line.md and docs.html name every new batch flag
     and exit codes 8 and 9."""

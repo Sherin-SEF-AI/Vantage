@@ -4,7 +4,13 @@
 A window that lets Claude in (Preferences ▸ General ▸ Claude, on by default) listens on 127.0.0.1 only and writes
 <config>/mcp/<pid>.json (readable by the user alone) with its port and a random token; every request carries the
 token. Without a window, FileSession opens the .vantage file, analyses it as the app does, applies each change as an
-undoable step and saves it, after copying the file as it was to <name>.vantage.bak the first time."""
+undoable step and saves it, after copying the file as it was to <name>.vantage.bak the first time.
+
+Where a path argument may point (docs/security.md): inside the folders of mcp_roots() only: the user's home and the
+system's temporary folder by default, or the folders of VANTAGE_MCP_ROOTS / `vantage --mcp --root DIR` when given,
+plus the folder of the project being worked on. resolve_in_roots() follows symbolic links first (os.path.realpath),
+so a link inside an allowed folder cannot lead out of it. On a file the tools check here (service.confine); for a
+window the MCP process checks before it passes the call on (LiveLink.call)."""
 from __future__ import annotations
 
 import copy
@@ -15,13 +21,90 @@ import socket
 import itertools
 import threading
 import sys
+import tempfile
 import time
 
 from ..assistant.secrets import config_dir
 
+ROOTS_ENV = 'VANTAGE_MCP_ROOTS'
+_EXTRA_ROOTS = []                 # folders the user named when starting the server (the folder of --mcp-project)
+
+
+class PathRefused(ValueError):
+    """A path argument that points outside the folders Claude may use, or that does not exist when it must."""
+
+
+def allow_root(folder: str):
+    """One more allowed folder for this process: what the user named on the server's command line."""
+    if folder:
+        r = os.path.realpath(os.path.abspath(os.path.expanduser(str(folder))))
+        if r not in _EXTRA_ROOTS:
+            _EXTRA_ROOTS.append(r)
+
+
+def mcp_roots() -> list:
+    """The folders an MCP path argument may point into, as real paths: VANTAGE_MCP_ROOTS (separated like PATH) when
+    set, else the user's home and the system's temporary folder; and what allow_root() added."""
+    env = os.environ.get(ROOTS_ENV, '')
+    named = [r for r in env.split(os.pathsep) if r.strip()]
+    out = []
+    for r in (named or [os.path.expanduser('~'), tempfile.gettempdir()]) + _EXTRA_ROOTS:
+        r = os.path.realpath(os.path.abspath(os.path.expanduser(r.strip())))
+        if r not in out:
+            out.append(r)
+    return out
+
+
+def resolve_in_roots(path, roots=None, must_exist=False) -> str:
+    """The real path of path (~ expanded, symbolic links followed) when it lies inside one of roots (default
+    mcp_roots()); PathRefused otherwise, or when must_exist and nothing is there. Use the returned path, not the
+    one given: it is the one that was checked."""
+    try:
+        p = os.path.realpath(os.path.abspath(os.path.expanduser(str(path))))
+    except (ValueError, OSError):
+        raise PathRefused(f'{str(path)[:200]!r} is not a path') from None
+    rs = mcp_roots() if roots is None else [os.path.realpath(os.path.abspath(str(r))) for r in roots if r]
+    for r in rs:
+        try:
+            if os.path.commonpath([p, r]) == r:
+                break
+        except ValueError:                           # another drive
+            continue
+    else:
+        raise PathRefused(f'{path} is outside the folders Claude may use here ({", ".join(rs) or "none"}): the user '
+                          f'allows another with `vantage --mcp --root DIR` or {ROOTS_ENV}')
+    if must_exist and not os.path.exists(p):
+        raise PathRefused(f'{path} does not exist')
+    return p
+
+
+def save_target(path: str, live: bool = False) -> str:
+    """The file or folder save_project writes for path: a name without .vantage gets it (in the window always; on a
+    file a .vantage.d project folder is kept), before the path is checked, so the check is of what is written."""
+    from ..core import project_dir as PD
+    path = os.path.abspath(os.path.expanduser(str(path)))
+    if not path.lower().endswith('.vantage') and (live or not PD.wants_dir(path)):
+        path += '.vantage'
+    return path
+
 
 def bridge_dir() -> str:
     return os.path.join(config_dir(), 'mcp')
+
+
+def consent():
+    """What a client may use here, as the user chose it (vantage.mcp.consent.consent): a Consent with read_only,
+    allow (groups; None = every group) and deny (tools and groups). The stored choice lives beside this folder, in
+    <settings>/mcp-consent.json, and the window holds it for every call made in it."""
+    from . import consent as CN
+    return CN.consent()
+
+
+def set_consent(**kw):
+    """Store the user's choice: set_consent(read_only=bool, allow=[groups] | None, deny=[tools and groups]); a field
+    left out stays as it is. Returns what is stored now (vantage.mcp.consent.set_consent)."""
+    from . import consent as CN
+    return CN.set_consent(**kw)
 
 
 def _alive(pid: int) -> bool:
@@ -141,10 +224,20 @@ class LiveLink:
         return doc.get('result') or {}
 
     def call(self, name, args, cancel=None) -> dict:
-        """A tool call in the window; cancel (a threading.Event) set while it runs is passed on to the window."""
+        """A tool call in the window; cancel (a threading.Event) set while it runs is passed on to the window. Path
+        arguments are checked here first (the allowed folders are this process's: its --root flags and environment)
+        and go on as the real paths that were checked."""
+        from . import service as SV
+        try:
+            args = SV.confine(name, args or {}, self.roots(), live=True)
+        except PathRefused as e:                     # an answer, not a lost window: the link stays
+            return SV.text({'error': str(e)}, True)
         cid = f'{os.getpid()}-{next(_CALLS)}'          # unique at the window: this process and its count
+        # the allowed folders go with the call: a path the window chooses itself (an export or a render with no
+        # path given) is checked against them there, as the paths given were checked here
+        roots = self.roots()
         if cancel is None:
-            return self.request('call', name=name, args=args or {}, call_id=cid)
+            return self.request('call', name=name, args=args or {}, call_id=cid, roots=roots)
         stop = threading.Event()
 
         def watch():
@@ -163,9 +256,14 @@ class LiveLink:
         th = threading.Thread(target=watch, daemon=True)
         th.start()
         try:
-            return self.request('call', name=name, args=args or {}, call_id=cid)
+            return self.request('call', name=name, args=args or {}, call_id=cid, roots=roots)
         finally:
             stop.set()
+
+    def roots(self) -> list:
+        """The allowed folders for this window's calls: mcp_roots() and the folder of the project open in it."""
+        path = str((getattr(self, 'info', None) or {}).get('path') or '')
+        return mcp_roots() + ([os.path.dirname(os.path.realpath(path))] if path else [])
 
     def revision(self):
         """(project path, a number that changes with every change to the project) for resource subscriptions."""
@@ -203,7 +301,10 @@ class FileSession:
         from ..core import samples
         from ..core.project import Project
         if path:
-            path = os.path.abspath(os.path.expanduser(path))
+            try:
+                path = resolve_in_roots(path)       # the real path, inside the allowed folders
+            except PathRefused as e:
+                return {'error': str(e)}
             from ..core import project_dir as PD
             if not (path.lower().endswith('.vantage') and os.path.isfile(path)) and not PD.is_project_dir(path):
                 return {'error': f'{path} is not a .vantage project file or a project folder'}
@@ -246,6 +347,11 @@ class FileSession:
 
     def where(self) -> str:
         return f'project file {self.p.path}' if self.p is not None and self.p.path else 'an unsaved project in memory'
+
+    def roots(self) -> list:
+        """The allowed folders for this session's path arguments: mcp_roots() and the open project's own folder."""
+        path = self.p.path if self.p is not None else ''
+        return mcp_roots() + ([os.path.dirname(os.path.realpath(path))] if path else [])
 
     def unsaved(self) -> bool:
         return self._dirty
@@ -345,9 +451,10 @@ class FileSession:
         self._need()
         if path:
             from ..core import project_dir as PD
-            path = os.path.abspath(os.path.expanduser(path))
-            if not PD.wants_dir(path) and not path.lower().endswith('.vantage'):
-                path += '.vantage'
+            try:
+                path = resolve_in_roots(save_target(path), self.roots())
+            except PathRefused as e:
+                return f'not saved: {e}'
             if any(same_file(w.get('path', ''), path) for w in windows()):
                 return f'{os.path.basename(path)} is open in a Vantage window: not overwritten'
             os.makedirs(os.path.dirname(path), exist_ok=True)        # a new folder for it, as a save dialog would

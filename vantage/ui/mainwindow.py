@@ -1,6 +1,7 @@
 """Main window: menus, toolbar, docks, status bar, workspaces and background jobs."""
 from __future__ import annotations
 
+import logging
 import importlib
 import json
 import math
@@ -21,8 +22,9 @@ from ..core.project import Project, Variant, FRAME_PRESETS, MAX_CAMERAS, new_uid
 from ..core import samples
 from . import icons, ops
 from .context import AppContext, OVERLAYS, HEATMAPS, TOOLS
+from .jobs import JobManager
 from .stitchedview import StitchedController
-from .store import ProjectStore
+from .store import ProjectStore, needs_coverage, _silencer
 from .theme import THEME, mono, sans, STATUS
 from .widgets import DockTitle, SegmentedControl, tool_button, label, button, hline
 from .viewarea import ViewArea
@@ -32,12 +34,15 @@ from .bottom.panels import CameraDock, BottomPanel
 
 
 class JobSignals(QObject):
+    """The jobs that have a kind, announced by it (the tolerance page listens): what MainWindow.jobs was before the
+    JobManager (ui/jobs.py), kept for the code written against it."""
     progress = pyqtSignal(str, float, str)
     done = pyqtSignal(str, object)
     failed = pyqtSignal(str, str)
 
 
 JOB_LABEL_W = 420           # px: the status bar's job label, cut in the middle past this
+JOB_LABEL_W_COMPACT = 200   # … in the compact layout (ui/compact.py)
 
 # page name -> (module in ui/workspaces, class): built on first use
 PAGE_CLASSES = {
@@ -66,13 +71,22 @@ PAGE_CLASSES = {
 }
 from .pages17 import PAGES as _PAGES17                     # noqa: E402  (round 17's pages, one table)
 PAGE_CLASSES.update({p['key']: (p['module'], p['cls']) for p in _PAGES17})
+from .pages18 import PAGES as _PAGES18                     # noqa: E402  (round 18's pages, one table)
+PAGE_CLASSES.update({p['key']: (p['module'], p['cls']) for p in _PAGES18})
+from .pages19 import PAGES as _PAGES19                     # noqa: E402  (round 19's pages, one table)
+PAGE_CLASSES.update({p['key']: (p['module'], p['cls']) for p in _PAGES19})
 NEW_MENUS17 = {'Embedded': 'Simulate'}                    # round 17's new top-level menus: the menu each follows
+# pages of the window itself, not of one study (module in ui/, class): built on first use like the others, but not
+# in PAGE_CLASSES (the page guide, the study registry and the packaging check walk that table for study pages)
+WINDOW_PAGES = {'dashboard': ('dashboard', 'DashboardPage')}
 
 
 class MainWindow(QMainWindow):
     def __init__(self, project: Project, soft_3d=False):
         super().__init__()
         self.soft_3d = soft_3d
+        self._torn_down = False
+        self._last_rites = []                                 # what a window deleted outright still stops (teardown)
         self.store = ProjectStore(project)
         self.ctx = AppContext(self.store)
         self.ctx.window = self
@@ -86,11 +100,13 @@ class MainWindow(QMainWindow):
         self.actions_by_id: dict[str, QAction] = {}
         self.palette_extra = []
         self._photo_cache = {}
-        self._jobs = {}
-        self.jobs = JobSignals()
-        self.jobs.progress.connect(self._job_progress)
-        self.jobs.done.connect(self._job_done)
-        self.jobs.failed.connect(self._job_failed)
+        self.jobman = JobManager(self.store, self)            # every background job of this window (ui/jobs.py)
+        self.jobman.changed.connect(self._jobs_changed)
+        self.jobs = JobSignals(self)                          # … and the older per-kind announcements of them
+        self._study_runner = None                             # ui.dashboard.StudyRunner, made when first asked for
+        self.job_centre = None                                # ui.jobcentre.JobCentre, built when first opened
+        self.tour = None                                      # ui.tour.Tour, made when first shown
+        self.compact = None                                   # ui.compact.CompactLayout (after the docks and bars)
         self._maximised_state = None
         self.setWindowTitle('Vantage')
         self.setAcceptDrops(True)
@@ -105,9 +121,26 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._build_toolbar()
         self._build_statusbar()
+        from .compact import CompactLayout
+        self.compact = CompactLayout(self)                    # the small-screen layout (View ▸ Compact layout)
+        self._sync_compact_menu()
         self._wire()
         self.set_project_meta()
+        # the context and the store belong to the window and go with it, after its widgets (children are deleted in
+        # the order they were given): nothing of the window ever looks at a store that is already gone
+        self.ctx.setParent(self)
+        self.store.setParent(self)
+        # … and what is not a child of the window (the automation's command, the MCP bridge, the analysis) is
+        # stopped even when the window is deleted without close() or deleteLater()
+        self._last_rites += [self.ctx.automation.shutdown, self.ctx.mcp.stop, _silencer(self.ctx.analysis)]
+        self.destroyed.connect(_teardown_of(self._last_rites))
         QTimer.singleShot(0, self._first_run)
+
+    @property
+    def _jobs(self) -> dict:
+        """{kind: job} of the running and queued jobs that have a kind; a job reads like the dict it used to be
+        (job['cancel'] is its threading.Event, job['state'] = (kind, fraction, text), job.get('title'))."""
+        return self.jobman.kinds()
 
     # ------------------------------------------------------------------ layout
     def _build_central(self):
@@ -122,8 +155,12 @@ class MainWindow(QMainWindow):
     def page(self, name):
         if name in self._page_widgets:
             return self._page_widgets[name]
-        mod, cls = PAGE_CLASSES[name]
-        w = getattr(importlib.import_module(f'.workspaces.{mod}', __package__), cls)(self.ctx)
+        if name in WINDOW_PAGES:
+            mod, cls = WINDOW_PAGES[name]
+            w = getattr(importlib.import_module(f'.{mod}', __package__), cls)(self.ctx)
+        else:
+            mod, cls = PAGE_CLASSES[name]
+            w = getattr(importlib.import_module(f'.workspaces.{mod}', __package__), cls)(self.ctx)
         self.pages.addWidget(w)
         self._page_widgets[name] = w
         return w
@@ -191,8 +228,11 @@ class MainWindow(QMainWindow):
         if name == prev:
             return
         w = self.page(name)
-        w.setMinimumSize(0, 0)
-        w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        if not getattr(w, 'honest_size', False):
+            # a page not yet built on ui.pagebase.PageBase: squeezed to whatever the window gives it (its layout can
+            # then go below its minimum); a PageBase page scrolls instead and keeps its own size policy
+            w.setMinimumSize(0, 0)
+            w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.pages.setCurrentWidget(w)
         want = self.PAGE_DOCKS.get(name, ())
         for k, d in self.docks.items():
@@ -264,8 +304,10 @@ class MainWindow(QMainWindow):
 
     def _restore_dock_sizes(self):
         vis = [k for k in ('outliner', 'inspector') if self.docks[k].isVisible()]
+        left, right = self.compact.dock_widths() if self.compact is not None else (250, 312)
         if vis:
-            self.resizeDocks([self.docks[k] for k in vis], [250 if k == 'outliner' else 312 for k in vis], Qt.Orientation.Horizontal)
+            self.resizeDocks([self.docks[k] for k in vis], [left if k == 'outliner' else right for k in vis],
+                             Qt.Orientation.Horizontal)
 
     def set_dock_count(self, key, text):
         d = self.docks.get(key)
@@ -295,15 +337,21 @@ class MainWindow(QMainWindow):
         self.actions_by_id[aid] = a
         return a
 
-    def _undo_texts(self, *_):
+    def _step_text(self, aid, word, text):
         """Edit ▸ Undo and Redo say which step they take back or redo (a change Claude made over MCP reads
-        "Undo Claude · camera F: x 3.23 → 3.26"); plain Undo and Redo when there is none."""
-        st = self.store.undo
-        for aid, word, text in (('undo', 'Undo', st.undoText()), ('redo', 'Redo', st.redoText())):
-            a = self.actions_by_id.get(aid)
-            if a is not None:
-                t = ' '.join(str(text or '').split())
-                a.setText(f'{word} {t[:57] + "…" if len(t) > 58 else t}' if t else word)
+        "Undo Claude · camera F: x 3.23 → 3.26"); plain Undo and Redo when there is none. The text comes with the
+        signal: the undo stack is never asked (it announces its last change while it is being destroyed)."""
+        a = self.actions_by_id.get(aid)
+        if a is None or self._torn_down or sip.isdeleted(a):
+            return
+        t = ' '.join(str(text or '').split())
+        a.setText(f'{word} {t[:57] + "…" if len(t) > 58 else t}' if t else word)
+
+    def _undo_text_changed(self, text=''):
+        self._step_text('undo', 'Undo', text)
+
+    def _redo_text_changed(self, text=''):
+        self._step_text('redo', 'Redo', text)
 
     def _build_actions(self):
         A = self.act
@@ -333,8 +381,8 @@ class MainWindow(QMainWindow):
         # edit
         A('undo', 'Undo', st.undo.undo, 'Ctrl+Z', 'undo', category='Edit')
         A('redo', 'Redo', st.undo.redo, 'Ctrl+Shift+Z', 'redo', category='Edit')
-        st.undo.undoTextChanged.connect(self._undo_texts)     # Edit ▸ Undo names the step ("Undo Claude · …")
-        st.undo.redoTextChanged.connect(self._undo_texts)
+        st.undo.undoTextChanged.connect(self._undo_text_changed)     # Edit ▸ Undo names the step ("Undo Claude …")
+        st.undo.redoTextChanged.connect(self._redo_text_changed)
         A('duplicate', 'Duplicate', lambda: ops.duplicate_cameras(c, list(st.sel_cams)), 'Ctrl+D', 'copy', category='Edit')
         A('delete', 'Delete', self.delete_selection, 'Del', 'trash', category='Edit')
         A('mirror', 'Mirror to other side', lambda: ops.mirror_to_other_side(c, list(st.sel_cams)), 'Ctrl+M', 'mirror', category='Edit')
@@ -428,6 +476,15 @@ class MainWindow(QMainWindow):
             g7.addAction(a)
             a.triggered.connect(lambda _=False, k=k: self.set_theme(k))
         A('maximise', 'Maximise viewport', self.toggle_maximise, 'Ctrl+Space', 'maximise', category='View')
+        from .compact import MODE_TEXT
+        g11 = QActionGroup(self)
+        for k, t in MODE_TEXT.items():
+            a = A(f'compact_{k}', t, None, None, None, True, 'View ▸ Compact layout',
+                  tip={'auto': 'Compact when the window is smaller than 1280 × 720',
+                       'on': 'The side panels as tabs, the analysis panels as a row of tabs, a shorter toolbar',
+                       'off': 'The full layout at any size'}[k])
+            g11.addAction(a)
+            a.triggered.connect(lambda _=False, k=k: self.set_compact_mode(k))
         # tools
         g8 = QActionGroup(self)
         for key, text, ic, sc in TOOLS:
@@ -645,7 +702,14 @@ class MainWindow(QMainWindow):
           tip='Every vehicle\'s sensors over time: drift with its uncertainty, the date each will leave its limit, '
               'knocks, watch folders and the measured drift as tolerance inputs')
         A('lens_calib', 'Lens calibration…', self.lens_calibration, 'Ctrl+Shift+L', 'lens', category='Calibrate')
+        A('pan_calib', 'Lens calibration from a pan…', self.pan_calibration, None, 'camera-wide', category='Calibrate',
+          tip='A camera\'s own lens model without a board: turn it slowly at scenery 30 m or more away')
         A('calib_import', 'Import unit calibrations…', self.import_calibrations, None, 'file', category='Calibrate')
+        A('calib_stitcher', 'Import lenses from a 360 stitcher…', self.import_stitcher, None, 'import',
+          category='Calibrate', tip='Each image\'s lens from a Hugin (.pto) or PTGui (.pts) project as a unit '
+                                    'calibration, with the stitcher\'s angles between the cameras against the plan')
+        A('exp_camera_labels', 'Camera labels…', self.camera_labels, None, None, category='Export',
+          tip='A label per camera (tag, lens, port, unit id, QR code) to print in place of serial numbers')
         A('calib_export', 'Export unit calibrations…', self.export_calibrations, None, 'export', category='Calibrate')
         A('calib_clear', 'Clear unit calibration', self.clear_calibration, None, None, category='Calibrate')
         # simulate
@@ -731,6 +795,11 @@ class MainWindow(QMainWindow):
         A('ws_save', 'Save current…', self.save_workspace, None, None, category='Window ▸ Workspaces')
         A('ws_reset', 'Reset layout', lambda: self.workspace('placement'), None, None, category='Window')
         A('copilot_plans', 'Copilot plans…', self.show_copilot_plans, None, None, category='Window')
+        A('dashboard', 'Studies…', self.show_dashboard, 'Ctrl+Shift+D', 'checklist', category='Window',
+          tip='Every study and whether its result is of the design as it is now: what is out of date, what needs '
+              'you, and Run for the rest')
+        A('job_centre', 'Jobs', self.toggle_job_centre, 'Ctrl+Shift+J', 'history', category='Window',
+          tip='Running, queued and recent background jobs: progress, Cancel, and a failed job\'s error')
         # help
         A('shortcuts', 'Keyboard shortcuts', self.shortcuts, '?', 'keyboard', category='Help')
         A('help_frames', 'Coordinate frames', lambda: self.help_topic('frames'), None, 'axes', category='Help')
@@ -738,8 +807,11 @@ class MainWindow(QMainWindow):
         A('validate_models', 'Validate the models…', self.validate_models, None, 'checklist', category='Help',
           tip='Check every model against independent references (closed forms, OpenCV, ITU-R tables, published '
               'examples, exact ray casting, Monte Carlo) and open the report')
+        A('tour', 'Show the tour', self.start_tour, None, 'play', category='Help',
+          tip='Six steps round the window: the pages, Run and the out-of-date mark, Issues, Studies, the assistant '
+              'and the exports')
         A('about', 'About Vantage', self.about, None, 'app', category='Help')
-        for pg in _PAGES17:                                # round 17's pages (ui/pages17.py)
+        for pg in _PAGES17 + _PAGES18 + _PAGES19:          # round 17-19's pages (ui/pages17.py … pages19.py)
             A(pg['key'], pg['text'], lambda k=pg['key']: self.set_page(k), None, pg.get('icon'),
               category=pg['menu'], tip=pg.get('tip', ''))
 
@@ -818,6 +890,7 @@ class MainWindow(QMainWindow):
         sub(v, 'Units', ['units_m', 'units_mm'])
         sub(v, 'Coordinate frame', [f'frame_{k}' for k in FRAME_PRESETS])
         sub(v, 'Theme', ['theme_dark', 'theme_light', 'theme_system'])
+        sub(v, 'Compact layout', ['compact_auto', 'compact_on', 'compact_off'])
         v.addSeparator()
         v.addAction(a['maximise'])
         ve = menu('Vehicle')
@@ -855,6 +928,8 @@ class MainWindow(QMainWindow):
         an = menu('Analysis')
         an.addActions([a['run'], a['live'], a['housings']])
         an.addSeparator()
+        an.addAction(a['dashboard'])
+        an.addSeparator()
         an.addAction(a['roi'])
         sub(an, 'Ground resolution', ['res_5', 'res_2', 'res_1'])
         sub(an, 'Obstacles', ['obs_ground', 'obs_pole05', 'obs_pole10', 'obs_child', '-', 'obs_add'])
@@ -876,7 +951,8 @@ class MainWindow(QMainWindow):
         sub(cb, 'Add target', ['target_checkerboard', 'target_charuco', 'target_aprilgrid'])
         cb.addActions([a['target_auto'], a['target_check'], a['target_export'], a['observability']])
         cb.addSeparator()
-        cb.addActions([a['lens_calib'], a['calib_import'], a['calib_export'], a['calib_clear']])
+        cb.addActions([a['lens_calib'], a['pan_calib'], a['calib_import'], a['calib_stitcher'], a['calib_export'],
+                       a['calib_clear']])
         cb.addSeparator()
         cb.addActions([a['install_guide'], a['install'], a['lidar_calib'], a['live_rig'], a['calib_coach'], a['drive_log'], a['asbuilt'],
                        a['online_calib'], a['fleet'], a['fleet_twin']])
@@ -890,7 +966,7 @@ class MainWindow(QMainWindow):
         ex = menu('Export')
         ex.addAction(a['export'])
         ex.addSeparator()
-        ex.addActions([a['exp_mount_sheet_pdf'], a['exp_report_html'], a['exp_report_pdf']])
+        ex.addActions([a['exp_mount_sheet_pdf'], a['exp_report_html'], a['exp_report_pdf'], a['exp_camera_labels']])
         sub(ex, 'Extrinsics', ['exp_extrinsics_json', 'exp_extrinsics_yaml', 'exp_extrinsics_csv'])
         ex.addActions([a['exp_opencv_yaml'], a['exp_ros2'], a['exp_jetson']])
         sub(ex, 'Images', ['exp_img_viewport', 'exp_img_bev', 'exp_img_cams'])
@@ -907,7 +983,7 @@ class MainWindow(QMainWindow):
         self.win_menu = w
         w.aboutToShow.connect(self._fill_window_menu)
         h = menu('Help')
-        h.addActions([a['shortcuts'], a['help_frames'], a['help_lens']])
+        h.addActions([a['tour'], a['shortcuts'], a['help_frames'], a['help_lens']])
         h.addSeparator()
         h.addAction(a['validate_models'])
         h.addSeparator()
@@ -933,6 +1009,17 @@ class MainWindow(QMainWindow):
                 else:
                     m.addSeparator()
                     m.addActions(acts)
+        for pg in _PAGES18 + _PAGES19:                     # round 18's and 19's pages: each after its action
+            m, act = menus.get(pg['menu']), a[pg['key']]
+            if m is None:
+                continue
+            acts = m.actions()
+            prev = a.get(pg.get('after'))
+            nxt = acts[acts.index(prev) + 1] if prev in acts and acts.index(prev) + 1 < len(acts) else None
+            if nxt is not None:
+                m.insertAction(nxt, act)
+            else:
+                m.addAction(act)
         corner = QWidget()
         cl = QHBoxLayout(corner)
         cl.setContentsMargins(0, 0, 10, 0)
@@ -1042,7 +1129,7 @@ class MainWindow(QMainWindow):
         hint = QAction('Ctrl K', self.search)
         self.search.setToolTip('Command palette  Ctrl+K')
         self.search.installEventFilter(self)
-        tb.addWidget(self.search)
+        self._search_action = tb.addWidget(self.search)     # (the compact layout hides it: Ctrl+K stays)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
         self.toolbar = tb
         # 2 px progress line under the toolbar
@@ -1113,6 +1200,8 @@ class MainWindow(QMainWindow):
             sb.addWidget(sep)
         self.job_label = QLabel('')
         self.job_label.setMaximumWidth(JOB_LABEL_W + 8)
+        self.job_label.setCursor(Qt.CursorShape.PointingHandCursor)      # a click opens the job centre
+        self.job_label.installEventFilter(self)
         self.job_bar = QProgressBar()
         self.job_bar.setProperty('inline', True)
         self.job_bar.setFixedWidth(120)
@@ -1128,12 +1217,34 @@ class MainWindow(QMainWindow):
         self.time_label = QLabel('')
         self.time_label.setFont(mono(11))
         sb.addPermanentWidget(self.time_label)
+        # the study dashboard and the job centre, one click away on every page
+        self.studies_btn = QToolButton()
+        self.studies_btn.setText('Studies')
+        self.studies_btn.setIcon(icons.icon('checklist', 12))
+        self.studies_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.studies_btn.setToolTip('Studies\nWhat is out of date, what needs you, and Run for the rest  Ctrl+Shift+D')
+        self.studies_btn.clicked.connect(self.show_dashboard)
+        self.jobs_btn = QToolButton()
+        self.jobs_btn.setText('Jobs')
+        self.jobs_btn.setIcon(icons.icon('history', 12))
+        self.jobs_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.jobs_btn.setToolTip('Jobs\nRunning, queued and recent background jobs  Ctrl+Shift+J')
+        self.jobs_btn.clicked.connect(self.toggle_job_centre)
+        sb.addPermanentWidget(self.studies_btn)
+        sb.addPermanentWidget(self.jobs_btn)
+        self._studies_timer = QTimer(self)              # the Studies button's count, a moment after the last change
+        self._studies_timer.setSingleShot(True)
+        self._studies_timer.setInterval(800)
+        self._studies_timer.timeout.connect(self._count_studies)
         self.msg_label = QLabel('')
         sb.insertWidget(0, self.msg_label)
         self.msg_label.hide()
         self._msg_timer = QTimer(self)
         self._msg_timer.setSingleShot(True)
-        self._msg_timer.timeout.connect(lambda: self.msg_label.hide())
+        self._msg_timer.timeout.connect(self.msg_label.hide)
+        self._job_timer = QTimer(self)                  # while jobs run: a quiet one is listed once it has lasted
+        self._job_timer.setInterval(500)
+        self._job_timer.timeout.connect(self._jobs_changed)
 
     def open_parking(self):
         """Camera ▸ Parking guidelines…: the overlay on (View ▸ Overlays, Alt+G) and the camera views open with the
@@ -1153,23 +1264,20 @@ class MainWindow(QMainWindow):
         pg.wtabs.setCurrentIndex(0)
         pg.cond.setFocus()
 
-    def _on_undo_index(self, *_):
-        a = self.ctx.analysis
-        if not sip.isdeleted(a.timer):          # at exit the stack can outlive the analysis' timer
-            a.request()
-
     def _wire(self):
+        # bound slots only: each is disconnected when the window is deleted (a lambda would keep firing into it).
+        # The analysis is asked for by _on_changed alone: every step of the undo stack (a new edit, undo, redo, a
+        # jump in the history) announces the sections it changed, so the stack's index is not listened to
         st = self.store
         c = self.ctx
         st.changed.connect(self._on_changed)
         st.project_replaced.connect(self._on_project_replaced)
         st.selection_changed.connect(self._on_selection)
-        st.dirty_changed.connect(lambda d: self.set_project_meta())
-        st.undo.indexChanged.connect(self._on_undo_index)  # a bound slot: disconnected when the window is deleted
+        st.dirty_changed.connect(self._on_dirty)
         c.analysis.started.connect(self._on_analysis_started)
         c.analysis.finished.connect(self._on_analysis_done)
-        c.analysis.stale_changed.connect(lambda s: self._update_state())
-        c.analysis.failed.connect(lambda m: (self.msg(f'Analysis failed: {m.splitlines()[0]}', 8000), print(m)))
+        c.analysis.stale_changed.connect(self._on_analysis_stale)
+        c.analysis.failed.connect(self._on_analysis_failed)
         c.cursor_world.connect(self._cursor)
         c.message.connect(self.msg)
         c.tool_changed.connect(self._sync_tool)
@@ -1178,6 +1286,16 @@ class MainWindow(QMainWindow):
 
     def _theme_changed(self, *_):
         self._retheme()
+
+    def _on_dirty(self, *_):
+        self.set_project_meta()
+
+    def _on_analysis_stale(self, *_):
+        self._update_state()
+
+    def _on_analysis_failed(self, m):
+        self.msg(f'Analysis failed: {m.splitlines()[0]}', 8000)
+        print(m)
 
     def _first_run(self):
         self._fill_variant_combo()
@@ -1198,11 +1316,18 @@ class MainWindow(QMainWindow):
         if obj is self.search and e.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.FocusIn):
             QTimer.singleShot(0, lambda: (self.search.clearFocus(), self.command_palette()))
             return True
+        if obj is getattr(self, 'job_label', None) and e.type() == QEvent.Type.MouseButtonRelease:
+            self.show_job_centre()
+            return True
         return super().eventFilter(obj, e)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._place_progress()
+        if self.job_centre is not None and self.job_centre.isVisible():
+            self.job_centre.place()
+        if self.compact is not None:
+            self.compact.later()                    # the compact layout follows the window's size (when automatic)
 
     def dragEnterEvent(self, e):
         from ..core.loaders import SUPPORTED_EXTS
@@ -1252,24 +1377,169 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
         self.ctx.settings.setValue('window/state', self.saveState())
-        self.cancel_jobs()
-        self.ctx.automation.shutdown()              # never leave the user's command running
-        self.ctx.mcp.stop()                         # Claude's calls go to the file (or another window) from now on
-        self.terminal_panel.shutdown()              # the shell and what runs in it end with the window
-        if 'install' in self._page_widgets:
-            self._page_widgets['install'].stop_live()
-        if 'rig' in self._page_widgets:
-            self._page_widgets['rig'].stop()
-        if 'guide' in self._page_widgets:
-            self._page_widgets['guide'].stop()
-        # the undo stack and analysis keep emitting while child widgets are torn down
-        for obj in (self.store.undo, self.store, self.ctx.analysis, self.ctx):
-            obj.blockSignals(True)
+        self.teardown()
         e.accept()
+
+    def deleteLater(self):
+        """The window is on its way out without close() (the self-test, the tests): everything stops now; the delete
+        itself waits for the event loop, as ever."""
+        self.teardown()
+        super().deleteLater()
+
+    def teardown(self):
+        """Everything that must stop before the window's widgets go, once: from closeEvent and from deleteLater().
+        After it nothing is announced to the window any more: the jobs are told to stop and deliver nothing, the
+        pages built on PageBase drop their connections, and the store, its undo stack, the analysis and the context
+        are silent. (A window deleted outright gets neither call; its destroyed signal then stops what is not its
+        child, see _teardown_of, and the store silences its undo stack by itself.)"""
+        if self._torn_down:
+            return
+        self._torn_down = True
+        del self._last_rites[:]                     # all of it is done here
+        steps = [self._window_parts_shutdown,
+                 self.jobman.shutdown,
+                 self.ctx.automation.shutdown,      # never leave the user's command running
+                 self.ctx.mcp.stop,                 # Claude's calls go to the file (or another window) from now on
+                 self.terminal_panel.shutdown]      # the shell and what runs in it end with the window
+        for name, stop in (('install', 'stop_live'), ('rig', 'stop'), ('guide', 'stop')):
+            if name in self._page_widgets:
+                steps.append(getattr(self._page_widgets[name], stop))
+        # every page that has a shutdown(): the ones built on PageBase, and a plain page that starts jobs or
+        # threads of its own and stops them there (its callbacks must not fire into widgets that are going)
+        steps += [w.shutdown for w in self._page_widgets.values() if callable(getattr(w, 'shutdown', None))]
+        for step in steps:
+            try:
+                step()
+            except Exception:                       # noqa: BLE001 — one part failing must not keep the rest running
+                traceback.print_exc()
+        # the undo stack and the analysis would keep announcing while the child widgets are torn down
+        self.store.teardown()
+        for obj in (self.ctx.analysis, self.ctx):
+            obj.blockSignals(True)
+
+    def _window_parts_shutdown(self):
+        """The study runner, the job centre and the Studies count stop with the window."""
+        self._studies_timer.stop()
+        if self.tour is not None:
+            self.tour.close()
+        if self._study_runner is not None:
+            self._study_runner.shutdown()
+        if self.job_centre is not None:
+            self.job_centre.shutdown()
+
+    # ------------------------------------------------------------------ studies and jobs
+    @property
+    def study_runner(self):
+        """What starts the studies the dashboard is asked to run (ui.dashboard.StudyRunner), made on first use."""
+        if self._study_runner is None:
+            from .dashboard import StudyRunner
+            self._study_runner = StudyRunner(self)
+        return self._study_runner
+
+    def show_dashboard(self):
+        """Window ▸ Studies… (the status bar's Studies button): the study dashboard. Opening it runs nothing."""
+        self.set_page('dashboard')
+        return self.page('dashboard')
+
+    def _count_studies(self):
+        """The Studies button says how many held results are out of date: read off the pages that are built on the
+        base (cheap: each compares its key), never computed. The dashboard itself counts every study."""
+        if self._torn_down or self.store.dragging:
+            return
+        from .pagebase import PageBase
+        stale = failed = 0
+        for w in self._page_widgets.values():
+            if isinstance(w, PageBase) and not w.busy:
+                try:
+                    old = w.stale() if callable(w.stale) else w.stale
+                except Exception:                   # noqa: BLE001 — a key that cannot be made counts as stale
+                    old = w.result is not None
+                stale += bool(old)
+                failed += bool(w.error)
+        self._studies_counted({'stale': stale, 'failed': failed})
+
+    def _studies_counted(self, c):
+        """The count on the Studies button (from _count_studies, or the dashboard's full list when it refreshes)."""
+        if self._torn_down:
+            return
+        bits = ([f'{c["stale"]} out of date'] if c.get('stale') else []) + \
+               ([f'{c["failed"]} ✕'] if c.get('failed') else [])           # (short: the status bar is crowded)
+        full = ([f'{c["stale"]} out of date'] if c.get('stale') else []) + \
+               ([f'{c["failed"]} failed'] if c.get('failed') else [])
+        btn = self.studies_btn
+        btn.setText('Studies' + (' · ' + ', '.join(bits) if bits else ''))
+        btn.setToolTip('Studies' + (': ' + ', '.join(full) if full else '') +
+                       '\nWhat is out of date, what needs you, and Run for the rest  Ctrl+Shift+D')
+        # the width its text needs, with the icon and the button's padding: the status bar squeezed a minimum taken from
+        # sizeHint alone and the text was elided in the middle ("Stud…iled")
+        need = btn.fontMetrics().horizontalAdvance(btn.text()) + btn.iconSize().width() + 24
+        btn.setMinimumWidth(max(btn.sizeHint().width(), need))
+
+    def show_job_centre(self):
+        """Window ▸ Jobs (the status bar's Jobs button, a click on the running job's text): the job centre."""
+        if self.job_centre is None:
+            from .jobcentre import JobCentre
+            self.job_centre = JobCentre(self)
+            self._style_job_centre()
+        self.job_centre.open()
+        return self.job_centre
+
+    def toggle_job_centre(self):
+        if self.job_centre is not None and self.job_centre.isVisible():
+            self.job_centre.hide()
+            return None
+        return self.show_job_centre()
+
+    # ------------------------------------------------------------------ compact layout and the tour
+    def set_compact_mode(self, mode):
+        """View ▸ Compact layout: 'auto' (below 1280 × 720), 'on' or 'off'; kept in the settings."""
+        self.compact.set_mode(mode)
+        self._sync_compact_menu()
+
+    def set_compact(self, on: bool):
+        """Compact on or off, whatever the window's size."""
+        self.set_compact_mode('on' if on else 'off')
+
+    def _sync_compact_menu(self):
+        a = self.actions_by_id.get(f'compact_{self.compact.mode}')
+        if a is not None and not a.isChecked():
+            a.setChecked(True)
+
+    def start_tour(self):
+        """Help ▸ Show the tour: the first-run tour (ui/tour.py), from its first step. Nothing waits on it."""
+        if self.tour is None:
+            from .tour import Tour
+            self.tour = Tour(self)
+        self.tour.start()
+        return self.tour
+
+    def offer_tour(self, delay_ms=700) -> bool:
+        """The app's first start: show the tour once the window is up, unless it has been seen (tour/seen in the
+        settings). Called by vantage.app only: a window built by a test, the self-test or a script never shows it."""
+        from .tour import seen
+        if seen(self.ctx.settings):
+            return False
+        QTimer.singleShot(delay_ms, self._offered_tour)
+        return True
+
+    def _offered_tour(self):
+        if not self._torn_down and not sip.isdeleted(self) and self.isVisible():
+            self.start_tour()
+
+    def _style_job_centre(self):
+        if self.job_centre is not None:
+            self.job_centre.setStyleSheet(f'QFrame#jobCentre {{ background: {THEME.tok["panel"]}; border: 1px solid '
+                                          f'{THEME.tok["strong"]}; border-radius: 6px; }}')
 
     # ------------------------------------------------------------------ state sync
     def _on_changed(self, sections):
-        self.ctx.analysis.request()
+        # the coverage analysis runs again only when one of its inputs changed (store.COVERAGE_SECTIONS); after any
+        # other change (a study's own settings, the ECU, the streams …) its result stands and only the Issues list,
+        # which reads every study, is collected again
+        if needs_coverage(sections):
+            self.ctx.analysis.request()
+        else:
+            self.ctx.analysis.request_issues()
         self.set_project_meta()
         if 'variants' in sections or 'variant' in sections:
             self._fill_variant_combo()
@@ -1277,6 +1547,7 @@ class MainWindow(QMainWindow):
             self._sync_frame()
         if 'analysis' in sections:
             self._sync_analysis_menu()
+        self._studies_timer.start()
 
     def _sync_analysis_menu(self):
         """Radio items that mirror project settings follow undo, redo and opening a project."""
@@ -1304,6 +1575,7 @@ class MainWindow(QMainWindow):
         self._sync_analysis_menu()
         self.ctx.analysis.result = None
         self.ctx.analysis.request(force=True)
+        self._studies_timer.start()
         QTimer.singleShot(50, self.viewarea.frame_all)
 
     def _on_selection(self):
@@ -1338,11 +1610,10 @@ class MainWindow(QMainWindow):
     def _update_state(self, running=False):
         live = self.store.project.analysis.live
         a = self.ctx.analysis
-        if self._jobs:
-            job = next(iter(self._jobs.values()))
-            kind, frac, text = job['state']
-            name = job.get('title') or kind.capitalize()
-            dot, txt, rest = STATUS['good'], 'Running', f'{name} {frac * 100:.0f} %'
+        jobs = self.jobman.shown()
+        if jobs:
+            job = jobs[0]
+            dot, txt, rest = STATUS['good'], 'Running', f'{job.title} {job.frac * 100:.0f} %'
         elif running:
             dot, txt, rest = STATUS['warning'], 'Analysing', ''
         elif a.stale:
@@ -1465,6 +1736,11 @@ class MainWindow(QMainWindow):
         self.frame_btn.setIcon(icons.icon('axes', 12))
         self._cycle_snap(init=True)
         self.overlay_button.setIcon(icons.icon('layers', 16))
+        self.studies_btn.setIcon(icons.icon('checklist', 12))
+        self.jobs_btn.setIcon(icons.icon('history', 12))
+        self._style_job_centre()
+        if self.tour is not None:
+            self.tour.card.restyle()
         self._update_state()
         self.update()
 
@@ -1708,7 +1984,7 @@ class MainWindow(QMainWindow):
         self._fill_lens_menu(lm, False)
         pm = m.addMenu('Assign GMSL port')
         p = st.project
-        for k in range(1, p.ecu.ports + 1):
+        for k in range(1, p.ecu.total_ports() + 1):
             other = next((x.tag for x in p.variant.cameras if x.port == k and x.uid != c.uid), '')
             act = pm.addAction(f'Port {k}' + (f' (swap with {other})' if other else ''), lambda k=k: ops.assign_port(self.ctx, c.uid, k))
             act.setCheckable(True)
@@ -1859,6 +2135,8 @@ class MainWindow(QMainWindow):
             w.addAction(title, lambda k=key: (self.docks['bottom'].show(), self.bottom.show_tab(k)))
         w.addAction(self.actions_by_id['copilot_plans'])
         w.addAction(self.actions_by_id['terminal'])
+        w.addSeparator()
+        w.addActions([self.actions_by_id['dashboard'], self.actions_by_id['job_centre']])
         w.addSeparator()
         ws = w.addMenu('Workspaces')
         ws.addActions([self.actions_by_id['ws_placement'], self.actions_by_id['ws_analysis'], self.actions_by_id['ws_review'],
@@ -2211,7 +2489,8 @@ class MainWindow(QMainWindow):
 
         def failed(message):
             QMessageBox.warning(self, 'Could not composite the drive', message.split('\n')[0])
-        return self.run_job('ego_composite', 'Compositing my body into the drive', work, done, failed)
+        # bound: done() edits the project, so a drive finished after another project was opened is dropped
+        return self.run_job('ego_composite', 'Compositing my body into the drive', work, done, failed, bound=True)
 
     def thumbnail_png(self) -> bytes:
         from .planview import PlanView
@@ -2227,7 +2506,8 @@ class MainWindow(QMainWindow):
             buf.open(QIODevice.OpenModeFlag.WriteOnly)
             img.save(buf, 'PNG')
             return bytes(buf.data())
-        except Exception:
+        except Exception:                       # noqa: BLE001 — the project is saved without a thumbnail: logged
+            logging.getLogger(__name__).warning('the project thumbnail could not be drawn', exc_info=True)
             return b''
 
     def save(self):
@@ -2349,7 +2629,6 @@ class MainWindow(QMainWindow):
     def download_vehicle_model(self, key, ask=True, done=None):
         """Download a library vehicle's 3D model from its publisher (after the user agrees to its licence and the
         download), then open it in the import wizard with the vehicle's stated dimensions for the spec check."""
-        import threading
         from ..core import vehicles as VL
         lv = VL.resolve(key)
         if lv is None or lv.model3d is None:
@@ -2364,34 +2643,26 @@ class MainWindow(QMainWindow):
                 f'{VL.cache_dir()} and opened in the import wizard.')
             if r != QMessageBox.StandardButton.Yes:
                 return
-        box = {}
+        def work(progress, cancel):
+            return VL.download_model(lv)
 
-        def run():
-            try:
-                box['path'] = VL.download_model(lv)
-            except Exception as e:                      # DownloadError, OSError: shown, nothing changed
-                box['error'] = str(e)
-
-        th = threading.Thread(target=run, daemon=True)
-        th.start()
-        self.msg(f'Downloading the {lv.title} model…', 120000)
-
-        def poll():
-            if th.is_alive():
-                QTimer.singleShot(150, poll)
+        def got(path):
+            if path is None:                            # cancelled in the job centre
+                self.msg(f'The download of the {lv.title} model was cancelled.', 4000)
                 return
-            if 'error' in box:
-                self.msg(f'Could not download the {lv.title} model: {box["error"]}', 8000)
-                QMessageBox.warning(self, 'Download 3D model', f'Could not download the {lv.title} model:\n'
-                                                               f'{box["error"]}')
+            self.msg(f'Downloaded the {lv.title} model.', 4000)
+            if done is not None:
+                done(path)
             else:
-                self.msg(f'Downloaded the {lv.title} model.', 4000)
-                if done is not None:
-                    done(box['path'])
-                else:
-                    self.import_vehicle(box['path'], library=lv)
+                self.import_vehicle(path, library=lv)
 
-        QTimer.singleShot(150, poll)
+        def failed(message):                            # DownloadError, OSError: shown, nothing changed
+            why = message.splitlines()[0].split(': ', 1)[-1]
+            self.msg(f'Could not download the {lv.title} model: {why}', 8000)
+            QMessageBox.warning(self, 'Download 3D model', f'Could not download the {lv.title} model:\n{why}')
+        # a job of the window (it is in the job centre), not bound to the project: the file is kept either way
+        self.jobman.start(f'Downloading the {lv.title} model', work, got, failed, kind='vehicle_download')
+        self.msg(f'Downloading the {lv.title} model…', 120000)
 
     def spec_check(self):
         from .dialogs.misc import SpecDialog
@@ -2499,17 +2770,30 @@ class MainWindow(QMainWindow):
         self._calib_dialog = d
         return d
 
+    def pan_calibration(self, uid=None):
+        from .dialogs.pan_calib_dialog import open_pan_calibration
+        return open_pan_calibration(self, uid)
+
     def import_calibrations(self, paths=None):
         from .dialogs.lens_calib_dialog import ImportCalibDialog
         if not paths:
             paths, _ = QFileDialog.getOpenFileNames(self, 'Import unit calibrations', os.path.expanduser('~'),
-                                                    'Calibration files (*.yaml *.yml *.xml *.json);;All files (*)')
+                                                    'Calibration files (*.yaml *.yml *.xml *.json *.pto *.pts);;'
+                                                    'All files (*)')
         if not paths:
             return None
         d = ImportCalibDialog(self.ctx, paths, self)
         d.show()
         self._import_calib_dialog = d
         return d
+
+    def import_stitcher(self, path=None):
+        from .dialogs.lens_calib_dialog import open_stitcher_import
+        return open_stitcher_import(self, path)
+
+    def camera_labels(self):
+        from .dialogs.lens_calib_dialog import open_camera_labels
+        return open_camera_labels(self)
 
     def export_calibrations(self, path=None):
         from ..core.calib import to_json
@@ -2775,140 +3059,150 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ jobs (tolerance / optimiser)
     def run_tolerance(self, settings):
         from ..core.tolerance import run_monte_carlo
-        from ..core.analysis import Engine
-        if 'tolerance' in self._jobs:
+        if self.jobman.by_kind('tolerance') is not None:
             return
         project = self.store.project.snapshot()
         eng = self._shared_engine()
-        cancel = threading.Event()
-        self._jobs['tolerance'] = {'cancel': cancel, 'state': ('tolerance', 0.0, '')}
-        self._show_job('Tolerance study', 0.0)
 
-        def run():
-            try:
-                res = run_monte_carlo(eng, project, settings, progress=lambda f: self.jobs.progress.emit('tolerance', f, ''),
-                                      cancel=cancel.is_set)
-                self.jobs.done.emit('tolerance', res)
-            except Exception as e:
-                self.jobs.failed.emit('tolerance', f'{e}\n{traceback.format_exc()}')
-        threading.Thread(target=run, daemon=True).start()
+        def work(progress, cancel):
+            return run_monte_carlo(eng, project, settings, progress=lambda f: progress(f, ''), cancel=cancel)
+        self.run_job('tolerance', 'Tolerance study', work, self._tolerance_done)
+
+    def _tolerance_done(self, result):
+        if result is None:                          # cancelled before the first sample: nothing to show or log
+            self.msg('Tolerance study cancelled')
+            return
+        self.page('tolerance').show_result(result)
+        self.bottom.tolerance.show_result(result)
+        n = len(result.blind)
+        if getattr(result, 'cancelled', False):
+            total = getattr(getattr(result, 'settings', None), 'samples', None) or '?'
+            text = f'Tolerance study cancelled after {n} of {total} samples'
+        else:
+            text = f'Tolerance study finished · {n} samples in {result.seconds:.1f} s'
+        self.store.project.add_log('tolerance', f'{text} · max {result.blind.max():.3f} m²')
+        self.msg(text, 6000)
 
     def run_optimiser(self, settings, on_progress):
         from ..core.optimiser import Optimiser
-        if 'optimiser' in self._jobs:
+        if self.jobman.by_kind('optimiser') is not None:
             return None
         project = self.store.project.snapshot()
         eng = self._shared_engine()
         opt = Optimiser(eng, project, settings)
-        cancel = threading.Event()
-        self._jobs['optimiser'] = {'cancel': cancel, 'state': ('optimiser', 0.0, ''), 'cb': on_progress, 'opt': opt}
-        self._show_job('Optimiser', 0.0)
 
-        def prog(o):
-            self.jobs.progress.emit('optimiser', o.generation / max(settings.generations, 1), f'generation {o.generation} / {settings.generations}')
+        def work(progress, cancel):
+            def prog(o):
+                progress(o.generation / max(settings.generations, 1),
+                         f'generation {o.generation} / {settings.generations}')
+            opt.run(progress=prog, cancel=cancel)
+            return opt
 
-        def run():
-            try:
-                opt.run(progress=prog, cancel=cancel.is_set)
-                self.jobs.done.emit('optimiser', opt)
-            except Exception as e:
-                self.jobs.failed.emit('optimiser', f'{e}\n{traceback.format_exc()}')
-        threading.Thread(target=run, daemon=True).start()
+        def moved(frac, text=''):
+            if on_progress:
+                on_progress(opt)
+        self.run_job('optimiser', 'Optimiser', work, self._optimiser_done, on_progress=moved)
         return opt
 
-    def run_job(self, kind, title, fn, on_done, on_failed=None):
-        """A background job with the job bar and Cancel: fn(progress, cancel) -> result runs on a thread, then
-        on_done(result) here (on_failed(message) when it raised)."""
-        if kind in self._jobs:
-            return False
-        cancel = threading.Event()
-        self._jobs[kind] = {'cancel': cancel, 'state': (kind, 0.0, ''), 'title': title, 'on_done': on_done,
-                            'on_failed': on_failed}
-        self._show_job(title, 0.0)
+    def _optimiser_done(self, result):
+        self.page('optimiser').finished(result)
+        self.store.project.add_log('optimiser', f'{result.evals} evaluations · {len(result.front)} on the Pareto front')
+        self.msg(f'Optimiser finished · {result.evals} layouts evaluated', 6000)
 
-        def run():
-            try:
-                res = fn(lambda f, text='': self.jobs.progress.emit(kind, f, text), cancel.is_set)
-                self.jobs.done.emit(kind, res)
-            except Exception as e:
-                self.jobs.failed.emit(kind, f'{e}\n{traceback.format_exc()}')
-        threading.Thread(target=run, daemon=True).start()
-        return True
+    def run_job(self, kind, title, fn, on_done, on_failed=None, *, on_progress=None, bound=False, lane='',
+                owner=None):
+        """A background job with the job bar and Cancel: fn(progress, cancel) -> result runs on a thread, then
+        on_done(result) here (on_failed(message) when it raised). False, and nothing starts, while a job of this kind
+        is running. It runs on the window's JobManager (self.jobman, ui/jobs.py). bound=True: the job belongs to the
+        project open now; when another is opened it is cancelled and its result dropped (neither callback is
+        called). The default leaves that to the caller, as before: a job whose on_done touches the project must pass
+        it. lane: jobs of one lane run one at a time; on_progress(fraction, text) follows it here."""
+        jobs = self.jobs
+
+        def done(res):
+            self._jobs_changed()                    # the job bar is put right before on_done (it may open a dialog)
+            if on_done:
+                on_done(res)
+            jobs.done.emit(kind, res)
+
+        def failed(m):
+            self._jobs_changed()
+            if on_failed:
+                on_failed(m)
+            jobs.failed.emit(kind, m)
+            if job is not None and job.cancelled:
+                self.msg(f'{title} cancelled')      # a cancel before the first sample is not a failure
+            else:
+                print(m)
+                QMessageBox.critical(self, f'{title} failed', m.splitlines()[0])
+
+        def moved(frac, text=''):
+            jobs.progress.emit(kind, frac, text)
+            if on_progress:
+                on_progress(frac, text)
+        job = self.jobman.start(title, fn, done, failed, kind=kind, owner=owner, on_progress=moved, lane=lane,
+                                bound=bound, exclusive=True)
+        return job is not None
 
     def _shared_engine(self):
         e = self.ctx.analysis.engine.share()
         e.vehicle_geom(self.store.project)      # built here (or found), so the worker thread starts on it
         return e
 
-    def _show_job(self, name, frac, text=''):
-        full = f'{name}' + (f' · {text}' if text else '')
-        self.job_label.setText(self.job_label.fontMetrics().elidedText(full, Qt.TextElideMode.ElideMiddle,
-                                                                       JOB_LABEL_W))
-        self.job_label.setToolTip(full)                 # the whole job, its label cut to fit the status bar
-        self.job_bar.setValue(int(frac * 1000))
-        self.job_pct.setText(f'{frac * 100:.0f} %')
-        for w in (self.job_label, self.job_bar, self.job_pct, self.job_cancel):
-            w.show()
-        self.progress_line.show()
-        self.progress_line.raise_()
-        self._place_progress()
-        self.progress_line.setValue(int(frac * 1000))
-        self._update_state()
-
-    def _job_progress(self, kind, frac, text):
-        j = self._jobs.get(kind)
-        if not j:
+    def _jobs_changed(self):
+        """The status bar's job list follows the JobManager: the first running job with its progress (the others
+        counted beside it and named in the tooltip), the thin line under the toolbar, the state button."""
+        if self._torn_down:
             return
-        j['state'] = (kind, frac, text)
-        self._show_job(j.get('title', kind.capitalize()), frac, text)
-        cb = j.get('cb')
-        if cb:
-            cb(j.get('opt'))
-
-    def _job_done(self, kind, result):
-        job = self._jobs.pop(kind, None)
-        self._hide_job()
-        if job and job.get('on_done'):
-            job['on_done'](result)
-        elif kind == 'tolerance':
-            self.page('tolerance').show_result(result)
-            self.bottom.tolerance.show_result(result)
-            n = len(result.blind)
-            if getattr(result, 'cancelled', False):
-                total = getattr(getattr(result, 'settings', None), 'samples', None) or '?'
-                text = f'Tolerance study cancelled after {n} of {total} samples'
-            else:
-                text = f'Tolerance study finished · {n} samples in {result.seconds:.1f} s'
-            self.store.project.add_log('tolerance', f'{text} · max {result.blind.max():.3f} m²')
-            self.msg(text, 6000)
-        elif kind == 'optimiser':
-            self.page('optimiser').finished(result)
-            self.store.project.add_log('optimiser', f'{result.evals} evaluations · {len(result.front)} on the Pareto front')
-            self.msg(f'Optimiser finished · {result.evals} layouts evaluated', 6000)
-        self._update_state()
-
-    def _job_failed(self, kind, m):
-        job = self._jobs.pop(kind, None)
-        self._hide_job()
-        title = job.get('title', kind.capitalize()) if job else kind.capitalize()
-        if job and job.get('on_failed'):
-            job['on_failed'](m)
-        if job and job.get('cancel') is not None and job['cancel'].is_set():
-            self.msg(f'{title} cancelled')          # a cancel before the first sample is not a failure
-        else:
-            print(m)
-            QMessageBox.critical(self, f'{title} failed', m.splitlines()[0])
-        self._update_state()
-
-    def _hide_job(self):
-        if not self._jobs:
+        jobs = self.jobman.shown()
+        if not self.jobman.jobs:
+            self._job_timer.stop()
+            self._studies_timer.start()             # a run has ended: the Studies count may have moved
+        elif not self._job_timer.isActive():
+            self._job_timer.start()
+        if not jobs:
             for w in (self.job_label, self.job_bar, self.job_pct, self.job_cancel):
                 w.hide()
             self.progress_line.hide()
+            self._update_state()
+            return
+        job = jobs[0]
+        more = len(jobs) - 1
+        compact = self.compact is not None and self.compact.on
+        full = job.label() + (f'  (+{more} more)' if more else '')
+        self.job_label.setText(self.job_label.fontMetrics().elidedText(
+            full, Qt.TextElideMode.ElideMiddle, JOB_LABEL_W_COMPACT if compact else JOB_LABEL_W))
+        # the whole list, its label cut to fit the status bar
+        self.job_label.setToolTip('\n'.join(f'{j.label()} · {j.frac * 100:.0f} %' for j in jobs))
+        self.job_bar.setValue(int(job.frac * 1000))
+        self.job_pct.setText(f'{job.frac * 100:.0f} %')
+        self.job_cancel.setToolTip('Cancel' if not more else f'Cancel all {len(jobs)} jobs (each page has its own '
+                                                             'Cancel)')
+        for w in (self.job_label, self.job_bar, self.job_pct, self.job_cancel):
+            w.show()
+        if compact:
+            self.job_bar.hide()                     # the percentage beside it says the same in less room
+        self.progress_line.show()
+        self.progress_line.raise_()
+        self._place_progress()
+        self.progress_line.setValue(int(job.frac * 1000))
+        self._update_state()
 
     def cancel_jobs(self):
-        for j in self._jobs.values():
-            j['cancel'].set()
+        self.jobman.cancel_all()
+
+
+def _teardown_of(steps):
+    """The destroyed slot of a window: for one deleted without close() or deleteLater() (teardown() empties the list
+    otherwise) it stops what is not a child of the window. Its widgets, its store and its jobs are gone by the time
+    destroyed is announced, and they silence themselves (store._silencer). Holds the list, never the window."""
+    def last(*_):
+        while steps:
+            try:
+                steps.pop(0)()
+            except Exception:                       # noqa: BLE001 — each of the rest still gets its turn
+                traceback.print_exc()
+    return last
 
 
 def _dot_icon(color):
@@ -2935,4 +3229,5 @@ def _spec_from_vehicle(v):
     return s
 
 
-MainWindow.PAGE_DOCKS.update({p['key']: tuple(p.get('docks', ())) for p in _PAGES17})
+MainWindow.PAGE_DOCKS.update({p['key']: tuple(p.get('docks', ())) for p in _PAGES17 + _PAGES18 + _PAGES19})
+MainWindow.PAGE_DOCKS.update({k: () for k in WINDOW_PAGES})

@@ -158,6 +158,7 @@ def test_settings_are_saved_and_sane():
 
 
 # ----------------------------------------------------------------------------- export and batch
+@pytest.mark.slow
 def test_export_and_batch_report(sample, child, tmp_path):
     p, e, r = sample
     paths = ex.export(['stitched_objects'], p, r, ex.ExportOptions(out_dir=str(tmp_path), engine=e, units='mm'))
@@ -196,6 +197,7 @@ def _stitched_ready(app, win):
     return win.ctx.stitched.result
 
 
+@pytest.mark.gui
 def test_objects_heatmap_hover_and_issue(app, win, errors):
     sres = _stitched_ready(app, win)
     assert any(i.action == 'stitched' for i in win.ctx.analysis.issues)
@@ -227,6 +229,8 @@ def test_objects_heatmap_hover_and_issue(app, win, errors):
     assert not errors, errors
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_object_choice_and_seam_advice_are_undoable(app, win, errors):
     sres = _stitched_ready(app, win)
     win.set_page('camviews')
@@ -263,6 +267,7 @@ def test_object_choice_and_seam_advice_are_undoable(app, win, errors):
     assert not errors, errors
 
 
+@pytest.mark.gui
 def test_one_camera_and_no_cameras(sample):
     p, e, r = sample
     q = copy.deepcopy(p)

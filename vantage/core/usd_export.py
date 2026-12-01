@@ -26,7 +26,11 @@ The stage (rig.usda)
   length in tenths of a scene unit"); with metersPerUnit 1 that is decimetres, so a 2.0 mm lens is focalLength 0.02.
   The apertures are the sensor's size (pixels × pixel pitch), the offsets put the principal point where the lens's
   is: horizontalApertureOffset = (W/2 − cx)·pitch, verticalApertureOffset = (cy − H/2)·pitch (USD's film y is up,
-  the image's v down). A rectilinear lens is then exact as a plain USD camera. A fisheye or any other projection gets
+  the image's v down). A rectilinear lens is then exact as a plain USD camera; one with radial and tangential terms
+  (core.lens: Lens.radtan) also gets NVIDIA's OmniLensDistortionOpenCvPinholeAPI (omni:lensdistortion:opencvPinhole:
+  fx, fy, cx, cy, imageSize, k1…k6, p1, p2, s1…s4: OpenCV's rational model, k4…k6 and the thin-prism terms zero;
+  the attribute names are from memory of that page, not re-read: see OMNI_PINHOLE_API) and the five terms as
+  vantage:lens:radtan, with a note in the result. A fisheye or any other projection gets
   NVIDIA's OmniLensDistortionOpenCvFisheyeAPI (omni.usd.schema.omni_lens_distortion; the attributes as NVIDIA's
   "Camera Intrinsic Calibration" page of omni.sensors.nv.camera writes them, docs.omniverse.nvidia.com/kit/docs/
   omni.sensors.nv.camera/latest/intrinsic_calibration.html, last updated 2026-10-27, read 2026-11-11):
@@ -95,6 +99,11 @@ INTS = ('max_splats', 'decimate_tris')
 BOOLS = ('body', 'rig', 'housings', 'cameras', 'lidars', 'radars', 'rf', 'ncore')
 OMNI_FISHEYE_API = 'OmniLensDistortionOpenCvFisheyeAPI'
 OMNI_NS = 'omni:lensdistortion:opencvFisheye'
+# A rectilinear lens with radial and tangential terms (core.lens: Lens.radtan). The schema and attribute names are
+# those of the same NVIDIA page as the fisheye's, written from memory on 2026-11-25 and not re-read (the build
+# machine had no network): the same terms are also written as vantage:lens:radtan, and the export's notes say so.
+OMNI_PINHOLE_API = 'OmniLensDistortionOpenCvPinholeAPI'
+OMNI_PIN_NS = 'omni:lensdistortion:opencvPinhole'
 SOURCES = {
     'usd_camera': 'OpenUSD UsdGeomCamera (openusd.org/release/api/class_usd_geom_camera.html), read 2026-11-11',
     'omni_fisheye': 'NVIDIA omni.sensors.nv.camera, Camera Intrinsic Calibration (docs.omniverse.nvidia.com/kit/docs/'
@@ -251,10 +260,16 @@ class CamUsd:
     pos: np.ndarray
     module: str = ''
     lens: str = ''
+    radtan: tuple = (0.0,) * 5          # a rectilinear lens's k1, k2, p1, p2, k3 (OpenCV's order); zeros: none
 
     @property
     def fisheye(self) -> bool:
         return self.projection != 'rectilinear'
+
+    @property
+    def distorted(self) -> bool:
+        """A rectilinear lens with radial or tangential terms: not a plain USD camera."""
+        return not self.fisheye and any(self.radtan)
 
     @property
     def f_px(self):
@@ -278,16 +293,31 @@ def camera_usd(project, cam) -> CamUsd:
     return CamUsd(cam.tag, ident(cam.tag), int(intr.width), int(intr.height), float(intr.pixel_mm),
                   float(intr.f_mm), float(intr.cx), float(intr.cy), float(intr.aspect), intr.projection,
                   tuple(float(x) for x in k), float(rms), math.degrees(float(intr.max_theta)), O2V,
-                  np.asarray(cam.pos(), float), getattr(cam, 'module_id', ''), getattr(cam, 'lens_id', ''))
+                  np.asarray(cam.pos(), float), getattr(cam, 'module_id', ''), getattr(cam, 'lens_id', ''),
+                  tuple(float(x) for x in intr.radtan) if intr.distorted else (0.0,) * 5)
 
 
 def project_usd_camera(attrs: dict, M: np.ndarray, P_parent: np.ndarray, width: int, height: int):
     """Pixel coordinates (Vantage's sensor convention, pixel centres at i + 0.5) of parent-frame points through a USD
     camera as written here: its matrix4d (row vectors) and either the standard perspective attributes or, when it
-    has them, the OpenCV fisheye attributes. The reader-side check of the export (no USD library)."""
+    has them, the OpenCV fisheye attributes or the OpenCV pinhole ones (a rectilinear lens with radial and tangential
+    terms). The reader-side check of the export (no USD library)."""
     M = np.asarray(M, float)
     P = np.asarray(P_parent, float).reshape(-1, 3)
     Pc = (np.c_[P, np.ones(len(P))] @ np.linalg.inv(M))[:, :3]         # into the USD camera's frame
+    if attrs.get(OMNI_PIN_NS + ':fx') is not None:
+        # OpenCV's rational model, written out here (not core.lens's code): the reader's side of the check
+        g = {k: float(attrs.get(f'{OMNI_PIN_NS}:{k}', 0.0)) for k in ('k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'p1', 'p2',
+                                                                      's1', 's2', 's3', 's4')}
+        z = -Pc[:, 2]
+        a, b = Pc[:, 0] / z, -Pc[:, 1] / z
+        r2 = a * a + b * b
+        rad = ((1 + r2 * (g['k1'] + r2 * (g['k2'] + r2 * g['k3'])))
+               / (1 + r2 * (g['k4'] + r2 * (g['k5'] + r2 * g['k6']))))
+        xd = a * rad + 2 * g['p1'] * a * b + g['p2'] * (r2 + 2 * a * a) + r2 * (g['s1'] + r2 * g['s2'])
+        yd = b * rad + g['p1'] * (r2 + 2 * b * b) + 2 * g['p2'] * a * b + r2 * (g['s3'] + r2 * g['s4'])
+        return (float(attrs[OMNI_PIN_NS + ':fx']) * xd + float(attrs[OMNI_PIN_NS + ':cx']) + 0.5,
+                float(attrs[OMNI_PIN_NS + ':fy']) * yd + float(attrs[OMNI_PIN_NS + ':cy']) + 0.5)
     if attrs.get(OMNI_NS + ':fx') is not None:
         x, y, z = Pc[:, 0], -Pc[:, 1], -Pc[:, 2]                          # OpenCV optical
         a, b = x / z, y / z
@@ -512,8 +542,8 @@ def run(project, engine=None, settings: UsdSettings | None = None, variant=None,
                 return None
             cu = camera_usd(p, cam)
             cams.append(cu)
-            api = f' (\n{"    " * (w.ind + 1)}prepend apiSchemas = ["{OMNI_FISHEYE_API}"]\n{"    " * w.ind})' \
-                if cu.fisheye else ''
+            schema = OMNI_FISHEYE_API if cu.fisheye else OMNI_PINHOLE_API if cu.distorted else ''
+            api = f' (\n{"    " * (w.ind + 1)}prepend apiSchemas = ["{schema}"]\n{"    " * w.ind})' if schema else ''
             w.open(f'def Camera "{cu.prim}"{api}')
             w(f'matrix4d xformOp:transform = {_mat4(cu.R @ USD_FROM_OPTICAL, cu.pos)}')
             w('uniform token[] xformOpOrder = ["xformOp:transform"]')
@@ -530,6 +560,22 @@ def run(project, engine=None, settings: UsdSettings | None = None, variant=None,
                 w(f'int2 {OMNI_NS}:imageSize = ({cu.width}, {cu.height})')
                 for i, kk in enumerate(cu.kb):
                     w(f'float {OMNI_NS}:k{i + 1} = {_f(kk)}')
+            elif cu.distorted:
+                f = cu.f_px
+                k1, k2, p1, p2, k3 = cu.radtan
+                w(f'float {OMNI_PIN_NS}:fx = {_f(f)}')
+                w(f'float {OMNI_PIN_NS}:fy = {_f(f * cu.aspect)}')
+                w(f'float {OMNI_PIN_NS}:cx = {_f(cu.cx - 0.5)}')
+                w(f'float {OMNI_PIN_NS}:cy = {_f(cu.cy - 0.5)}')
+                w(f'int2 {OMNI_PIN_NS}:imageSize = ({cu.width}, {cu.height})')
+                for name, val in (('k1', k1), ('k2', k2), ('k3', k3), ('k4', 0.0), ('k5', 0.0), ('k6', 0.0),
+                                  ('p1', p1), ('p2', p2), ('s1', 0.0), ('s2', 0.0), ('s3', 0.0), ('s4', 0.0)):
+                    w(f'float {OMNI_PIN_NS}:{name} = {_f(val)}')
+                w(f'custom float[] vantage:lens:radtan = [{", ".join(_f(x) for x in cu.radtan)}]')
+                notes.append(f'{cu.tag}: the lens has radial/tangential terms (k1 k2 p1 p2 k3). A plain USD camera '
+                             f'cannot carry them: they are written as {OMNI_PINHOLE_API} attributes (names from '
+                             f'memory of NVIDIA\'s page, not re-read) and as vantage:lens:radtan. A reader that '
+                             f'knows neither renders the undistorted pinhole.')
             w(f'custom string vantage:tag = {_str(cam.tag)}')
             w(f'custom string vantage:module = {_str(cu.module)}')
             w(f'custom string vantage:lens = {_str(cu.lens)}')
@@ -778,8 +824,11 @@ def ncore_rig(project, variant, cams: list, name: str, interval_us=(0, 1)) -> di
         else:
             attrs[gp] = {'camera_model_type': 'opencv-pinhole', 'camera_model_parameters': {
                 'external_distortion_parameters': None, 'focal_length': [cu.f_px, cu.f_px * cu.aspect],
-                'principal_point': [cu.cx, cu.cy], 'radial_coeffs': [0.0] * 6, 'resolution': res,
-                'shutter_type': 'GLOBAL', 'tangential_coeffs': [0.0, 0.0], 'thin_prism_coeffs': [0.0] * 4}}
+                # OpenCV's k1..k6 and p1, p2: a lens with radial and tangential terms fills k1, k2, k3, p1, p2
+                'principal_point': [cu.cx, cu.cy],
+                'radial_coeffs': [cu.radtan[0], cu.radtan[1], cu.radtan[4], 0.0, 0.0, 0.0], 'resolution': res,
+                'shutter_type': 'GLOBAL', 'tangential_coeffs': [cu.radtan[2], cu.radtan[3]],
+                'thin_prism_coeffs': [0.0] * 4}}
         T = np.eye(4)
         T[:3, :3] = cu.R
         T[:3, 3] = cu.pos
@@ -991,7 +1040,9 @@ def to_doc(res: UsdResult, project=None) -> dict:
             'cameras': [{'tag': c.tag, 'prim': f'/Vehicle/Sensors/Cameras/{c.prim}', 'projection': c.projection,
                          'fisheye_api': OMNI_FISHEYE_API if c.fisheye else None, 'f_px': round(c.f_px, 6),
                          'cx': c.cx, 'cy': c.cy, 'kb': list(c.kb), 'fit_rms_px': round(c.fit_rms_px, 6),
-                         'image_size': [c.width, c.height], **{k: round(v, 9) for k, v in c.usd_attrs().items()}}
+                         'image_size': [c.width, c.height], **{k: round(v, 9) for k, v in c.usd_attrs().items()},
+                         # (only for a lens that has the terms: other cameras' entries read as they always did)
+                         **({'radtan': list(c.radtan), 'pinhole_api': OMNI_PINHOLE_API} if c.distorted else {})}
                         for c in res.cameras],
             'files': [f'{res.name}.usda'] + sorted(res.ncore), 'sources': SOURCES, 'assumptions': ASSUMPTIONS,
             'notes': res.notes, 'units': {'length': 'm', 'usd_focal_and_aperture': 'tenths of a metre (USD: tenths '

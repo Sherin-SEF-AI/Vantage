@@ -442,6 +442,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_lab_page_connects_publishes_shows_history_diffs_pulls_and_pools(app, win, lab, tmp_path, monkeypatch):
     from vantage.ui.workspaces.lab_ws import LabPage
     srv, toks, c = lab

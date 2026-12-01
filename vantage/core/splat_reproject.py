@@ -327,13 +327,24 @@ class CamModel:
     projection: str = 'kannala_brandt'
     kb: tuple = (0.0, 0.0, 0.0, 0.0)
     max_theta: float = math.pi / 2
+    # a rectilinear lens's radial and tangential terms (k1, k2, p1, p2, k3, OpenCV's order; core.lens: Lens.radtan):
+    # in normalised coordinates, so they hold at any image size. Zeros: the closed forms below.
+    radtan: tuple = (0.0, 0.0, 0.0, 0.0, 0.0)
+
+    def __post_init__(self):
+        self.radtan = tuple(float(k) for k in (list(self.radtan or ()) + [0.0] * 5)[:5])
+
+    @property
+    def distorted(self) -> bool:
+        return self.projection == 'rectilinear' and any(self.radtan)
 
     @staticmethod
     def from_intrinsics(intr, w: int, h: int) -> 'CamModel':
         """Vantage's resolved intrinsics (core.lens.Intrinsics, sensor pixels) on a w × h image of the whole sensor."""
         sx, sy = w / intr.width, h / intr.height
         return CamModel(int(w), int(h), intr.f_px * sx, intr.f_px * intr.aspect * sy, intr.cx * sx, intr.cy * sy,
-                        intr.projection, tuple(float(k) for k in intr.kb), float(intr.max_theta))
+                        intr.projection, tuple(float(k) for k in intr.kb), float(intr.max_theta),
+                        tuple(getattr(intr, 'radtan', ())) if intr.projection == 'rectilinear' else ())
 
     @staticmethod
     def from_lens_block(lens: dict) -> 'CamModel':
@@ -348,7 +359,8 @@ class CamModel:
         f = float(lens['f_px'])
         return CamModel(w, h, f * w / W, f * float(lens.get('aspect', 1.0)) * h / H, float(lens['cx']) * w / W,
                         float(lens['cy']) * h / H, str(lens['projection']),
-                        tuple(float(k) for k in (list(lens.get('kb') or []) + [0.0] * 4)[:4]), mt)
+                        tuple(float(k) for k in (list(lens.get('kb') or []) + [0.0] * 4)[:4]), mt,
+                        tuple(lens.get('radtan') or ()) if lens['projection'] == 'rectilinear' else ())
 
     @staticmethod
     def from_opencv(K, D, w: int, h: int, max_theta: float | None = None) -> 'CamModel':
@@ -373,7 +385,7 @@ class CamModel:
     def scaled(self, w: int, h: int) -> 'CamModel':
         sx, sy = w / self.width, h / self.height
         return CamModel(int(w), int(h), self.fx * sx, self.fy * sy, self.cx * sx, self.cy * sy, self.projection,
-                        self.kb, self.max_theta)
+                        self.kb, self.max_theta, self.radtan)
 
     def project(self, P):
         """Optical-frame points (K, 3) -> (u, v, theta, ok): ok where the model holds (within the field)."""
@@ -381,6 +393,11 @@ class CamModel:
         x, y, z = P[:, 0], P[:, 1], P[:, 2]
         rho = np.hypot(x, y)
         th = np.arctan2(rho, z)
+        if self.distorted:
+            from .groundtruth import _radtan_coords
+            xd, yd, inside = _radtan_coords(x, y, z, self.radtan)
+            return (self.cx + self.fx * xd, self.cy + self.fy * yd, th,
+                    inside & (th <= self.max_theta) & (z > 1e-6))
         r = r_of_theta(th, 1.0, self.projection, self.kb)
         s = np.where(rho > 1e-12, r / np.where(rho > 1e-12, rho, 1.0), 0.0)
         ok = th <= self.max_theta
@@ -391,22 +408,39 @@ class CamModel:
     def rays(self):
         """(h, w, 3) unit optical-frame rays of the pixel centres and (h, w) where they are within the field."""
         uu, vv = np.meshgrid(np.arange(self.width) + 0.5, np.arange(self.height) + 0.5)
-        x = (uu - self.cx) / self.fx
-        y = (vv - self.cy) / self.fy
+        d, th = self.pixel_dirs(uu, vv)
+        return d, (th <= self.max_theta) & np.isfinite(th)
+
+    def pixel_dirs(self, u, v):
+        """Unit optical-frame rays and θ of image points (pixel-edge coordinates, any shape): the inverse of project.
+        A point no ray reaches (a rectilinear lens with radial terms, past the top of its curve) comes back with
+        θ = inf."""
+        x = (np.asarray(u, float) - self.cx) / self.fx
+        y = (np.asarray(v, float) - self.cy) / self.fy
+        if self.distorted:
+            from .lens import radtan_undistort
+            xn, yn, found = radtan_undistort(x, y, self.radtan)
+            d = np.stack([xn, yn, np.ones_like(xn)], -1)
+            d /= np.linalg.norm(d, axis=-1, keepdims=True)
+            return d, np.where(found, np.arctan(np.hypot(xn, yn)), np.inf)
         r = np.hypot(x, y)
         th = theta_of_r(r, 1.0, self.projection, self.kb)
         s = np.where(r > 1e-12, np.sin(th) / np.where(r > 1e-12, r, 1.0), 0.0)
         d = np.stack([x * s, y * s, np.cos(th)], -1)
         d /= np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-12)
-        return d, (th <= self.max_theta) & np.isfinite(th)
+        return d, th
 
     def projector(self):
-        return SR.LensProjector(self.fx, self.fy, self.cx, self.cy, self.projection, self.kb, self.max_theta)
+        return SR.LensProjector(self.fx, self.fy, self.cx, self.cy, self.projection, self.kb, self.max_theta,
+                                self.radtan)
 
     def to_dict(self) -> dict:
-        return {'width': self.width, 'height': self.height, 'fx': round(self.fx, 4), 'fy': round(self.fy, 4),
-                'cx': round(self.cx, 4), 'cy': round(self.cy, 4), 'projection': self.projection,
-                'kb': [float(k) for k in self.kb], 'max_theta_deg': round(math.degrees(self.max_theta), 3)}
+        d = {'width': self.width, 'height': self.height, 'fx': round(self.fx, 4), 'fy': round(self.fy, 4),
+             'cx': round(self.cx, 4), 'cy': round(self.cy, 4), 'projection': self.projection,
+             'kb': [float(k) for k in self.kb], 'max_theta_deg': round(math.degrees(self.max_theta), 3)}
+        if self.distorted:              # (a lens without the terms is written as it always was)
+            d['radtan'] = [float(k) for k in self.radtan]
+        return d
 
 
 # =========================================================================== poses
@@ -1616,7 +1650,7 @@ def _normals(Rc, s, Pc):
 
 def _rays_of(model: CamModel):
     key = (model.width, model.height, round(model.fx, 6), round(model.fy, 6), round(model.cx, 6), round(model.cy, 6),
-           model.projection, model.kb, round(model.max_theta, 8))
+           model.projection, model.kb, round(model.max_theta, 8), model.radtan)
     r = _RAYS.get(key)
     if r is None:
         if len(_RAYS) > 64:

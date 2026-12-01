@@ -1,11 +1,15 @@
 # Publishes the website in site/ to GitHub Pages (https://sherin-sef-ai.github.io/Vantage/) when it changes on main,
-# and by hand (Actions > Website > Run workflow). The site is static: nothing is built.
+# and by hand (Actions > Website > Run workflow). The site is static files, published as they are in the repository:
+# site/guide.html is generated from docs/user-guide.md by packaging/make_site.py and committed, so nothing is built
+# here. The check below refuses to publish when the committed guide is out of date, or when site/docs.html and the
+# Markdown in docs/ disagree on a tracked fact (docs/development.md, "The guide and the website").
 name: Website
 
 on:
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'docs/**', 'packaging/make_site.py', 'packaging/site_templates/**',
+            '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -25,6 +29,8 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      - name: The guide is up to date and the pages agree with the docs
+        run: python3 packaging/make_site.py --check
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

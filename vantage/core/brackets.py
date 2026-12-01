@@ -827,7 +827,7 @@ def _wall(D, st):
     return min(items, key=lambda x: x[0])
 
 
-def _stiffness(D, st, module, solid):
+def _stiffness(D, st, module, solid, lens=None):
     """Beam estimate: the support as a cantilever (its cross-section half way up to the plate's centre, its weaker
     principal axis) carrying the camera at the housing centre's height. (first mode Hz, tilt ° under DESIGN_G
     sideways, I mm⁴) or None when the plate sits on the base."""
@@ -845,7 +845,7 @@ def _stiffness(D, st, module, solid):
         return None
     E = MATERIALS[st.material]['E']
     k = 3 * E * Imin / Lc ** 3                       # N/mm
-    m = _weight_g(module) / 1000.0
+    m = _weight_g(module, lens) / 1000.0
     f1 = math.sqrt(k * 1000.0 / m) / (2 * math.pi)
     defl = m * 9.81 * DESIGN_G / k
     tilt = math.degrees(1.5 * defl / Lc)
@@ -895,9 +895,11 @@ def _body_intrusion(vg, B, D):
 
 
 # =========================================================================== one camera
-def _weight_g(module) -> float:
+def _weight_g(module, lens=None) -> float:
+    """The camera's weight with its lens (lens.camera_weight_g: a per-lens figure when the source gives one), g."""
+    from .lens import camera_weight_g
     try:
-        w = float(module.weight_g)
+        w = float(camera_weight_g(module, lens))
     except (TypeError, ValueError):
         return 45.0
     return w if math.isfinite(w) and w > 0 else 45.0
@@ -958,7 +960,7 @@ def build(project, vg, cam, st: BracketSettings, intr=None, progress=None, cance
     o = np.asarray(mount['q'], float)
     P = cam.pos()
     ml = _mount_local(mount)
-    mass = _weight_g(module) + 15.0                      # the camera and a typical bracket
+    mass = _weight_g(module, project.nominal_lens_for(cam)) + 15.0                      # the camera and a typical bracket
     fit = None
     if mount['kind'] == 'flat':
         # 1: on the tangent plane at the contact point; fit the base plane to the body under that base
@@ -1168,7 +1170,7 @@ def _checks(B, D, st, project, vg, cam, module, intr, mount, fit):
         _check(out, 'body', 'serious', f'The housing or the bracket runs {pen:.0f} mm into the body: move the camera '
                                        'out or turn it.', pen)
     # stiffness
-    stf = _stiffness(D, st, module, D.solid)
+    stf = _stiffness(D, st, module, D.solid, project.nominal_lens_for(cam))
     if stf is not None:
         f1, tilt, I = stf
         B.params['stiffness'] = {'first_mode_hz': f1, 'tilt_deg_at_g': tilt, 'design_g': DESIGN_G,

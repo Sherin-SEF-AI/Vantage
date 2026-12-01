@@ -153,7 +153,21 @@ def _short(text, n=72):
 _URL = re.compile(r'[a-z][a-z0-9+.-]*://\S+', re.IGNORECASE)
 
 
+PROMPT_CAP = 700                      # characters of a recommendation's question
+
+
+def calm(text, cap=PROMPT_CAP) -> str:
+    """A recommendation's question as it may be sent: on one line, capped, with nothing that reads as a fence. The
+    question is sent as the user's own words when they click it, and it quotes the project (a requirement's text, a
+    target's or rig part's name, a plan's title, a finding): that text is shown to the user first, cannot run to
+    paragraphs, and cannot open or close an <<<UNTRUSTED …>>> frame (docs/security.md)."""
+    t = ' '.join(str(text or '').replace('<<<', '‹‹‹').replace('>>>', '›››').split())
+    return t if len(t) <= cap else t[:cap - 1].rstrip() + '…'
+
+
 def _rec(rid, title, why, kind, sev, value=1.0, **kw) -> Recommendation:
+    if kw.get('prompt'):
+        kw['prompt'] = calm(kw['prompt'])
     base = SEVERITY.get(sev, 30.0) * min(max(float(value), 0.6), 1.4)
     return Recommendation(rid, title, why, kind, priority=base, base=base, severity=sev, **kw)
 

@@ -79,6 +79,14 @@ def rigs(tmp_path_factory):
                                                 'sumo': {'demand': 'period', 'period_s': 1.5, 'tls': 'sumo'}}),
                    tables=False)
     out['sumo'] = json.loads(dict(SR.files(rig, p))['sim_rig.json'])          # SUMO traffic: its traffic_source
+    # one camera on a rectilinear lens with radial and tangential terms: its lens block's optional `radtan`
+    from vantage.core.lens import Lens
+    p.lenses['rt'] = Lens(id='rt', name='RT 4.4', module_id='sturdecam31', focal_mm=4.4, projection='rectilinear',
+                          radtan=(-0.29, 0.11, 0.0011, -0.0007, -0.021))
+    cam = p.variant.cameras[0]
+    cam.lens_id, cam.module_id = 'rt', 'sturdecam31'
+    rig = SR.build(p, SR.SimSettings.from_dict({'image_scale': 0.1}), tables=False)
+    out['radtan'] = json.loads(dict(SR.files(rig, p))['sim_rig.json'])
     return out
 
 
@@ -144,6 +152,7 @@ def runs(tmp_path_factory):
 
 
 # ============================================================================ the schemas
+@pytest.mark.subprocess
 def test_the_rig_schema_describes_every_rig_file(rigs, runs):
     schema = _load(RIG_SCHEMA)
     docs = dict(rigs)
@@ -169,6 +178,7 @@ def test_the_rig_schema_describes_every_rig_file(rigs, runs):
         assert _validate(d, schema), d.get('schema')
 
 
+@pytest.mark.subprocess
 def test_the_run_schema_describes_every_run_report(runs):
     schema = _load(RUN_SCHEMA)
     for name, r in runs.items():
@@ -316,6 +326,7 @@ def _with_prefixes(paths) -> set:
     return out
 
 
+@pytest.mark.subprocess
 def test_every_field_the_tables_name_is_written(rigs, runs):
     named = _doc_paths()
     assert all(named[t] for t in ('rig', 'run', 'dataset', 'gt', 'nus')), {t: len(v) for t, v in named.items()}

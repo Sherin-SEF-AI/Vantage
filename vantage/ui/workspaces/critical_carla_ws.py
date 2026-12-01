@@ -2,28 +2,28 @@
 the actor nearest it in kind and size), recorded with ground truth, and compared camera by camera with the critical-
 targets study (core.critical_carla): the agreement, the pixel error, every disagreement explained, and crops of each
 camera's view of each target with the actor's own pixels outlined and the study's rectangle drawn. The run is a
-background job with Cancel (drives already recorded from the same rig are reused); nothing runs by itself after an
-edit (the result is marked stale)."""
+background job with Cancel (drives already recorded from the same rig are reused; ui.pagebase.PageBase: the shell,
+the run, the out-of-date badge). Nothing runs by itself, after an edit or when the page opens, and nothing here
+starts CARLA: Run needs a server that already answers, and Start server asks the CARLA page for its own."""
 from __future__ import annotations
 
 import json
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-                             QHeaderView, QLineEdit, QProgressBar, QScrollArea, QSplitter, QTableWidget,
+                             QHeaderView, QLineEdit, QScrollArea, QTableWidget,
                              QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from ... import workdir
 from ...core import critical as CR
 from ...core import critical_carla as CC
 from ..charts import ChartBase
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, StatusLine, button, hline, label
 from .recording_ws import Tile
 
 JOB = 'critical_carla'
@@ -283,62 +283,42 @@ class CropGrid(QWidget):
             p.drawImage(QPointF(x, y + 16), img)
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-
-
 # ============================================================================ the page
-class CriticalCarlaPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: CC.CriticalCarlaResult | None = None
-        self.busy = False
-        self.status_text = ''
+class CriticalCarlaPage(PageBase):
+    title = 'Critical targets in CARLA'
+    blurb = ('Each critical target stood in CARLA as the actor nearest it, the ego parked, recorded with ground '
+             'truth; what each camera sees of it compared with the critical-targets study.')
+    # the comparison reads the rig the study looks through (its cameras and lenses, the body and the rig parts that
+    # hide), the critical targets and the CARLA page's settings, beside its own
+    DESIGN = frozenset({S.VARIANT, S.LIBRARY, S.VEHICLE, S.RIG})
+    depends = DESIGN | {study('critical'), study('sim')}
+    study_id = 'critical_carla'
+    settings_key = 'critical_carla'
+    auto = False                            # CARLA drives: only from Run, never by itself
+    job_kind = JOB
+    export_tip = 'The comparison as JSON and CSV, the targets\' sizes, the pixel chart and every crop'
+    export_caption = 'Export the critical targets in CARLA into'
+    exported_text = 'Exported the critical targets in CARLA to {folder}'
+    stale_suffix = 'Settings, targets or the rig changed since the run: Run again (drives of the same rig are reused).'
+    side_min_width = 365
+    split_sizes = (390, 976)
+
+    def init_state(self):
         self.runner = None                    # runner(rig_json, out_dir, progress, cancel): the tests' bridge
         self.python = None                    # CARLA's Python (None: the CARLA page's choice)
         self.out_dir = None                   # where the drives go (None: <working folder>/<project>/carla/critical)
-        self._gen = 0
-        self._for = None                      # (project, settings key) of the result
-        self._dirty = True
-        self._syncing = False
         self._plan = None
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([400, 1000])
-        lay.addWidget(split)
-        self.srv_timer = QTimer(self)
-        self.srv_timer.setInterval(3000)
-        self.srv_timer.timeout.connect(self._refresh_server)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self._todo = None                     # what the run about to start does: ('drive', …) or ('open', …)
+        self._listed = None                   # the result the crop pickers list
+        self.fields, self.tiles = {}, {}
 
     # ------------------------------------------------------------------ left: CARLA, the scene, the targets
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 6)
         ll.setSpacing(6)
-        ll.addWidget(label('Critical targets in CARLA', bold=True))
-        ll.addWidget(label('Each critical target stood in CARLA as the actor nearest it, the ego parked, recorded '
-                           'with ground truth; what each camera sees of it compared with the critical-targets study.',
-                           muted=True, small=True, wrap=True))
-        ll.addWidget(hline())
+        lay.addWidget(w)
         # ---- CARLA
         ll.addWidget(label('CARLA', bold=True))
         self.srv_status = StatusLine(None, '')
@@ -378,7 +358,6 @@ class CriticalCarlaPage(QWidget):
                                'seed on a straight road); every scene is driven at each (other backgrounds and light)')
         self.spawns.editingFinished.connect(self._spawns_edited)
         g.addWidget(self.spawns, 2, 1)
-        self.fields = {}
         for key, text, unit, dec, step, tip in FIELDS:
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=118)
             f.setToolTip(tip)
@@ -409,48 +388,25 @@ class CriticalCarlaPage(QWidget):
         ll.addSpacing(4)
         ll.addWidget(label('Limits', bold=True))
         ll.addWidget(label(CC.LIMITS_TEXT, muted=True, small=True, wrap=True))
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+        self.srv_timer = QTimer(self)
+        self.srv_timer.setInterval(3000)
+        self.srv_timer.timeout.connect(self._refresh_server)
+
+    def build_footer(self, row):
         self.b_open = button('Open drives…', 'ghost', 'folder', 'Compare drives recorded before without CARLA: one '
                                                                  'drive, or a folder holding drives at any depth (per '
                                                                  'seed, per scene)')
         self.b_open.clicked.connect(lambda: self.open_drives())
-        bl.addWidget(self.b_open)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The comparison as JSON and CSV, the targets\' sizes, the '
-                                                          'pixel chart and every crop')
-        self.b_export.clicked.connect(lambda: self.export())
-        self.b_cancel = button('Cancel', 'ghost')
-        self.b_cancel.clicked.connect(self.cancel)
-        self.b_run = button('Run', 'primary')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_export)
-        bl.addWidget(self.b_cancel)
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(380)
-        return sc
+        row.addWidget(self.b_open)
 
     # ------------------------------------------------------------------ right: tiles, tabs
-    def _right(self):
+    def build_main(self):
         w = QWidget()
         w.setObjectName('panel')
         rl = QVBoxLayout(w)
         rl.setContentsMargins(10, 8, 10, 8)
         rl.setSpacing(6)
         tl = QHBoxLayout()
-        self.tiles = {}
         for k, cap, tip in (('agree', 'Agreement', 'Camera views where CARLA and the prediction at the actor\'s size '
                                                    'give the same verdict'),
                             ('nominal', 'With the study', 'The same against the study\'s nominal targets'),
@@ -525,11 +481,7 @@ class CriticalCarlaPage(QWidget):
         if new.to_dict() == st.to_dict():
             self._sync_fields()
             return False
-
-        def fn(p):
-            p.analysis.critical_carla = new.to_dict()
-        self.ctx.store.edit('analysis', fn, f'CARLA critical targets: {text}')
-        return True
+        return self.edit_settings(new.to_dict(), f'CARLA critical targets: {text}')
 
     def set_actor(self, uid, choice) -> bool:
         acts = dict(self.settings.actors)
@@ -542,7 +494,7 @@ class CriticalCarlaPage(QWidget):
                          actors=acts)
 
     def _town_edited(self):
-        self._set(f'town {self.town.text().strip() or "the CARLA page\'s"}', town=self.town.text().strip())
+        self._set('town ' + (self.town.text().strip() or "the CARLA page's"), town=self.town.text().strip())
 
     def _weather_picked(self, i):
         if not self._syncing and i >= 0:
@@ -551,9 +503,12 @@ class CriticalCarlaPage(QWidget):
     def _spawns_edited(self):
         self._set(f'spawn points {self.spawns.text().strip()}', spawn_points=self.spawns.text())
 
+    def sync_settings(self):
+        self._sync_fields()
+
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             self.town.setText(st.town)
             self.weather.setCurrentIndex(max(self.weather.findData(st.weather), 0))
@@ -563,7 +518,7 @@ class CriticalCarlaPage(QWidget):
             self.group.setChecked(st.group)
             self._fill_targets()
         finally:
-            self._syncing = False
+            self._syncing = was
 
     def _fill_targets(self):
         p = self.ctx.store.project
@@ -647,165 +602,130 @@ class CriticalCarlaPage(QWidget):
         return ok
 
     # ------------------------------------------------------------------ state
-    def _key(self, p=None):
-        p = p or self.ctx.store.project
+    def _key(self):
+        p = self.ctx.store.project
         return json.dumps({'cc': CC.settings_of(p).to_dict(), 'targets': CR.settings_of(p).to_dict()['targets'],
-                           'sim': self._sim().to_dict() if p is self.ctx.store.project else None},
-                          sort_keys=True, default=str)
+                           'sim': self._sim().to_dict()}, sort_keys=True, default=str)
 
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for[1] != self._key()
+    def key(self):
+        # the settings by what they hold (an undo back to them makes the result current again), and the rig
+        return self._key(), self.ctx.store.design_key(self.DESIGN)
 
-    def _on_change(self, *_):
-        if not self.isVisible():
-            self._dirty = True
-            return
-        self._sync_fields()
-        self.refresh()
+    def _theme_changed(self, *_):
+        if not self._shut:
+            self._show()
 
-    def _on_replaced(self, *_):
-        self._gen += 1                                # a run still going is for the old project
-        self.result, self._for, self.busy = None, None, False
-        self.status_text = ''
-        self._sync_fields()
-        self.refresh()
-
-    def _retheme(self, *_):
-        self._show()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.activate()
+    def _shown(self):
+        super()._shown()
+        self._refresh_server()                  # looks whether a server answers; never starts one
+        self.srv_timer.start()
 
     def hideEvent(self, e):
         super().hideEvent(e)
         self.srv_timer.stop()
 
-    def activate(self):
-        if self._dirty:
-            self._dirty = False
-            self._sync_fields()
-        self._refresh_server()
-        self.srv_timer.start()
-        self.refresh()
+    def shutdown(self):
+        self.srv_timer.stop()
+        super().shutdown()
 
-    # ------------------------------------------------------------------ jobs
-    def _start(self, title, work):
-        win = self.ctx.window
-        gen = self._gen
-        if win is not None and hasattr(win, 'run_job'):
-            return win.run_job(JOB, title, work, lambda out: self._thread_done(gen, out),
-                               lambda m: self._failed(gen, m))
+    # ------------------------------------------------------------------ the run
+    def running_text(self, snapshot):
+        todo = self._todo
+        if todo and todo[0] == 'open':
+            n = len(todo[1])
+            return f'Comparing {n} drive{"s" * (n != 1)}…'
+        return 'Running…'
 
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except Exception as e:                    # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+    def engine_for(self, snapshot):
+        return None                             # core.critical_carla makes the study's own
 
-    def _progress(self, gen, f, text):
-        if gen == self._gen:
-            self.bar.show()
-            self.bar.setValue(int(f * 1000))
-            if text:
-                self.status.setText(text)
+    def compute(self, snapshot, engine, progress, cancel):
+        todo = self._todo
+        st = CC.settings_of(snapshot)
+        if todo[0] == 'open':
+            _, drives, keys = todo
+            res = CC.analyse(snapshot, [{'dir': d, 'key': k, 'group': None, 'spawn_point': None, 'reused': True}
+                                        for d, k in zip(drives, keys)], st, progress=progress, cancel=cancel)
+            if res is not None and not CC.make_crops(res, cancel=cancel):
+                return None
+            return res
+        _, sim, out, python, runner = todo
+        res = CC.run(snapshot, None, st, None, lambda f, t='': progress(0.97 * f, t), cancel, sim, out, python,
+                     runner)
+        if res is not None and not CC.make_crops(res, progress=lambda f, t='': progress(0.97 + 0.03 * f, t),
+                                                 cancel=cancel):
+            return None
+        return res
 
-    def _thread_done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled: drives already recorded are kept and reused.' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._for = res, key
+    def describe(self, res):
         m = res.metrics
-        self.status_text = (f'{m["pairs"]} camera views compared in {res.seconds:.0f} s, '
-                            f'{sum(1 for d in res.drives if d.get("reused"))} of {len(res.drives)} drives reused')
+        return (f'{m["pairs"]} camera views compared in {res.seconds:.0f} s, '
+                f'{sum(1 for d in res.drives if d.get("reused"))} of {len(res.drives)} drives reused')
+
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if text and gen == self._gen and not self._gone():
+            self.status.setText(text)
+
+    def _done(self, gen, key, variant, res):
+        live = gen == self._gen and not self._gone()
+        super()._done(gen, key, variant, res)
+        if not live:
+            return
+        if res is None:
+            self.status_text = 'Cancelled: drives already recorded are kept and reused.'
+            self.refresh_status()
+            return
+        m = res.metrics
         self.ctx.store.project.add_log('critical_carla', f'{m["agree"]} of {m["pairs"]} camera views agree with the '
                                                          f'critical-targets study in CARLA')
         self.ctx.msg(f'Critical targets in CARLA · {self.status_text}', 5000)
-        self._fill_pickers()
-        self.refresh()
 
-    def _failed(self, gen, msg):
-        if gen == self._gen and self.busy:
-            self.busy = False
-            self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
+    def cancel(self) -> bool:
+        did = super().cancel()
+        if did:
+            self.status_text = 'Cancelled: drives already recorded are kept and reused.'
+            self.refresh_status()
+        return did
 
-    def run(self, plan=None) -> bool:
+    def _refuse(self, why) -> bool:
+        self.status_text = why
+        self.refresh_status()
+        return False
+
+    def run(self, plan=None, quiet=False) -> bool:
         """Every scene driven in CARLA (drives already there from the same rig reused) and compared: a background
-        job."""
+        job. It needs a CARLA server that already answers: it never starts one."""
         if self.busy:
             return False
         if isinstance(plan, dict):              # reached from a Copilot plan: only with its approval record
             from ...assistant import copilot as CP
             ok, why = CP.gate(self.ctx.store.project, plan, 'critical_carla', self.settings.to_dict())
             if not ok:
-                self.status_text = why
-                self.refresh()
-                return False
+                return self._refuse(why)
         from ...sim import server as SV
         win = self.ctx.window
         other = win.carla_user('critical_carla') if win is not None and hasattr(win, 'carla_user') else ''
         if other:                                     # one client steps a synchronous CARLA world
-            self.status_text = other
-            self.refresh()
-            return False
+            return self._refuse(other)
         p = self.ctx.store.project
         if not any(t['enabled'] for t in CR.settings_of(p).targets):
-            self.status_text = 'Add critical targets first (Analysis ▸ Critical targets).'
-            self.refresh()
-            return False
+            return self._refuse('Add critical targets first (Analysis ▸ Critical targets).')
         if self._plan is not None and not self._plan.drives:
-            self.status_text = 'None of the targets can be stood in CARLA (see the Targets table).'
-            self.refresh()
-            return False
+            return self._refuse('None of the targets can be stood in CARLA (see the Targets table).')
         sim = self._sim()
         python = self.python
         if self.runner is None:
             python = python or CC.carla_python()
             if not python:
-                self.status_text = 'Choose CARLA\'s client Python on Simulate ▸ CARLA first.'
-                self.refresh()
-                return False
+                return self._refuse('Choose CARLA\'s client Python on Simulate ▸ CARLA first.')
             if not SV.port_open('127.0.0.1', sim.port):
-                self.status_text = f'No CARLA server answers on port {sim.port}: Start server (or Simulate ▸ CARLA).'
-                self.refresh()
-                return False
-        st = self.settings
-        snap = p.snapshot()
+                return self._refuse(f'No CARLA server answers on port {sim.port}: Start server (or Simulate ▸ '
+                                    'CARLA).')
         out = self.out_dir or workdir.project_dir(p, workdir.get(self.ctx.settings), 'carla', 'critical',
                                                   workdir.slug(p.variant.name))
-        key = (p, self._key(p))
-        runner = self.runner
-        self._gen += 1
-        self.busy = True
-        self.status_text = 'Running…'
-        self.bar.setValue(0)
-
-        def work(progress, cancel):
-            res = CC.run(snap, None, st, None, lambda f, t='': progress(0.97 * f, t), cancel, sim, out, python,
-                         runner)
-            if res is not None and not CC.make_crops(res, progress=lambda f, t='': progress(0.97 + 0.03 * f, t),
-                                                     cancel=cancel):
-                return key, None
-            return key, res
-        ok = self._start('Critical targets in CARLA', work)
-        if not ok:
-            self.busy = False
-            self.status_text = 'Another run is going.'
-        self.refresh()
-        return ok
+        self._todo = ('drive', sim, out, python, self.runner)
+        return super().run(quiet)
 
     def open_drives(self, folder=None) -> bool:
         """Compare drives recorded before (a folder of drives, or one drive) without CARLA: a background job."""
@@ -818,70 +738,29 @@ class CriticalCarlaPage(QWidget):
                 return False
         drives = [folder] if CC.is_drive(folder) else CC.drives_in(folder)
         if not drives:
-            self.status_text = f'No CARLA drive with ground truth in {folder}.'
-            self.refresh()
-            return False
-        p = self.ctx.store.project
-        st = self.settings
-        snap = p.snapshot()
-        key = (p, self._key(p))
-        self._gen += 1
-        self.busy = True
-        self.status_text = f'Comparing {len(drives)} drive{"s" * (len(drives) != 1)}…'
+            return self._refuse(f'No CARLA drive with ground truth in {folder}.')
+        # per-seed subfolders named alike stay apart ('seed2/scene1-…')
+        self._todo = ('open', drives, CC.drive_keys(drives))
+        return super().run()
 
-        keys = CC.drive_keys(drives)              # per-seed subfolders named alike stay apart ('seed2/scene1-…')
-
-        def work(progress, cancel):
-            res = CC.analyse(snap, [{'dir': d, 'key': k, 'group': None, 'spawn_point': None, 'reused': True}
-                                    for d, k in zip(drives, keys)], st, progress=progress, cancel=cancel)
-            if res is not None and not CC.make_crops(res, cancel=cancel):
-                return key, None
-            return key, res
-        ok = self._start('Critical targets in CARLA', work)
-        if not ok:
-            self.busy = False
-        self.refresh()
-        return ok
-
-    def cancel(self):
-        win = self.ctx.window
-        j = getattr(win, '_jobs', {}).get(JOB) if win is not None else None
-        if j is not None:
-            j['cancel'].set()
-        elif self.busy:
-            self._gen += 1
-            self.busy = False
-            self.status_text = 'Cancelled'
-        self.refresh()
-
-    def export(self, folder=None) -> list:
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the critical targets in CARLA into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(CC.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the critical targets in CARLA to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(CC.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
     def summary(self) -> dict | None:
         return CC.summary(self.result) if self.result is not None else None
 
     # ------------------------------------------------------------------ showing the result
-    def refresh(self):
-        st_txt = self.status_text
-        if self.result is not None and self.stale and not self.busy:
-            st_txt = (st_txt + ' · ' if st_txt else '') + ('Settings or targets changed since the run: Run again '
-                                                           '(drives of the same rig are reused).')
-        self.status.setText(st_txt)
-        self.bar.setVisible(self.busy)
+    def refresh_status(self):
+        super().refresh_status()
         self.b_run.setEnabled(not self.busy)
         self.b_open.setEnabled(not self.busy)
-        self.b_cancel.setEnabled(self.busy)
         self.b_export.setEnabled(self.result is not None and not self.busy)
+
+    def show_result(self, res):
+        if res is not self._listed:                 # the pickers follow the result once, then keep the user's choice
+            self._listed = res
+            self._fill_pickers()
         self._show()
 
     def _fill_pickers(self):

@@ -12,10 +12,13 @@ Every visible camera, lidar and radar of the variant records at a data rate:
 On top come GNSS, IMU and CAN (extra_mbps) and the container's own overhead (message headers, indexes) as a share of
 all of it.
 
-Links: a camera's GMSL2 link carries its raw pixels whatever is recorded (rules.camera_gbps against ecu.link_gbps;
-rules.link_budget raises the issues for those). A lidar or radar sends its packets over the link its interface names
-(1000BASE-T1 …, the fastest of 'A / B'), and every recorded lidar and radar shares the uplink from the switch to the
-recorder.
+Links: a camera's GMSL2 link carries its raw pixels whatever is recorded (rules.camera_gbps against the link rate of
+the deserializer its port is on, core.platforms; rules.link_budget raises the issues for those). A lidar or radar
+sends its packets over the link its interface names (1000BASE-T1 …, the fastest of 'A / B'), and every recorded lidar
+and radar shares the uplink from the switch to the recorder.
+
+The recorder's sustained write is the compute platform's (core.platforms: every unit's NVMe slots × the write rate
+per drive; 1500 MB/s on the default platform) until one is typed in the settings.
 
 Units are decimal, as disks and links are sold: Mbit/s = 10⁶ bit/s, MB = 10⁶ bytes, GB = 10⁹, TB = 10¹².
 Cheap (no geometry): computed again on every edit.
@@ -60,7 +63,8 @@ class RecordingSettings:
     extra_mbps: float = 2.0            # GNSS, IMU, CAN
     container_overhead: float = 0.03   # message headers and indexes, a share of everything recorded
     storage_tb: float = 8.0            # one disk set
-    write_mb_s: float = 1500.0         # sustained write, after any SLC cache is full
+    write_mb_s: float = 1500.0         # sustained write, after any SLC cache is full; settings_of() takes it from
+                                       # the project's compute platform(s) when the project stores none
     write_headroom: float = 1.3        # the disks must sustain this many times the data rate
     shift_hours: float = 8.0
     uplink_gbps: float = 10.0          # switch to recorder, shared by the lidars and radars
@@ -95,6 +99,21 @@ class RecordingSettings:
     def camera_bpp(self, ecu) -> float:
         """Recorded bits per pixel of a camera image."""
         return {'raw': float(ecu.bpp), 'jpeg': self.jpeg_bpp, 'h265': self.h265_bpp}[self.camera_format]
+
+
+def settings_of(project) -> RecordingSettings:
+    """The project's recording settings. The sustained write the project does not store (nobody typed one) is its
+    compute units' own (core.platforms: NVMe slots × the write rate per drive, summed; the default platform's is the
+    1500 MB/s this used before platforms)."""
+    d = getattr(getattr(project, 'analysis', None), 'recording', None)
+    st = RecordingSettings.from_dict(d)
+    if not (isinstance(d, dict) and 'write_mb_s' in d):
+        from . import platforms
+        w = platforms.write_mb_s(project)
+        if w > 0:
+            lo, hi = LIMITS['write_mb_s']
+            st.write_mb_s = min(max(w, lo), hi)
+    return st
 
 
 @dataclass
@@ -161,16 +180,21 @@ def budget(project, variant=None, settings: RecordingSettings | None = None) -> 
     tag, kind, model, slot (a camera's colour slot; a sensor's index among its kind), format, recorded, mbps, mb_s,
     gb_h (the sensor's own data, before the container overhead), link, port, link_mbps (what its link carries),
     link_capacity_mbps (None when the interface is not known), load and link_severity."""
-    st = settings or RecordingSettings.from_dict(getattr(project.analysis, 'recording', None))
+    st = settings or settings_of(project)
     v = variant or project.variant
     e = project.ecu
     rows = []
     bpp = st.camera_bpp(e)
-    gmsl = _num(e.link_gbps) * 1000.0
+    from . import platforms
+    lay = platforms.layout(project)                    # each camera's link rate is its deserializer's
     for c in v.cameras:
         if not c.visible:
             continue
         m = project.module_for(c)
+        if R.off_link(project, c):                    # a consumer 360 camera writes its own card, not the recorder
+            rows.append(_row(c.uid, c.tag, 'camera', m.name, c.slot, 'Not recorded · writes its own card', False, 0.0,
+                             m.interface, '', 0.0, None, None, None))
+            continue
         if getattr(m, 'modality', 'rgb') == 'event':          # an event camera: its event rate, not frames
             from . import event_camera as EC
             er = EC.recording_row(project, c)
@@ -182,6 +206,7 @@ def budget(project, variant=None, settings: RecordingSettings | None = None) -> 
             continue
         mbps = _num(m.width_px) * _num(m.height_px) * _num(m.fps) * bpp / 1e6
         wire = R.camera_gbps(project, c) * 1000.0
+        gmsl = _num(lay.link_gbps(c.port)) * 1000.0
         load = wire / gmsl if gmsl > 0 else None
         fmt = f'{FORMAT_LABEL[st.camera_format]} · {bpp:g} bit/px · {m.width_px} × {m.height_px} @ {m.fps:g}'
         rows.append(_row(c.uid, c.tag, 'camera', m.name, c.slot, fmt, True, mbps, m.interface or 'GMSL2',

@@ -91,11 +91,22 @@ class CamViewsPage(QWidget):
         self.views = []
         self._uids = None
         self._busy = False
-        ctx.store.changed.connect(lambda *_: self.rebuild())
-        ctx.store.project_replaced.connect(self.rebuild)
-        ctx.analysis.finished.connect(lambda *_: self.refresh())
+        # bound slots, not lambdas: they go with the page (a lambda on the store kept it alive and fired into its
+        # deleted widgets when the window had closed)
+        ctx.store.changed.connect(self._store_changed)
+        ctx.store.project_replaced.connect(self._store_changed)
+        ctx.analysis.finished.connect(self._analysis_finished)
 
     # ------------------------------------------------------------------ standing objects in the stitched view
+    def _store_changed(self, *_):
+        self.rebuild()
+
+    def _analysis_finished(self, *_):
+        self.refresh()
+
+    def _bowl_ready(self, *_):
+        self.bowl_status.setText(self.bowl_scene.bowl.status)
+
     def _objects_bar(self):
         from ...core.stitched_objects import OBJECTS
         from ..widgets import button
@@ -138,7 +149,7 @@ class CamViewsPage(QWidget):
         row.addWidget(self.adv_note, 1)
         ctl.ready.connect(self.refresh)
         ctl.advice_ready.connect(self._advice_changed)
-        self.ctx.store.changed.connect(lambda *_: self._sync_objects())
+        self.ctx.store.changed.connect(self._sync_objects)
         self.ctx.store.project_replaced.connect(self._sync_objects)
         self._sync_objects()
         return row
@@ -173,7 +184,7 @@ class CamViewsPage(QWidget):
         self.bev.show_objects = on
         try:
             self.ctx.settings.setValue('camviews/objects', on)
-        except Exception:
+        except AttributeError:                 # a context without settings (a test's): the choice is not remembered
             pass
         self.bev.update()
 
@@ -264,8 +275,8 @@ class CamViewsPage(QWidget):
             self.bowl_fields[key] = f
         self.bowl_status = label('', muted=True, small=True)
         g.addWidget(self.bowl_status, 1, 5)
-        ctl.ready.connect(lambda: self.bowl_status.setText(ctl.status))
-        self.ctx.store.changed.connect(lambda *_: self._sync_bowl_fields())
+        ctl.ready.connect(self._bowl_ready)
+        self.ctx.store.changed.connect(self._sync_bowl_fields)
         self.ctx.store.project_replaced.connect(self._sync_bowl_fields)
         return w
 

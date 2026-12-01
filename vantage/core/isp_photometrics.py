@@ -605,8 +605,8 @@ class CamGeom:
         """Solid angle (sr) of one sensor pixel at off-axis angle theta."""
         i = self.intr
         th = np.maximum(np.asarray(theta, float), 1e-4)
-        r = np.maximum(r_of_theta(th, i.f_mm, i.projection, i.kb), 1e-9)
-        dr = np.maximum(dr_dtheta(th, i.f_mm, i.projection, i.kb), 1e-9)
+        r = np.maximum(r_of_theta(th, i.f_mm, i.projection, i.kb, i.radial), 1e-9)
+        dr = np.maximum(dr_dtheta(th, i.f_mm, i.projection, i.kb, i.radial), 1e-9)
         return i.pixel_mm ** 2 / max(i.aspect, 1e-6) * np.sin(th) / (r * dr)
 
 

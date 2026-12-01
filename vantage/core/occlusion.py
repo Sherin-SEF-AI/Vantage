@@ -1,14 +1,19 @@
-"""Per-camera occlusion as a cube map of depth + shade: the body and rig rasterised with QPainter, the sensor and
-camera housings composited in.
+"""Per-camera occlusion as a cube map of depth + shade: the body and rig rasterised with a depth buffer in numpy, the
+sensor and camera housings composited in.
 
 Each cube face stores, per direction from the camera centre, the distance to the nearest body or rig triangle and a
-flat shade value. The triangles are painted far to near by the distance of their nearest point (painter's algorithm),
-each in a colour that encodes its index; the depth of a texel is then the exact distance along the ray through the texel's
-centre to the plane of the triangle drawn there, t = n·(v0 − pos) / (n·d) (metres, float32; at most the triangle's
-farthest corner, for the texels a polygon's one-pixel outline adds at its edges). Only the texel's size limits it,
-not the triangle's: the centroid's distance, stored until 0.2.0, was 15 % off in the median and over 3× in 5 % of
-directions. Rotating a camera does not change its cube map, so tolerance studies and aim changes reuse it; only a
-position change rebuilds it.
+flat shade value. A texel holds the exact distance along the ray through its centre to the first triangle that ray
+hits, t = n·(v0 − pos) / (n·d) (metres, float32): the triangles are depth-tested per texel, so triangles that cross
+or lie close together come out right (the painter's order used until 0.10.0 could not order those). A triangle's
+outline, one texel wide, covers texels as well (build_cube_zbuffer says how), so silhouettes err on the side of
+blocking and nothing thinner than a texel is lost. Only the texel's size limits the depth, not the triangle's: the
+centroid's distance, stored until 0.2.0, was 15 % off in the median and over 3× in 5 % of directions. Rotating a
+camera does not change its cube map, so tolerance studies and aim changes reuse it; only a position change rebuilds
+it.
+
+The rasteriser uses no Qt and takes no lock: worker threads build maps side by side (numpy releases the interpreter
+lock in its loops). The QPainter rasteriser is kept as build_cube_painter, for comparison and as a fallback: the
+environment variable VANTAGE_OCCLUSION=painter makes build_cube (and Mesh.plan_mask) use it.
 
 Housings (core.housings: every lidar, radar, GNSS antenna and IMU housing and every other camera's module body) are
 not rasterised into that static map: a cube map asked for from an occluder that carries housings (HousedOccluder) is
@@ -19,7 +24,7 @@ per camera and re-merges, and never re-rasterises a body map. The housing whose 
 optical centre) lies at the cube's position, within OWN_TOL_M, is that cube's own and left out of it.
 
 Body in front. Where the static map leaves it in doubt (within the occluder's largest triangle radius of the housing's
-hit: the triangle the painter's order put at a texel can be a farther one near a silhouette), the texel's ray is tested
+hit: a texel at a silhouette can hold a triangle whose outline alone crosses it), the texel's ray is tested
 exactly against the body and rig triangles near it: a housing texel is
 kept only if no triangle lies in front of the hit or less than EMBED_TOL_M behind it (a radar behind a bumper fascia,
 a camera module sunk into a panel do not show; the body is kept there). Elsewhere the housing is the nearer surface.
@@ -27,6 +32,7 @@ a camera module sunk into a panel do not show; the body is kept there). Elsewher
 from __future__ import annotations
 
 import math
+import os
 import threading
 from collections import OrderedDict
 
@@ -219,9 +225,11 @@ def tri_distance(tri: np.ndarray, p) -> np.ndarray:
     return np.where(np.isfinite(d), np.minimum(d, corner), corner)
 
 
-def build_cube(geom: OccluderGeom, pos, n: int = FACE_N) -> CubeDepth:
-    """The cube map of geom's triangles seen from pos: per texel the exact distance (metres) along the texel's centre
-    ray to the plane of the nearest triangle (painter's order) and its shade; inf and 0 where nothing is hit."""
+def build_cube_painter(geom: OccluderGeom, pos, n: int = FACE_N) -> CubeDepth:
+    """The cube map as it was built until 0.10.0, kept for comparison and as a fallback (VANTAGE_OCCLUSION=painter):
+    the triangles painted with QPainter far to near (painter's order, not a depth test), one painter at a time. Per
+    texel the distance (metres) along the texel's centre ray to the plane of the triangle painted last there and its
+    shade; inf and 0 where nothing is hit."""
     from PyQt6.QtGui import QImage, QPainter, QPolygonF, QColor, QPen
     from PyQt6.QtCore import QPointF
 
@@ -297,8 +305,245 @@ def build_cube(geom: OccluderGeom, pos, n: int = FACE_N) -> CubeDepth:
     return CubeDepth(depth, shade_out, pos)
 
 
+OUTLINE_FRONT = 0.01        # a triangle's outline in a texel is in front of the centre hit when this much nearer
+CHUNK = 1 << 18             # texels rasterised at a time: bounds the working arrays (a few MB per thread)
+_TIE = 1e-9                 # of a texel: an edge this close to a boundary between texels is on it (rounding aside)
+_TEXEL_NORM: dict = {}
+
+
+def _texel_norm(n: int) -> np.ndarray:
+    """|(u, v, 1)| for every texel centre of a cube map with n × n texels per face, face by face and row by row
+    (6·n·n,): the same on all six faces (cached)."""
+    L = _TEXEL_NORM.get(n)
+    if L is None:
+        c = (np.arange(n) + 0.5) / n * 2 - 1
+        L = np.tile(np.sqrt(1.0 + c[None, :] ** 2 + c[:, None] ** 2).ravel(), 6)
+        L.setflags(write=False)
+        _TEXEL_NORM[n] = L
+    return L
+
+
+def _fragments(base, x0, ln, w0, wx):
+    """The texels of spans (rows of triangles): span k covers ln[k] texels from column x0[k] in the row whose first
+    texel has the flat index base[k]; w = w0[k] + wx[k] · column is its affine function along the row. Returns
+    (flat texel index, w, span index) per texel."""
+    start = np.cumsum(ln) - ln
+    sp = np.repeat(np.arange(len(ln)), ln)
+    xf = np.arange(int(start[-1] + ln[-1])) + (x0 - start)[sp]
+    return xf + base[sp], w0[sp] + wx[sp] * xf, sp
+
+
+def _chunks(ln) -> np.ndarray:
+    """Span indices that cut spans of ln[k] texels into runs of about CHUNK texels: [0, …, len(ln)]."""
+    cs = np.cumsum(ln)
+    cuts = np.searchsorted(cs, np.arange(1, int(cs[-1] // CHUNK) + 1) * CHUNK)
+    return np.unique(np.concatenate([[0], cuts, [len(ln)]]))
+
+
+def _raster_face(f, q, m, plane_h, near, far, cdist, shade, n, L, depth, shade_out, zo, so, ko):
+    """Rasterise the triangles q (K, 3 corners, 3: right, up, forward in face f's frame, the camera at the origin)
+    into the flat buffers of the whole cube, with a depth test: the texels whose centre ray hits a triangle into
+    depth and shade_out, the texels of a triangle's outline that count (see build_cube_zbuffer) into zo and so (ko:
+    the order of the triangle that has each). m (K, 3): the triangles' plane normals in the face's frame; plane_h,
+    near, far, cdist, shade: per triangle."""
+    half = n / 2.0
+    z = q[..., 2]
+    front = z >= NEAR
+    with np.errstate(divide='ignore', invalid='ignore'):
+        sx = (q[..., 0] / z + 1.0) * half
+        sy = (1.0 - q[..., 1] / z) * half
+    lox, hix = np.where(front, sx, np.inf).min(axis=1), np.where(front, sx, -np.inf).max(axis=1)
+    loy, hiy = np.where(front, sy, np.inf).min(axis=1), np.where(front, sy, -np.inf).max(axis=1)
+    part = np.flatnonzero(~front.all(axis=1))
+    if len(part):
+        # a triangle that crosses the near plane: its box on the face is that of the part in front (the corners in
+        # front and where its edges cross the plane). Only the box needs it: the edge tests below are exact for any
+        # triangle, wherever its corners are
+        qp, fp = q[part], front[part]
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            cross = fp[:, a] != fp[:, b]
+            za, zb = qp[:, a, 2], qp[:, b, 2]
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t = (NEAR - za) / (zb - za)
+                px = ((qp[:, a, 0] + t * (qp[:, b, 0] - qp[:, a, 0])) / NEAR + 1.0) * half
+                py = (1.0 - (qp[:, a, 1] + t * (qp[:, b, 1] - qp[:, a, 1])) / NEAR) * half
+            lox[part] = np.minimum(lox[part], np.where(cross, px, np.inf))
+            hix[part] = np.maximum(hix[part], np.where(cross, px, -np.inf))
+            loy[part] = np.minimum(loy[part], np.where(cross, py, np.inf))
+            hiy[part] = np.maximum(hiy[part], np.where(cross, py, -np.inf))
+    # the texels that hold the corners (texel i holds [i, i + 1): a corner on a boundary is in the texel after it)
+    x0, x1 = np.maximum(np.floor(lox + _TIE), 0.0), np.minimum(np.floor(hix + _TIE), n - 1.0)
+    y0, y1 = np.maximum(np.floor(loy + _TIE), 0.0), np.minimum(np.floor(hiy + _TIE), n - 1.0)
+    ok = (x0 <= x1) & (y0 <= y1)
+    if not ok.all():
+        sel = np.flatnonzero(ok)
+        if not len(sel):
+            return
+        q, m, plane_h, near, far = q[sel], m[sel], plane_h[sel], near[sel], far[sel]
+        cdist, shade = cdist[sel], shade[sel]
+        x0, x1, y0, y1 = x0[sel], x1[sel], y0[sel], y1[sel]
+    K = len(q)
+    # edge functions: the plane through the camera and an edge has the normal e = a × b, and a texel's centre ray d
+    # is inside the triangle when e·d has the sign of the triangle's orientation for all three edges. e·d is affine
+    # in the texel's column and row (d = (u, v, 1)), so no perspective division and no clipping is needed
+    q0, q1, q2 = q[:, 0], q[:, 1], q[:, 2]
+    E = np.stack([np.cross(q1, q2), np.cross(q2, q0), np.cross(q0, q1)], axis=1)      # (K, 3 edges, 3)
+    det = np.einsum('ij,ij->i', q0, E[:, 0])
+    E *= np.where(det < 0, -1.0, 1.0)[:, None, None]
+    c1 = 1.0 - 0.5 / half                       # u = column / half − c1, v = c1 − row / half
+    A = E[..., 0] / half
+    B = -E[..., 1] / half
+    C = E[..., 2] + (E[..., 1] - E[..., 0]) * c1
+    # a triangle's outline: the line one texel wide along each edge (as a pen draws it: the texels the edge passes
+    # through where it crosses their centre line), so half a texel more along each edge's steeper axis. An edge
+    # exactly on the boundary between two texels is in the one after it, as a point on the boundary is (the painter
+    # had it so): a part seen edge-on in the car's plane of symmetry from a camera on it is one texel wide, not two,
+    # and no rounding decides which
+    steep = np.where(np.abs(B) >= np.abs(A), B, A)
+    off = (0.5 - np.sign(steep) * _TIE) * np.abs(steep)
+    # seen edge-on (the camera in the triangle's plane, to rounding) a triangle has no inside, only its outline
+    flat = np.abs(det) <= 1e-12 * np.sqrt((q0 * q0).sum(axis=1) * (q1 * q1).sum(axis=1) * (q2 * q2).sum(axis=1))
+    # rows of every triangle; per row the columns whose centre is inside (il..ir) and those with the outline (xl..xr)
+    h = (y1 - y0 + 1.0).astype(np.intp)
+    R = int(h.sum())
+    tr = np.repeat(np.arange(K), h)
+    yy = np.arange(R) - np.repeat(np.cumsum(h) - h - y0.astype(np.intp), h)
+    xl, xr = x0[tr], x1[tr]
+    il, ir = xl, xr
+    none = flat[tr]
+    dead = np.zeros(R, bool)
+    for e in range(3):
+        a = A[:, e][tr]
+        g = B[:, e][tr] * yy + C[:, e][tr]
+        o = off[:, e][tr]
+        up, dn = a > 0, a < 0                    # the edge bounds the row from the left, from the right
+        with np.errstate(divide='ignore', invalid='ignore'):
+            r = -g / a
+            ro = r - o / a
+        il = np.maximum(il, np.where(up, np.ceil(r), -np.inf))
+        ir = np.minimum(ir, np.where(dn, np.floor(r), np.inf))
+        xl = np.maximum(xl, np.where(up, np.ceil(ro), -np.inf))
+        xr = np.minimum(xr, np.where(dn, np.floor(ro), np.inf))
+        zero = ~(up | dn)
+        none |= zero & (g < 0)
+        dead |= zero & (g + o < 0)
+    keep = np.flatnonzero((xr >= xl) & ~dead)
+    if not len(keep):
+        return
+    tr, yy, xl, xr = tr[keep], yy[keep], xl[keep].astype(np.intp), xr[keep].astype(np.intp)
+    none = none[keep] | (ir[keep] < il[keep])
+    il = np.where(none, xr + 1, il[keep]).astype(np.intp)       # no inside in this row: all of it is outline
+    ir = np.where(none, xr, ir[keep]).astype(np.intp)
+    base = f * n * n + yy * n
+    mp = m[tr]
+    # the depth along a texel's centre ray to the triangle's plane: h · |d| / (m·d), m·d affine along the row
+    w0 = mp[:, 2] + (mp[:, 1] - mp[:, 0]) * c1 - mp[:, 1] / half * yy
+    wx = mp[:, 0] / half
+    ins = np.flatnonzero(ir >= il)
+    if len(ins):
+        hp = plane_h[tr[ins]]
+        ib, ix, ln, ish = base[ins], il[ins], ir[ins] - il[ins] + 1, shade[tr[ins]]
+        iw0, iwx = w0[ins] / hp, wx[ins] / hp
+        cuts = _chunks(ln)
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            lp, w, sp = _fragments(ib[a:b], ix[a:b], ln[a:b], iw0[a:b], iwx[a:b])
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t = (L[lp] / w).astype(np.float32)
+            t[~(t > 0)] = np.inf
+            np.minimum.at(depth, lp, t)
+            win = np.flatnonzero(depth[lp] == t)
+            shade_out[lp[win]] = ish[a:b][sp[win]]
+    # the outline: left and right of the inside
+    ox = np.concatenate([xl, ir + 1])
+    oln = np.concatenate([il - xl, xr - ir])
+    out = np.flatnonzero(oln > 0)
+    if len(out):
+        orow = np.concatenate([np.arange(len(tr)), np.arange(len(tr))])[out]
+        lp, w, sp = _fragments(base[orow], ox[out], oln[out], w0[orow], wx[orow])
+        ft = tr[orow][sp]
+        hp, fa = plane_h[ft], far[ft]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            t = hp * L[lp] / w
+            # the farthest the triangle's plane gets within the texel (m·d is smallest at one of its corners)
+            tfar = np.abs(hp) * L[lp] / (np.abs(w) - (0.5 * (np.abs(wx) + np.abs(mp[:, 1]) / half))[orow][sp])
+        # the plane behind the ray or parallel to it (a texel past a grazing triangle's edge): the centroid's
+        # distance; never nearer than the triangle's nearest point or beyond its farthest corner
+        good = (t > 0) & (t < np.inf)
+        t = np.minimum(np.maximum(np.where(good, t, cdist[ft]), near[ft]), fa)
+        tfar = np.maximum(np.where(good & (tfar > 0), np.minimum(tfar, fa), fa), t)
+        # it counts where the centre ray hits nothing, or what it hits lies behind all of the triangle's plane in
+        # the texel (another surface in front; the neighbour across a crease meets the hit surface in the texel)
+        ahead = np.flatnonzero(tfar < depth[lp] * (1.0 - OUTLINE_FRONT))
+        lp, t, ft = lp[ahead], t[ahead], ft[ahead]
+        # of several outlines in a texel, the triangle whose nearest point is nearest has it (then the nearer
+        # centroid), as the painter's order had: at a silhouette edge that is the triangle facing the camera, not
+        # its neighbour round the back, whose plane the ray past the edge would meet first
+        key = near[ft] + 1e-9 * cdist[ft]
+        np.minimum.at(ko, lp, key)
+        win = np.flatnonzero(ko[lp] == key)
+        zo[lp[win]] = t[win]
+        so[lp[win]] = shade[ft[win]]
+
+
+def build_cube_zbuffer(geom: OccluderGeom, pos, n: int = FACE_N) -> CubeDepth:
+    """The cube map of geom's triangles seen from pos, rasterised with numpy and a depth test. Per texel: the exact
+    distance (metres) along the texel's centre ray to the first triangle it hits and that triangle's shade.
+
+    A triangle's outline, the line one texel wide along each of its edges (the texels an edge passes through, as the
+    painter's pen drew it), covers texels whose centre ray misses the triangle: silhouettes stay on the safe side by
+    up to half a texel and a part thinner than a texel never falls between centre rays. Such a texel stores the
+    distance along its centre ray to the triangle's plane, kept within the triangle's own nearest and farthest
+    distance. That holds where the centre ray hits nothing, or where what it hits is more than OUTLINE_FRONT behind
+    all of the triangle's plane in the texel (another surface in front, not the neighbouring triangle across a
+    crease: there the exact hit stays). Where several outlines cross a texel, the triangle with the nearest point
+    has it (the painter's order), so the rim of a silhouette is shaded as the side that faces the camera. inf and 0
+    where nothing is hit. No Qt, no lock: any number of threads build maps at once."""
+    pos = np.asarray(pos, float)
+    depth = np.full(6 * n * n, np.inf, np.float32)
+    shade_out = np.zeros(6 * n * n, np.uint8)
+    rel = geom.tri - pos                                     # (M, 3, 3)
+    if len(rel):
+        zo = np.full(6 * n * n, np.inf, np.float32)
+        so = np.zeros(6 * n * n, np.uint8)
+        ko = np.full(6 * n * n, np.inf)
+        near = tri_distance(geom.tri, pos)
+        far = np.sqrt(np.einsum('ijk,ijk->ij', rel, rel)).max(axis=1)
+        cdist = np.minimum(np.linalg.norm(geom.centroid - pos, axis=1), far)
+        plane_h = geom.plane_d - geom.plane_n @ pos          # n·(v0 − pos): the plane's offset from pos
+        shade = geom.shade.astype(np.uint8)
+        L = _texel_norm(n)
+        pad = 1.0 + 4.0 / n                                  # two texels: a triangle just outside can reach the rim
+        for f, (fw, rt, up) in enumerate(FACES):
+            Bf = np.stack([rt, up, fw]).T
+            q = rel @ Bf                                     # (M, 3, 3): right, up, forward
+            x, y, z = q[..., 0], q[..., 1], q[..., 2]
+            kz = pad * z
+            sel = np.flatnonzero((z >= NEAR).any(axis=1) & ~((x > kz).all(axis=1) | (x < -kz).all(axis=1)
+                                                             | (y > kz).all(axis=1) | (y < -kz).all(axis=1)))
+            if len(sel):
+                _raster_face(f, q[sel], geom.plane_n[sel] @ Bf, plane_h[sel], near[sel], far[sel], cdist[sel],
+                             shade[sel], n, L, depth, shade_out, zo, so, ko)
+        take = np.flatnonzero(zo < depth)
+        depth[take] = zo[take]
+        shade_out[take] = so[take]
+    return CubeDepth(depth.reshape(6, n, n), shade_out.reshape(6, n, n), pos)
+
+
+def build_cube(geom: OccluderGeom, pos, n: int = FACE_N) -> CubeDepth:
+    """The cube map of geom's triangles seen from pos: per texel the exact distance (metres) along the texel's centre
+    ray to the nearest triangle and its shade; inf and 0 where nothing is hit. The numpy depth-buffer rasteriser
+    (build_cube_zbuffer) unless the environment asks for the old QPainter one (VANTAGE_OCCLUSION=painter)."""
+    if os.environ.get('VANTAGE_OCCLUSION', '').strip().lower() == 'painter':
+        return build_cube_painter(geom, pos, n)
+    return build_cube_zbuffer(geom, pos, n)
+
+
 class CubeCache:
-    """LRU of cube maps keyed by (geometry version, position rounded to 1 mm).
+    """LRU of cube maps keyed by (geometry version, position to the micrometre).
+
+    (Until 0.10.0 the key was the position to the millimetre: a map built for one position answered for another
+    about a millimetre away, so with body surfaces a centimetre from a lens a result could depend on which of two
+    nearby positions was asked for first, for instance on the number of workers of an experiment.)
 
     For a HousedOccluder the static body + rig map is kept as before and the housings are composited into it: each
     housing's footprint layer is cached on (static map, housing), each composite on (static map, the housings in it),
@@ -317,7 +562,7 @@ class CubeCache:
 
     @staticmethod
     def _key(geom, pos):
-        return (geom.version, tuple(np.round(np.asarray(pos, float), 3)))
+        return (geom.version, tuple(np.round(np.asarray(pos, float), 6).tolist()))
 
     def peek(self, geom, pos) -> CubeDepth | None:
         """The cube map for this position if its body map is already built (never rasterises one; housings are

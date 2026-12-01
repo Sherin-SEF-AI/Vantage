@@ -2,20 +2,21 @@
 through the recorded rig and a proposed rig variant with Vantage's own lens and lidar models, and detection compared
 between the two on the re-rendered drive (core.splat_reproject).
 
-Building the scene, the preview and the A/B run are background jobs with Cancel; the scene is cached in the working
-folder (<working folder>/<project>/splat/) and reused while the drive and the build settings stay the same. Nothing runs
-by itself after an edit: a result made from other settings is marked stale."""
+Building the scene, the preview, the A/B run, the re-drive and the nudge view are jobs of the window's job manager
+(ui.jobs) with Cancel; those whose result is of the project are bound to it (another project opened meanwhile drops
+them), a download and a re-shot export run on. The scene is cached in the working folder
+(<working folder>/<project>/splat/) and reused while the drive and the build settings stay the same. Nothing runs by
+itself after an edit: a result made for another state of the rigs or the settings (store.design_key) is marked
+stale, and an undo back to that state clears the mark."""
 from __future__ import annotations
 
 import json
 import os
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QImage, QPainter
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
                              QProgressBar, QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
                              QVBoxLayout, QWidget)
 
@@ -25,10 +26,17 @@ from ...core import neural_replay as NR
 from ...core import redrive as RD
 from ...core import relight as RL
 from ...core import splat_reproject as SP
+from ..jobs import JobManager
+from ..pagebase import scrolling
+from ..store import Section as S, study
 from ..theme import STATUS, THEME, sans
 from ..widgets import fit_width, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
 
 JOB = 'splat'
+# What the A/B result is of: the two rigs (any variant may be one of them, and the active one is rig B by default),
+# their modules and lenses, the study's own settings, the scene's (neural replay) and the detector's
+DEPENDS = frozenset({S.VARIANTS, S.LIBRARY, study('splat'), study('neural_replay'), study('detection_eval')})
+BOUND = frozenset({'build', 'preview', 'run', 'redrive', 'neural'})    # jobs whose result is of the project open now
 EMPTY = ('Open a recorded drive (a nuScenes folder or a ROS 2 bag, e.g. a CARLA run), build its scene, choose the rig '
          'to compare with, then Run A/B.')
 # (key, label, unit, decimals, step, tip)
@@ -129,13 +137,6 @@ def _pc(v):
     return '–' if v is None else f'{100 * v:.0f} %'
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-    nudge = pyqtSignal(int, object)
-
-
 class SplatPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
@@ -149,21 +150,19 @@ class SplatPage(QWidget):
         self.status_text = ''
         self.cache_root = None                    # None: <working folder>/<project>/splat
         self._gen = 0
-        self._for = None
+        self._for = None                          # the design key the A/B result was made for
         self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.sig.nudge.connect(self._nudge_done)
+        self._job = None                          # the job in progress when there is no window (tests, scripts)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
         self.nr_result: NR.NeuralResult | None = None    # the neural replay study (Neural replay tab)
         self.rd_result: RD.RedriveResult | None = None   # the data-reuse report (Re-drive tab)
         self.rd_prepared: dict | None = None             # its scene, evidence and calibration (the nudge renders on it)
         self.rd_export: dict | None = None               # the last re-shot export
         self.nudge_out: dict | None = None
-        self._nudge_lock = threading.Lock()
         self._nudge_req = None                           # the latest nudge render asked for (older ones are dropped)
-        self._nudge_running = False
+        self._nudge_running = False                      # a nudge render is going (one at a time)
+        self._nudge_job = None
         self._nudge_gen = 0
         self.setObjectName('base')
         lay = QHBoxLayout(self)
@@ -171,8 +170,10 @@ class SplatPage(QWidget):
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
         split.addWidget(self._left())
-        split.addWidget(self._right())
+        split.addWidget(scrolling(self._right()))     # a small window scrolls the tabs, never squeezes them
         split.setSizes([380, 1000])
+        split.setStretchFactor(1, 1)
+        self.split = split
         lay.addWidget(split)
         ctx.store.changed.connect(self._on_change)
         ctx.store.project_replaced.connect(self._on_replaced)
@@ -327,13 +328,20 @@ class SplatPage(QWidget):
         self.model_status = StatusLine('note', '')
         ll.addWidget(self.model_status)
         ll.addWidget(label(SP.ASSUMPTIONS, muted=True, small=True, wrap=True))
+        ll.addStretch(1)
+        # the status and the buttons stay in view under the scrolling settings, however small the window
+        foot = QWidget()
+        foot.setObjectName('panel')
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(8, 4, 8, 8)
+        fl.setSpacing(4)
         self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
+        fl.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
         self.bar.hide()
-        ll.addWidget(self.bar)
+        fl.addWidget(self.bar)
         bl = QHBoxLayout()
         self.b_export = button('Export…', 'ghost', 'export', 'The study as JSON, the recall and validation as CSV, '
                                                             'previews as PNG and the scene as a 3DGS .ply')
@@ -347,14 +355,22 @@ class SplatPage(QWidget):
                                                           'job; builds the scene first when needed)')
         self.b_run.clicked.connect(lambda: self.run())
         bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        ll.addStretch(1)
+        fl.addLayout(bl)
         sc = QScrollArea()
         sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.Shape.NoFrame)
         sc.setWidget(w)
         fit_width(sc)
         sc.setMinimumWidth(360)
-        return sc
+        side = QWidget()
+        side.setObjectName('panel')
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        sl.addWidget(sc, 1)
+        sl.addWidget(foot)
+        self.side, self.side_scroll, self.footer = side, sc, foot
+        return side
 
     # ------------------------------------------------------------------ right
     def _right(self):
@@ -650,7 +666,7 @@ class SplatPage(QWidget):
 
         def fn(p):
             p.analysis.neural_replay = new
-        self.ctx.store.edit('analysis', fn, f'Neural replay · {text}')
+        self.ctx.store.edit_study('neural_replay', fn, f'Neural replay · {text}')
         return True
 
     def _nr_pick_smpl(self):
@@ -820,7 +836,7 @@ class SplatPage(QWidget):
 
         def fn(p):
             p.analysis.redrive = new
-        self.ctx.store.edit('analysis', fn, f'Re-drive · {text}')
+        self.ctx.store.edit_study('redrive', fn, f'Re-drive · {text}')
         return True
 
     def _rd_pick_paired(self):
@@ -1028,33 +1044,48 @@ class SplatPage(QWidget):
         if c is None:
             return False
         t = self.slider.value() / 1000.0 * self.rd_prepared['drive'].duration()
-        req = (self.ctx.store.project, v, c, float(t), self.rd_settings, 1.0 if full else 0.5, self._nudge_gen)
-        with self._nudge_lock:
-            self._nudge_req = req
-            if self._nudge_running:
-                return True
-            self._nudge_running = True
-        threading.Thread(target=self._nudge_worker, daemon=True).start()
+        self._nudge_req = (self.ctx.store.project, v, c, float(t), self.rd_settings, 1.0 if full else 0.5,
+                           self._nudge_gen)
+        if not self._nudge_running:
+            self._nudge_next()
         return True
 
-    def _nudge_worker(self):
-        while True:
-            with self._nudge_lock:
-                req = self._nudge_req
-                self._nudge_req = None
-                if req is None:
-                    self._nudge_running = False
-                    return
-            p, v, c, t, st, scale, gen = req
+    def _nudge_next(self):
+        """Render the newest nudge asked for, as a job (one at a time; a request that arrives meanwhile is next)."""
+        req, self._nudge_req = self._nudge_req, None
+        if req is None:
+            self._nudge_running, self._nudge_job = False, None
+            return
+        p, v, c, t, st, scale, gen = req
+        prepared, eng = self.rd_prepared, self._engine()
+        if prepared is None:                         # the drive or the scene changed since it was asked for
+            self._nudge_running, self._nudge_job = False, None
+            return
+        page = self
+
+        def work(progress, cancel):
             try:
-                out = RD.nudge_view(p, v, c, self.rd_prepared, t, st, scale, self._engine())
+                out = RD.nudge_view(p, v, c, prepared, t, st, scale, eng)
                 out['camera'], out['t'], out['scale'] = c, t, scale
-            except Exception as e:                   # noqa: BLE001
+            except Exception as e:                   # noqa: BLE001 — shown under the view
                 out = {'error': f'{type(e).__name__}: {e}'}
-            try:
-                self.sig.nudge.emit(gen, out)
-            except RuntimeError:
+            return out
+
+        def done(out):
+            if gen != page._nudge_gen:               # another project meanwhile: nothing of it is shown or queued
                 return
+            if out is not None:
+                page._nudge_done(gen, out)
+            page._nudge_next()
+
+        def failed(msg):
+            done({'error': msg.splitlines()[0] if msg else 'unknown error'})
+        self._nudge_running = True
+        # bound: the view is of the project open now (when another is opened the job is dropped; _on_replaced resets)
+        self._nudge_job = self.jobs.start('Re-drive · nudge view', work, done, failed, owner=self, visible=False,
+                                          bound=True)
+        if self._nudge_job is None:                  # the window is closing
+            self._nudge_running = False
 
     def _nudge_done(self, gen, out):
         if gen != self._nudge_gen:
@@ -1111,7 +1142,7 @@ class SplatPage(QWidget):
 
         def fn(p):
             p.analysis.splat = new
-        self.ctx.store.edit('analysis', fn, f'Log replay · {text}')
+        self.ctx.store.edit_study('splat', fn, f'Log replay · {text}')
         return True
 
     def _set(self, text, **kw):
@@ -1174,8 +1205,8 @@ class SplatPage(QWidget):
 
     # ------------------------------------------------------------------ state
     def _key(self, p=None):
-        p = p or self.ctx.store.project
-        return json.dumps(SP.settings_of(p).to_dict(), sort_keys=True)
+        """The state of the rigs and the settings an A/B result is of (store.design_key)."""
+        return self.ctx.store.design_key(DEPENDS)
 
     @property
     def stale(self) -> bool:
@@ -1197,12 +1228,26 @@ class SplatPage(QWidget):
         return json.dumps({'splat': self.settings.build_key(), 'neural': nst.build_key(),
                            'projection': nst.projection, 'relight': nst.relight}, sort_keys=True, default=str)
 
-    def _on_replaced(self, *_):
+    def _abandon(self):
+        """Nothing of a job in progress is taken any more (its work is told to stop where it is bound to us)."""
         self._gen += 1
+        self._nudge_gen += 1
+        for job in (self._job, self._nudge_job):
+            if job is not None:
+                self.jobs.forget(job)
+        self._job = self._nudge_job = self._nudge_req = None
+        self._nudge_running = False
+
+    def shutdown(self):
+        """The window is closing."""
+        self._abandon()
+        self.busy = ''
+
+    def _on_replaced(self, *_):
+        self._abandon()
         self.drive = self.scene = self.result = self.preview_out = None
         self.rd_result = self.rd_prepared = self.rd_export = self.nudge_out = None
         self.nr_result = None
-        self._nudge_gen += 1
         self._for, self.busy, self.status_text = None, '', ''
         self._sync_fields()
         self.refresh()
@@ -1266,21 +1311,27 @@ class SplatPage(QWidget):
             return False
         win = self.ctx.window
         gen = self._gen
-        if win is not None and hasattr(win, 'run_job'):
-            return win.run_job(JOB, title, work, lambda out: self._thread_done(gen, (kind, out)),
-                               lambda m: self._failed(gen, m))
+        page = self
 
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                self.sig.done.emit(gen, (kind, out))
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+        def done(out):
+            page._job = None
+            page._thread_done(gen, (kind, out))
+
+        def failed(msg):
+            page._job = None
+            page._failed(gen, msg)
+
+        def moved(frac, text=''):
+            page._progress(gen, frac, text)
+        bound = kind in BOUND            # a download or a re-shot export is not of the project: it runs on
+        if win is not None and hasattr(win, 'run_job'):
+            return win.run_job(JOB, title, work, done, failed, on_progress=moved, bound=bound, owner=self)
+
+        def guarded(progress, cancel):
+            return work(progress, lambda: cancel() or gen != page._gen)
+        self._job = self.jobs.start(title, guarded, done, failed, kind=JOB, owner=self, on_progress=moved, bound=bound,
+                                    exclusive=True)
+        return self._job is not None
 
     def _engine(self):
         eng = getattr(getattr(self.ctx, 'analysis', None), 'engine', None)
@@ -1388,6 +1439,9 @@ class SplatPage(QWidget):
         if win is None or not hasattr(win, 'run_job'):
             if self.busy:
                 self._gen += 1
+                if self._job is not None:
+                    self.jobs.forget(self._job)
+                    self._job = None
                 self.busy = ''
                 self.status_text = 'Cancelled'
             self.refresh()
@@ -1468,7 +1522,7 @@ class SplatPage(QWidget):
         self.bar.setVisible(busy)
         txt = self.status_text
         if self.stale and not busy:
-            txt = (txt + ' · ' if txt else '') + 'The settings changed since the run: Run again.'
+            txt = (txt + ' · ' if txt else '') + 'The rigs or the settings changed since the run: Run again.'
         if not st.drive and self.result is None and not txt:
             txt = EMPTY
         self.status.setText(txt)

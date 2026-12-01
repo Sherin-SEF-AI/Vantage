@@ -80,6 +80,7 @@ import copy
 import datetime as _dt
 import hashlib
 import json
+import logging
 import math
 import os
 import threading
@@ -88,6 +89,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import regions as RG
 
 SCHEMA = 'vantage.perf_model/1'
@@ -222,7 +224,7 @@ def vehicle_block(project) -> dict:
         V = project.vehicle.mesh.vertices
         ext = V.max(0) - V.min(0)
         L, W, H = (round(float(x), 3) for x in ext)
-    except Exception:                                   # noqa: BLE001 — no body: sizes unknown
+    except (AttributeError, TypeError, ValueError):     # no body (mesh None) or an empty one: sizes unknown
         pass
     return {'name': name, 'length_m': L, 'width_m': W, 'height_m': H}
 
@@ -687,7 +689,8 @@ def _scaled(intr, w, h):
     s = intr.width / float(w)
     return Intrinsics(width=w, height=h, pixel_mm=intr.pixel_mm * s, f_mm=intr.f_mm, projection=intr.projection,
                       kb=intr.kb, cx=intr.cx / s, cy=intr.cy / (intr.height / float(h)), max_theta=intr.max_theta,
-                      focus_near=intr.focus_near, focus_far=intr.focus_far, aspect=intr.aspect)
+                      focus_near=intr.focus_near, focus_far=intr.focus_far, aspect=intr.aspect,
+                      radtan=tuple(intr.radtan))    # (normalised coordinates: the same terms at any image size)
 
 
 PROJ_ALIASES = {'pinhole': 'rectilinear', 'rectilinear': 'rectilinear', 'equidistant': 'equidistant',
@@ -820,7 +823,7 @@ def _sensor_model(project, s):
         next(m for m in ms if m.kind == s.kind)
 
 
-_LIDAR_CACHE = {}
+_LIDAR_CACHE = ResultCache(32, 'perf model lidars')
 
 
 def describe_rig(project_or_rig, variant=None, grid=None, engine=None, classes=CLASSES, project=None,
@@ -863,9 +866,7 @@ def describe_rig(project_or_rig, variant=None, grid=None, engine=None, classes=C
                 L = _LIDAR_CACHE.get(key)
                 if L is None:
                     L = SC._Lidar(s, m, cube)
-                    if len(_LIDAR_CACHE) > 32:
-                        _LIDAR_CACHE.clear()
-                    _LIDAR_CACHE[key] = L
+                    _LIDAR_CACHE.put(key, L)
                 lidars.append(L)
             else:
                 radars.append(SC._Radar(s, m, cube, None, True))
@@ -2984,8 +2985,11 @@ def files(res: PerfModelResult, project=None) -> list:
            ('perf_model_predictions.csv', predictions_csv(res).encode('utf-8'))]
     try:
         out.append(('perf_model_calibration.png', calibration_png(res.model)))
-    except Exception:                                   # noqa: BLE001 — the picture is optional (OpenCV)
+    except ImportError:                                 # the picture is optional (no OpenCV)
         pass
+    except Exception:                                   # noqa: BLE001 — the other files are still written
+        logging.getLogger(__name__).warning('performance model: the calibration picture failed and is left out',
+                                            exc_info=True)
     return out
 
 

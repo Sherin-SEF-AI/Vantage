@@ -76,6 +76,7 @@ def test_the_odd_bound_is_monotone():
     assert SO.odd_speed(rows, []) is None
 
 
+@pytest.mark.slow
 def test_validation_checks_pass():
     checks = SO.validation_checks()
     assert {c['id'] for c in checks} == {'sotif.stopping_closed_form', 'sotif.wsdot_ssd'}
@@ -204,6 +205,7 @@ def test_matrix_figures_follow_the_models(rig):
                                                                                 res.settings.margin_m, abs=1e-6)
 
 
+@pytest.mark.slow
 def test_odd_bound_excluding_conditions(rig):
     p, eng, res = rig
     tids = [r['id'] for r in res.rows if r.get('max_kmh') is not None]
@@ -235,6 +237,7 @@ def test_sun_dirt_housing_blind_and_tunnel_rows(rig):
     assert all(c['blind_s'] >= 0 for c in tun['cameras'])
 
 
+@pytest.mark.slow
 def test_dirt_row_and_cleaning_mitigation(rig):
     p, eng, _ = rig
     from vantage.core import cleaning as CL
@@ -257,6 +260,7 @@ def test_dirt_row_and_cleaning_mitigation(rig):
     assert rc2['value'] >= rc['value']
 
 
+@pytest.mark.slow
 def test_requirements_trace_and_proposals(rig):
     p, eng, res = rig
     q = p.snapshot()
@@ -280,6 +284,7 @@ def test_requirements_trace_and_proposals(rig):
         assert x['target'] >= need
 
 
+@pytest.mark.slow
 def test_thermal_and_event_rows_use_their_adapters(rig, monkeypatch):
     p, eng, _ = rig
     q = p.snapshot()
@@ -313,6 +318,7 @@ def test_thermal_and_event_rows_use_their_adapters(rig, monkeypatch):
     assert any(s['study'] == 'thermal' for s in ped['sources'])
 
 
+@pytest.mark.slow
 def test_real_thermal_and_event_modules(rig):
     """With core.thermal_ir and core.event_camera in the build: a FLIR Boson+ 640 on the bumper extends the camera
     range at night beyond the visible cameras'; an event camera beside F gets its own tunnel-exit row."""
@@ -400,6 +406,7 @@ def _data_rig(app, win):
     settle(app, win)
 
 
+@pytest.mark.gui
 def test_page(app, win, tmp_path):
     from vantage.ui.workspaces.sotif_ws import SotifPage
     _data_rig(app, win)

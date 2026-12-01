@@ -430,6 +430,7 @@ def engine_sample():
     return p, Engine()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('lid', list(LENSES))
 def test_an_analysis_runs_with_each_module_and_lens(engine_sample, lid):
     p0, e = engine_sample
@@ -478,6 +479,7 @@ def _editor(win, tag='F'):
     return ModuleEditor(win.ctx, c.module_id, c.lens_id, win)
 
 
+@pytest.mark.gui
 def test_module_editor_lists_the_library_and_switches_cameras_to_a_preset(app, win):
     st = win.store
     p = st.project
@@ -487,7 +489,7 @@ def test_module_editor_lists_the_library_and_switches_cameras_to_a_preset(app, w
     assert keys == grouped + ['manual'] and dlg.preset.value() == 'h05r2'
     # each module is a heading (not selectable) above its own lenses
     heads = [dlg.preset.itemText(i) for i in range(dlg.preset.count()) if dlg.preset.itemData(i) is None]
-    assert heads == [f'{m.vendor} {m.name} · {m.sensor}' for m in builtin_modules()]
+    assert heads == [f'{m.vendor} {m.name} · {m.sensor}'.strip() for m in builtin_modules()]     # (a proxy has no maker)
     i88 = dlg.preset.findData('sturdecam88_h04r1')
     assert not dlg.preset.model().item(i88 - 2).isEnabled() and dlg.preset.itemText(i88 - 2).startswith('e-con Systems STURDeCAM88')
     assert 'e-consystems.com' in dlg.source.text() and 'Not given' not in dlg.source.text()
@@ -520,6 +522,7 @@ def test_module_editor_lists_the_library_and_switches_cameras_to_a_preset(app, w
     st.undo.undo()
 
 
+@pytest.mark.gui
 def test_module_editor_not_given_fields_and_an_edit_of_a_builtin(app, win):
     st = win.store
     f = st.variant.by_tag('F')
@@ -549,6 +552,7 @@ def test_module_editor_not_given_fields_and_an_edit_of_a_builtin(app, win):
     assert st.project.modules['sturdecam31'].size_mm == (25.0, 25.0, 43.8)
 
 
+@pytest.mark.gui
 def test_module_editor_fisheye_with_an_image_circle_and_an_import(app, win, tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QFileDialog
     dlg = _editor(win)
@@ -584,6 +588,7 @@ def test_module_editor_fisheye_with_an_image_circle_and_an_import(app, win, tmp_
     assert len(st.project.modules) == n
 
 
+@pytest.mark.gui
 def test_library_panel_inspector_and_placing_use_every_module(app, win):
     from vantage.ui import ops
     from vantage.ui.outliner import ROLE_ID, ROLE_KIND
@@ -625,6 +630,7 @@ def test_library_panel_inspector_and_placing_use_every_module(app, win):
 
 
 # ----------------------------------------------------------------------------- the library across the app
+@pytest.mark.gui
 def test_library_search_and_folding(app, win):
     from vantage.ui.outliner import ROLE_ID
     lib = win.library
@@ -642,6 +648,7 @@ def test_library_search_and_folding(app, win):
     lib.search.setText('')
 
 
+@pytest.mark.gui
 def test_lens_menu_groups_by_module(app, win):
     st = win.store
     f = st.variant.by_tag('F')

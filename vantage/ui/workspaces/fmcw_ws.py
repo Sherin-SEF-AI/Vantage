@@ -7,24 +7,24 @@ Doppler figures (the FMCW model a time-of-flight lidar is compared with at its p
 receivers under the sun and the other test cars. Centre: the 4D cloud in 3D over the car, coloured by radial velocity,
 by the points' own velocity (the ego's motion removed) or by moving and static. Right: per lidar the point rate,
 velocity range, ego-velocity error and moving-point recall; the objects of the shown sweep; ToF against FMCW per sun
-condition; cross-talk; the recording's cross-checks. The study runs in a background thread after every edit while the
-page shows (a scene in well under a second, a recording in seconds)."""
+condition; cross-talk; the recording's cross-checks. The study runs in the background after every edit while the page
+shows (a scene in well under a second, a recording in seconds; ui.pagebase.PageBase: the shell, the run, the
+out-of-date badge)."""
 from __future__ import annotations
 
 import os
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QProgressBar,
-                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QSplitter,
+                             QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import fmcw_lidar as FM
+from ..pagebase import PageBase, Section as S
 from ..scene import MainScene
 from ..theme import THEME
 from ..viewport3d import PointDraw
-from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, ToggleSwitch, button, label
 
 AUTO_DELAY_MS = 400
 FIELDS = (('ego_speed_kmh', 'Ego speed', 0, 'km/h', 5.0, 'The car\'s speed in the scripted scene'),
@@ -44,12 +44,6 @@ FIELD_LABEL.update(source='source', scene='scene', walls='roadside walls', count
                    tof_receiver='ToF receiver', tof_reference='ToF datasheet range', recording='recording',
                    recording_tag='recording lidar')
 COLOUR_MODES = (('radial', 'Radial velocity'), ('own', 'Own velocity'), ('moving', 'Moving'))
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
 
 
 def _table(cols):
@@ -128,70 +122,25 @@ class FmcwScene(MainScene):
         return [PointDraw(cl.P.astype(np.float32), rgba, 3.0, True)]
 
 
-class FmcwPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: FM.FmcwResult | None = None
-        self.busy = False
-        self.stale = False
-        self._gen = 0
-        self._for = None
-        self._syncing = False
-        self.status_text = ''
-        self.view3d = None
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._centre())
-        split.addWidget(self._right())
-        split.setSizes([300, 620, 640])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(AUTO_DELAY_MS)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
-        ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._replaced)
-        THEME.changed.connect(lambda *_: self.refresh())
-        self._sync_fields()
-        self.refresh()
+class FmcwPage(PageBase):
+    title = 'FMCW lidar'
+    blurb = ('The radial velocity of every return: the ego velocity and the moving points from one sweep, and the sun '
+             'and other lidars against a time-of-flight lidar.')
+    # what core.fmcw_lidar.cache_key reads: the visible lidars and their models, the obstacles, the body and the rig
+    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, S.OBSTACLES, S.VEHICLE, S.RIG}
+    settings_key = 'fmcw'
+    auto_delay_ms = AUTO_DELAY_MS
+    export_tip = 'JSON, CSV (lidars, sun), the 4D clouds as PCD and PLY with velocity, and a ROS 2 bag of them'
+    export_caption = 'Export the FMCW lidar study into'
+    exported_text = 'Exported the FMCW lidar study to {folder}'
+    split_sizes = (300, 620, 640)
 
-    # ------------------------------------------------------------------ layout
-    def _left(self):
-        outer = QWidget()
-        outer.setObjectName('panel')
-        outer.setMinimumWidth(280)
-        ol = QVBoxLayout(outer)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(0)
-        head = QWidget()
-        hl = QVBoxLayout(head)
-        hl.setContentsMargins(8, 6, 8, 4)
-        hl.setSpacing(4)
-        hl.addWidget(label('FMCW lidar'))
-        hl.addWidget(hline())
-        hl.addWidget(label('The radial velocity of every return: the ego velocity and the moving points from one '
-                           'sweep, and the sun and other lidars against a time-of-flight lidar.',
-                           muted=True, small=True, wrap=True))
-        ol.addWidget(head)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        body = QWidget()
-        body.setObjectName('panel')
-        bl = QVBoxLayout(body)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(0)
+    def init_state(self):
+        self.view3d = None
         self.fields, self.segs = {}, {}
 
+    # ------------------------------------------------------------------ layout
+    def build_side(self, bl):
         def fld(sec, key):
             k, text, dec, unit, step, tip = next(f for f in FIELDS if f[0] == key)
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=90)
@@ -258,31 +207,9 @@ class FmcwPage(QWidget):
         fld(s, 'crosstalk_cars')
         fld(s, 'crosstalk_distance_m')
         bl.addWidget(s)
-        bl.addStretch(1)
-        scroll.setWidget(body)
-        ol.addWidget(scroll, 1)
-        foot = QWidget()
-        fl = QVBoxLayout(foot)
-        fl.setContentsMargins(8, 4, 8, 8)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(4)
-        fl.addWidget(self.bar)
-        self.status = label('', muted=True, small=True, wrap=True)
-        fl.addWidget(self.status)
-        row = QHBoxLayout()
-        self.b_run = button('Run', 'primary', 'play', 'Run the study now')
-        self.b_run.clicked.connect(lambda: self.run())
-        self.b_export = button('Export…', None, 'export', 'JSON, CSV (lidars, sun), the 4D clouds as PCD and PLY with '
-                                                          'velocity, and a ROS 2 bag of them')
-        self.b_export.clicked.connect(lambda: self.export())
-        row.addWidget(self.b_run)
-        row.addStretch(1)
-        row.addWidget(self.b_export)
-        fl.addLayout(row)
-        ol.addWidget(foot)
-        return outer
+
+    def build_main(self):
+        return [self._centre(), self._right()]
 
     def _centre(self):
         w = QWidget()
@@ -294,13 +221,13 @@ class FmcwPage(QWidget):
         row = QHBoxLayout()
         self.c_lidar = QComboBox()
         self.c_lidar.setToolTip('The lidar whose 4D cloud is shown')
-        self.c_lidar.activated.connect(lambda _: self.refresh())
+        self.c_lidar.activated.connect(self._lidar_chosen)
         row.addWidget(self.c_lidar)
         self.c_mode = SegmentedControl(list(COLOUR_MODES), 'radial')
         self.c_mode.setToolTip('Radial velocity as measured (closing blue, receding red); the points\' own velocity '
                                'along the ray (the car\'s motion removed: static points grey); moving points by '
                                'Doppler')
-        self.c_mode.changed.connect(lambda _: self._redraw())
+        self.c_mode.changed.connect(self._redraw)
         row.addWidget(self.c_mode)
         row.addStretch(1)
         cl.addLayout(row)
@@ -368,14 +295,8 @@ class FmcwPage(QWidget):
             self.view3d.frame_box(np.array([-30.0, -25.0, 0.0]), np.array([45.0, 25.0, 4.0]), 1.0)
         return self.view3d
 
-    def _engine(self):
-        win = getattr(self.ctx, 'window', None)
-        try:
-            if win is not None and hasattr(win, '_shared_engine'):
-                return win._shared_engine()
-            return self.ctx.analysis.engine.share()
-        except Exception:                                        # noqa: BLE001 — the scene without the body
-            return None
+    def _lidar_chosen(self, *_):
+        self.refresh()
 
     # ------------------------------------------------------------------ settings
     @property
@@ -398,11 +319,7 @@ class FmcwPage(QWidget):
         shown = new.get(key)
         shown = f'{shown:g}' if isinstance(shown, float) else (os.path.basename(shown) if key == 'recording'
                                                                else shown)
-
-        def fn(p):
-            p.analysis.fmcw = new
-        self.ctx.store.edit('analysis', fn, f'FMCW lidar · {FIELD_LABEL.get(key, key)} {shown}')
-        return True
+        return self.edit_settings(new, f'FMCW lidar · {FIELD_LABEL.get(key, key)} {shown}')
 
     def set_scene(self, key) -> bool:
         sc = FM.SCENES.get(key)
@@ -420,9 +337,12 @@ class FmcwPage(QWidget):
             return False
         return self.set_options({'recording': folder, 'source': 'recording', 'recording_tag': ''})
 
+    def sync_settings(self):
+        self._sync_fields()
+
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for k, f in self.fields.items():
                 f.set_value(float(getattr(st, k)))
@@ -445,91 +365,33 @@ class FmcwPage(QWidget):
             for w in (self.segs['scene'], self.fields['ego_speed_kmh'], self.fields['yaw_rate_dps'], self.walls):
                 w.setEnabled(not rec)
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ running
-    def _key(self):
+    def key(self):
         return FM.cache_key(self.ctx.store.project)
 
-    def _on_store(self, *_):
-        self._sync_fields()
-        if self.result is not None or self.isVisible():
-            if self._for != self._key():
-                self.stale = True
-                self.refresh_status()
-                if self.isVisible():
-                    self.timer.start()
-
-    def _replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.stale, self.busy = None, None, False, False
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self.timer.start()
-
     def showEvent(self, e):
-        super().showEvent(e)
         self._ensure_view()
-        if self.result is None or self.stale:
-            self.timer.start()
+        super().showEvent(e)
 
     def activate(self):
         self._ensure_view()
-        if self.result is None or self.stale:
-            self.run(quiet=True)
+        super().activate()
 
-    def run(self, quiet=False) -> bool:
-        project = self.ctx.store.project.snapshot()
-        key = self._key()
-        st = FM.settings_of(project)
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Reading the recording…' if st.source == 'recording' else 'Casting the sweeps…'
-        self.bar.setValue(0)
-        self.refresh_status()
-        eng = self._engine() if st.source == 'scene' else None
+    def engine_for(self, snapshot):
+        # a recording brings its own points: only the scripted scene is cast against the body
+        return super().engine_for(snapshot) if FM.settings_of(snapshot).source == 'scene' else None
 
-        def thread():
-            try:
-                res = FM.run(project, eng, settings=st, progress=lambda f: self.sig.progress.emit(gen, f),
-                             cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, res))
-            except RuntimeError:
-                pass
-            except Exception as e:                               # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+    def running_text(self, snapshot):
+        return 'Reading the recording…' if FM.settings_of(snapshot).source == 'recording' else 'Casting the sweeps…'
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out
-        if res is None:
-            self.status_text = 'Cancelled'
-            self.refresh_status()
-            return
-        self.result, self._for = res, key
-        self.stale = key != self._key()
+    def compute(self, snapshot, engine, progress, cancel):
+        return FM.run(snapshot, engine, settings=FM.settings_of(snapshot), progress=progress, cancel=cancel)
+
+    def describe(self, res):
         n = sum(len(c.P) for c in res.clouds.values() if c is not None)
-        self.status_text = f'{res.variant}: {len(res.lidars)} lidar(s), {n:,} points shown · {res.seconds:.1f} s'
-        self.bar.setValue(1000)
-        self.refresh()
-        if self.stale and self.isVisible():
-            self.timer.start()
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh_status()
+        return f'{res.variant}: {len(res.lidars)} lidar(s), {n:,} points shown · {res.seconds:.1f} s'
 
     # ------------------------------------------------------------------ views
     def shown_tag(self) -> str:
@@ -541,7 +403,7 @@ class FmcwPage(QWidget):
             return None
         return res.clouds.get(self.shown_tag())
 
-    def _redraw(self):
+    def _redraw(self, *_):
         if self.view3d is not None:
             self.scene3d.changed.emit()
         self._legend()
@@ -554,13 +416,6 @@ class FmcwPage(QWidget):
             if i >= 0 and i != self.c_lidar.currentIndex():
                 self.c_lidar.setCurrentIndex(i)
                 self.refresh()
-
-    def refresh_status(self):
-        txt = self.status_text
-        if self.stale and not self.busy and self.result is not None:
-            txt = (txt + ' · ' if txt else '') + 'out of date'
-        self.status.setText(txt)
-        self.b_export.setEnabled(self.result is not None)
 
     def _legend(self):
         cl = self.shown_cloud()
@@ -578,9 +433,7 @@ class FmcwPage(QWidget):
         self.legend.setText(f'Blue: closing · red: receding · full colour at ±{sc:.1f} m/s · '
                             f'{(~fin).sum():,} returns outside the velocity range (dark). ' + FM.SIGN + '.')
 
-    def refresh(self):
-        self.refresh_status()
-        res = self.result
+    def show_result(self, res):
         cur = self.shown_tag()
         self.c_lidar.blockSignals(True)
         self.c_lidar.clear()
@@ -663,14 +516,7 @@ class FmcwPage(QWidget):
         self.checks.setText(('Cross-checks: ' + '; '.join(parts) + '.') if parts else '')
         self._redraw()
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the FMCW lidar study into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
         p = self.ctx.store.project
         paths = PV.stamp_paths(FM.export(res, p, folder), p, folder)
@@ -680,5 +526,4 @@ class FmcwPage(QWidget):
                 paths.append(bag)
         except Exception as ex:                                  # noqa: BLE001 — the files are written already
             self.ctx.msg(f'The ROS 2 bag was not written: {ex}', 6000)
-        self.ctx.msg(f'Exported the FMCW lidar study to {folder}', 5000)
         return paths

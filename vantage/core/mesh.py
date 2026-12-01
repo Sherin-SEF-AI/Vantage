@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -307,25 +308,93 @@ class Mesh:
 
     # ------------------------------------------------------------ rasterised plan masks
     def plan_mask(self, x0, y0, cell, nx, ny, faces_mask=None) -> np.ndarray:
-        """Boolean (ny, nx) mask of grid cells covered by the mesh seen from above."""
-        from PyQt6.QtGui import QImage, QPainter, QPolygonF, QColor, QPen
-        from PyQt6.QtCore import QPointF, Qt
+        """Boolean (ny, nx) mask of grid cells covered by the mesh seen from above: every cell a triangle touches, so
+        partly covered cells are covered (ground under a body edge is not visible). Rasterised with numpy
+        (raster_mask), no Qt and no lock; the environment VANTAGE_OCCLUSION=painter asks for the QPainter rasteriser
+        used until 0.10.0 (a filled polygon and a pen one cell wide, whose line ends reach a cell past some corners)."""
         tri = self.tri if faces_mask is None else self.tri[faces_mask]
-        img = QImage(nx, ny, QImage.Format.Format_Grayscale8)
-        img.fill(0)
-        p = QPainter(img)
-        # a 1 px pen marks partially covered cells as covered (ground under a body edge is not visible)
-        p.setPen(QPen(QColor(255, 255, 255), 1.0))
-        p.setBrush(QColor(255, 255, 255))
+        if os.environ.get('VANTAGE_OCCLUSION', '').strip().lower() == 'painter':
+            return self._plan_mask_painter(tri, x0, y0, cell, nx, ny)
+        return raster_mask((tri[:, :, 0] - x0) / cell, (tri[:, :, 1] - y0) / cell, nx, ny)
+
+    @staticmethod
+    def _plan_mask_painter(tri, x0, y0, cell, nx, ny) -> np.ndarray:
+        """plan_mask as it was drawn until 0.10.0 (QPainter, one painter at a time), kept for comparison."""
+        from PyQt6.QtGui import QImage, QPainter, QPolygonF, QColor, QPen
+        from PyQt6.QtCore import QPointF
+        from .occlusion import _paint_lock
         px = (tri[:, :, 0] - x0) / cell
         py = (tri[:, :, 1] - y0) / cell
-        for a, b in zip(px.tolist(), py.tolist()):
-            p.drawPolygon(QPolygonF([QPointF(a[0], b[0]), QPointF(a[1], b[1]), QPointF(a[2], b[2])]))
-        p.end()
-        ptr = img.constBits()
-        ptr.setsize(img.sizeInBytes())
-        arr = np.frombuffer(ptr, np.uint8).reshape(ny, img.bytesPerLine())[:, :nx]
-        return arr > 127
+        with _paint_lock:
+            img = QImage(nx, ny, QImage.Format.Format_Grayscale8)
+            img.fill(0)
+            p = QPainter(img)
+            # a 1 px pen marks partially covered cells as covered (ground under a body edge is not visible)
+            p.setPen(QPen(QColor(255, 255, 255), 1.0))
+            p.setBrush(QColor(255, 255, 255))
+            for a, b in zip(px.tolist(), py.tolist()):
+                p.drawPolygon(QPolygonF([QPointF(a[0], b[0]), QPointF(a[1], b[1]), QPointF(a[2], b[2])]))
+            p.end()
+            ptr = img.constBits()
+            ptr.setsize(img.sizeInBytes())
+            arr = np.frombuffer(ptr, np.uint8).reshape(ny, img.bytesPerLine())[:, :nx]
+            return arr > 127
+
+
+RASTER_SNAP = 1024.0                 # corners are snapped to 1/1024 of a cell: edges on a cell boundary are exact ties
+
+
+def raster_mask(px, py, nx: int, ny: int) -> np.ndarray:
+    """Boolean (ny, nx) mask of the cells that triangles reach into. px, py (M, 3): the corners in cell units, cell
+    (i, j) being the square from (i, j) to (i + 1, j + 1). A cell counts when a triangle overlaps its inside, however
+    little; one that only touches the cell's boundary does not, so a body that ends exactly on a grid line covers
+    the cells on its own side of the line alone, the same on every side. A triangle seen edge-on counts as the line
+    it is. Exact (the corners are snapped to 1 / RASTER_SNAP of a cell first, so rounding decides nothing) and
+    vectorised over the triangles' rows; no Qt, thread-safe."""
+    px = np.round(np.asarray(px, float) * RASTER_SNAP) / RASTER_SNAP
+    py = np.round(np.asarray(py, float) * RASTER_SNAP) / RASTER_SNAP
+    mask = np.zeros((ny, nx), bool)
+    # the cells a triangle's box reaches into (one that ends on a grid line stops before it)
+    with np.errstate(invalid='ignore'):
+        x0, x1 = np.maximum(np.floor(px.min(axis=1)), 0.0), np.minimum(np.ceil(px.max(axis=1)) - 1.0, nx - 1.0)
+        y0, y1 = np.maximum(np.floor(py.min(axis=1)), 0.0), np.minimum(np.ceil(py.max(axis=1)) - 1.0, ny - 1.0)
+        sel = np.flatnonzero(np.isfinite(px).all(axis=1) & np.isfinite(py).all(axis=1) & (x0 <= x1) & (y0 <= y1))
+    if not len(sel):
+        return mask
+    px, py, x0, x1, y0, y1 = px[sel], py[sel], x0[sel], x1[sel], y0[sel], y1[sel]
+    # edge functions E = A·x + B·y + C, positive inside. A triangle reaches into a cell when, for each edge, the
+    # cell's corner farthest inside the edge is strictly inside it: G = E at that corner of cell (i, j) = A·i + B·j
+    # + C + max(A, 0) + max(B, 0) > 0. Seen edge-on a triangle has no inside: its edges face both ways, and the
+    # cells left are those its line crosses
+    nxt = [1, 2, 0]
+    dx, dy = px[:, nxt] - px, py[:, nxt] - py
+    area = dx[:, 0] * dy[:, 1] - dy[:, 0] * dx[:, 1]
+    s = np.where(area < 0, -1.0, 1.0)[:, None]
+    A, B = -dy * s, dx * s
+    C = -(A * px + B * py) + np.maximum(A, 0.0) + np.maximum(B, 0.0)
+    h = (y1 - y0 + 1.0).astype(np.intp)
+    tr = np.repeat(np.arange(len(h)), h)
+    yy = np.arange(int(h.sum())) - np.repeat(np.cumsum(h) - h - y0.astype(np.intp), h)
+    xl, xr = x0[tr], x1[tr]
+    dead = np.zeros(len(tr), bool)
+    for e in range(3):
+        a = A[:, e][tr]
+        g = B[:, e][tr] * yy + C[:, e][tr]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            r = -g / a                                   # exact when it is a whole number: that column is left out
+        xl = np.maximum(xl, np.where(a > 0, np.floor(r) + 1.0, -np.inf))
+        xr = np.minimum(xr, np.where(a < 0, np.ceil(r) - 1.0, np.inf))
+        dead |= (a == 0) & (g <= 0)
+    keep = np.flatnonzero((xr >= xl) & ~dead)
+    if not len(keep):
+        return mask
+    # each span adds one at its first cell and takes one away after its last: the running sum along a row is the
+    # number of triangles over a cell
+    edge = np.zeros((ny, nx + 1), np.int32)
+    yy, xl, xr = yy[keep], xl[keep].astype(np.intp), xr[keep].astype(np.intp)
+    np.add.at(edge, (yy, xl), 1)
+    np.add.at(edge, (yy, xr + 1), -1)
+    return np.cumsum(edge, axis=1)[:, :nx] > 0
 
 
 def closest_on_triangles(p, tri):

@@ -9,6 +9,8 @@ from PyQt6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QComboBox, QLabe
 
 from test_gui import app, win, pump, settle, _wait  # noqa: F401 (fixtures)
 
+pytestmark = pytest.mark.gui
+
 
 def _variant(win, name):
     return next(v for v in win.store.project.variants if v.name == name)

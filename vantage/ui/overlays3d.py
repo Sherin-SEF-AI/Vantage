@@ -1008,8 +1008,10 @@ class OverlayController(QObject):
                 T, rgba, ln = sky_dome(sv, dark, n_az=na, n_el=ne)
                 from .sensorview import color as kind_color
                 col = kind_color('gnss', 0.75)
-                self._domes[dk] = (tri_draw(T, rgba) if len(T) else None,
-                                   [LineDraw(q, col, 1.0) for q in ln])
+                td = tri_draw(T, rgba) if len(T) else None
+                if td is not None:
+                    td.plain = True              # sky blue = open, red = blocked: not dimmed by the view's shading
+                self._domes[dk] = (td, [LineDraw(q, col, 1.0) for q in ln])
             td, ld = self._domes[dk]
             if td is not None:
                 tris.append(td)

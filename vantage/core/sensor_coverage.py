@@ -29,6 +29,7 @@ sensor types reach it, single with one, a gap with none.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
@@ -103,9 +104,14 @@ class CoverageSettings:
     samples: int = 120               # ranges per azimuth, log-spaced from 1 m to max_range
     grid_extent: float = 40.0        # side of the square ground density map, centred on the vehicle, m
     grid_cell: float = 0.25
+    # camera–lidar fusion: off = an object is hidden from a camera when its centre is | on = by its extent (core.extent)
+    extent_occlusion: str = 'off'
 
     def to_dict(self):
-        return asdict(self)
+        d = asdict(self)
+        if d.get('extent_occlusion') == 'off':          # written only when on: stored as before it existed
+            d.pop('extent_occlusion')
+        return d
 
     @staticmethod
     def from_dict(d: dict | None) -> 'CoverageSettings':
@@ -132,6 +138,8 @@ class CoverageSettings:
                     setattr(s, k, type(getattr(s, k))(min(max(v, lo), hi)))
         if s.grid_extent / s.grid_cell > 800:                # at most 800 × 800 cells
             s.grid_cell = s.grid_extent / 800
+        from .extent import mode_of
+        s.extent_occlusion = mode_of(d.get('extent_occlusion'))
         return s
 
     def object_classes(self) -> list:
@@ -236,13 +244,11 @@ def _outline(vg, centre, n) -> np.ndarray:
     with _outline_lock:
         if key in _OUTLINES:
             return _OUTLINES[key].copy()
-    from .occlusion import _paint_lock          # QPainter rasterising on worker threads: one at a time
     cell = 0.04
     lo, hi = vg.bbox
     x0, y0 = float(lo[0]) - 0.1, float(lo[1]) - 0.1
     nx, ny = int(math.ceil((hi[0] - lo[0] + 0.2) / cell)), int(math.ceil((hi[1] - lo[1] + 0.2) / cell))
-    with _paint_lock:
-        mask = vg.body.plan_mask(x0, y0, cell, nx, ny)
+    mask = vg.body.plan_mask(x0, y0, cell, nx, ny)          # rasterised with numpy: no lock, any thread
     jj, ii = np.nonzero(mask)
     out = np.zeros(n)
     if not len(ii):
@@ -277,6 +283,9 @@ class _Lidar:
         self.closed = m.az_half() >= 180.0
         self.step = float(self.azs[1] - self.azs[0]) if len(self.azs) > 1 else 2 * m.az_half()
         self.weight = self.step / max(m.h_res, 1e-6)          # real points per traced beam
+        # -- scan pattern (core.lidar_patterns, round 18): None for the default rings, counted below as before
+        from .lidar_patterns import counter as _pattern_counter
+        self.pattern = _pattern_counter(m)
         D = S.directions(self.E, self.azs) @ self.R.T          # (C, N, 3) world
         self.D = D
         C, N = D.shape[:2]
@@ -343,8 +352,26 @@ class _Lidar:
             cnt[idx] -= nb
         gh = np.maximum(np.hypot(G[:, 0] - self.pos[0], G[:, 1] - self.pos[1]), 1e-6)
         wdeg = np.degrees(2.0 * np.arctan2(width / 2.0, gh))
+        # -- scan pattern (round 18): a rosette or raster lidar counts by its own long-run point density
+        if self.pattern is not None:
+            return self.pattern.object_counts(np.maximum(cnt, 0.0), c1 - c0, alpha, eb, et, wdeg,
+                                              (dist >= m.range_min_m) & (dist <= m.range_m))
+        # -- end scan pattern
         lines = np.where(ok, np.maximum(cnt, 0.0), 0.0)
         return lines, lines * wdeg / max(m.h_res, 1e-6)
+
+    # -- scan pattern (round 18): what each traced beam stands for when the lidar scans a rosette or a raster
+    def beam_points(self):
+        """(C, N) points per frame each traced beam stands for, or None for the default rings (every beam then
+        stands for .weight points, as before): the pattern's long-run density towards the beam (points per
+        steradian) times the beam's cell of the traced grid (its elevation step × azimuth step × cos elevation)."""
+        if self.pattern is None:
+            return None
+        E = np.asarray(self.E, float)
+        de = np.abs(np.gradient(E)) if len(E) > 1 else np.array([max(self.m.v_step(), 1.0)])
+        cell = (np.radians(de) * np.cos(np.radians(E)))[:, None] * math.radians(self.step)
+        return self.pattern.per_steradian(np.asarray(self.azs, float)[None, :], E[:, None]) * cell
+    # -- end scan pattern
 
     def sees(self, P) -> np.ndarray:
         """Vehicle-frame points (n, 3) in the lidar's field and range with nothing of the vehicle in between."""
@@ -399,6 +426,9 @@ def radar_mount(project, sensor, vg=None) -> str | None:
     try:
         res = MT.cached_run(project, vg)
     except Exception:                                   # noqa: BLE001 — unknown: the datasheet's field, as before
+        logging.getLogger(__name__).warning('coverage: the materials study failed; %s is taken with its datasheet '
+                                            'field, whatever it is mounted behind', getattr(sensor, 'tag', 'a radar'),
+                                            exc_info=True)
         return None
     r = res.radar_by_uid(sensor.uid) if res is not None else None
     return r['mount'] if r is not None else None
@@ -429,6 +459,23 @@ def radar_view(project, sensor, cube=None, vg=None) -> _Radar:
                   fascia=radar_mount(project, sensor, vg) not in ('exposed', 'blocked'))
 
 
+def _weighted_blocked(blocked, W, sec, sec_names, hb) -> tuple:
+    """The blocked shares of a rosette or raster lidar, each traced beam weighted by the points it stands for
+    (_Lidar.beam_points): (of the whole frame, per traced row, per sector {name: share or None}, per heading bin
+    (nan where no point goes))."""
+    B = blocked.astype(float) * W
+    tot = float(W.sum())
+    rows = W.sum(1)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        per_row = np.where(rows > 0, B.sum(1) / np.maximum(rows, 1e-300), 0.0)
+        bsec = {name: (float(B[sec == i].sum() / W[sec == i].sum()) if W[sec == i].sum() > 0 else None)
+                for i, name in enumerate(sec_names)}
+        wt = np.bincount(hb.ravel(), weights=W.ravel(), minlength=BLOCKED_BINS)
+        wb = np.bincount(hb.ravel(), weights=B.ravel(), minlength=BLOCKED_BINS)
+        baz = np.where(wt > 0, wb / np.maximum(wt, 1e-300), np.nan)
+    return (float(B.sum() / tot) if tot > 0 else 0.0), per_row, bsec, baz
+
+
 def object_points(project, engine, sensor, cls, ground_xy) -> np.ndarray:
     """Points per frame a lidar puts on objects of class cls (CoverageClass) standing at ground points (n, 2), with
     the vehicle's blocking."""
@@ -455,6 +502,9 @@ def _lidar_density(L: '_Lidar', P) -> np.ndarray:
         return out
     q = (P[ok] - L.pos) @ L.R
     el = np.degrees(np.arctan2(q[:, 2], np.hypot(q[:, 0], q[:, 1])))
+    if L.pattern is not None:          # -- scan pattern (round 18): a rosette's or raster's own density
+        out[ok] = L.pattern.per_steradian(np.degrees(np.arctan2(q[:, 1], q[:, 0])), el)
+        return out
     E = L.E
     if len(E) > 1:
         i = np.clip(np.searchsorted(E, el), 1, len(E) - 1)
@@ -503,6 +553,8 @@ def camera_fusion(project, engine, variant=None, settings: CoverageSettings | No
     classes = st.object_classes()
     pst = PR.PerceptionSettings.from_dict(getattr(p.analysis, 'perception', None))
     pcls = {c.name: c for c in pst.object_classes()}
+    from . import extent as EX
+    ext = EX.settings_for(p, mode=st.extent_occlusion)          # off unless the study's settings switch it on
     vg = engine.vehicle_geom(p)
     if vg is not None:
         lo, hi = vg.bbox
@@ -545,7 +597,7 @@ def camera_fusion(project, engine, variant=None, settings: CoverageSettings | No
                 return None
             pc = pcls.get(cl.name)
             obj = PR.ObjectClass(cl.name, cl.height, cl.width, pc.min_px if pc is not None else 20.0, cl.base)
-            hpx, wpx, seen = PR.object_pixels(c, intr, G, obj, cube)
+            hpx, wpx, seen = PR.object_pixels(c, intr, G, obj, cube, ext)
             roi = seen & (hpx >= obj.min_px) & ~ins & (dc <= req)
             lines = np.zeros(len(G))
             pts = np.zeros(len(G))
@@ -785,13 +837,34 @@ def run(project, engine, variant=None, settings: CoverageSettings | None = None,
         blk = np.bincount(hb.ravel(), weights=L.blocked.ravel().astype(float), minlength=BLOCKED_BINS)
         with np.errstate(invalid='ignore', divide='ignore'):
             baz = np.where(tot > 0, blk / np.maximum(tot, 1), np.nan)
+        blocked_all, blocked_ch = float(L.blocked.mean()), L.blocked.mean(1)
+        per_frame = float(m.n_channels() * m.columns())
+        # -- scan pattern (round 18): a rosette's or raster's blocked shares weigh each traced beam by the points it
+        # stands for (the pattern is dense in places and empty in others), and so does the density below
+        W = L.beam_points()
+        if W is not None:
+            blocked_all, blocked_ch, bsec, baz = _weighted_blocked(L.blocked, W, sec, sec_names, hb)
+            per_frame = float(L.pattern.per_frame)
+        # -- end scan pattern
         P, okg = L.ground()
         # density: every traced beam on the ground stands for step / h_res points
         Q = P[okg]
         ix = np.floor((Q[:, 0] - x0g) / st.grid_cell).astype(int)
         iy = np.floor((Q[:, 1] - y0g) / st.grid_cell).astype(int)
         g = (ix >= 0) & (ix < nxg) & (iy >= 0) & (iy < nyg)
-        density += np.bincount(iy[g] * nxg + ix[g], minlength=nyg * nxg) * L.weight
+        if W is None:
+            density += np.bincount(iy[g] * nxg + ix[g], minlength=nyg * nxg) * L.weight
+        else:
+            # -- scan pattern (round 18): a rosette's or raster's points do not lie on the traced rings, so the map
+            # is worked out cell by cell: the pattern's points per steradian towards the cell's centre (0 where the
+            # vehicle hides it or it is out of the field or range) × the solid angle the cell takes from the lidar
+            # (its area × height / range³)
+            gx, gy = np.meshgrid(x0g + (np.arange(nxg) + 0.5) * st.grid_cell,
+                                 y0g + (np.arange(nyg) + 0.5) * st.grid_cell)
+            Pg = np.c_[gx.ravel(), gy.ravel(), np.zeros(gx.size)]
+            tr = np.maximum(np.linalg.norm(Pg - L.pos, axis=1), 1e-6)
+            density += _lidar_density(L, Pg) * max(float(L.pos[2]), 0.0) / tr ** 3 * st.grid_cell ** 2
+            # -- end scan pattern
         # the nearest ground point per direction about the centre (with the midpoints between neighbouring beams of
         # a channel, so a ring seen end-on from the centre leaves no direction empty)
         nb = np.roll(okg, -1, axis=1)
@@ -821,9 +894,9 @@ def run(project, engine, variant=None, settings: CoverageSettings | None = None,
             Gc = np.array([[L.pos[0] + d * math.cos(hd), L.pos[1] + d * math.sin(hd)]])
             car_pts[d] = float(L.points(Gc, car.base, car.height, car.width)[0])
         lid_out.append(LidarCoverage(
-            L.s, m, float(L.blocked.mean()), L.blocked.mean(1), bsec, baz, L.ring_m(), near,
+            L.s, m, blocked_all, blocked_ch, bsec, baz, L.ring_m(), near,
             np.where(np.isfinite(near), np.maximum(near - outline, 0.0), np.inf), rings, np.zeros((K, A)), car_pts,
-            float(m.n_channels() * m.columns())))
+            per_frame))
         prog(0.45 + 0.15 * (li + 1) / max(len(lids), 1))
     density = (density / st.grid_cell ** 2).reshape(nyg, nxg).astype(np.float32)
 

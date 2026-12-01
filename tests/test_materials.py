@@ -280,6 +280,7 @@ def test_the_suggested_fascia_thickness_cuts_reflection_and_loss(p):
     assert r2['risk'] in ('low', 'moderate') and not any('reflects' in x for x in r2['reasons'])
 
 
+@pytest.mark.slow
 def test_a_resonant_gap_raises_the_multipath_risk(p):
     s = next(x for x in p.variant.sensors if x.tag == 'RD2')
     from vantage.core import sensors as S
@@ -369,6 +370,7 @@ def test_a_narrow_camera_behind_a_tilted_plate_shifts_by_the_plate_formula():
     assert c['intrinsics_equivalent'] is not None
 
 
+@pytest.mark.slow
 def test_windscreen_camera_on_the_sample(p):
     vg = Engine().vehicle_geom(p)
     assert not any(c['tag'] == 'FW' for c in M.run(p, Engine()).cameras)
@@ -491,7 +493,8 @@ def test_cancel_empty_hidden_and_broken_inputs(p):
     assert res.variant_uid == other.uid and res.radars == []
 
 
-def test_the_issue_cache_and_the_default_layout(base):
+@pytest.mark.perf
+def test_the_issue_cache_and_the_default_layout(base, monkeypatch, perf_factor):
     q = copy.deepcopy(base)
     q.active_uid = q.variants[0].uid                  # the 6-camera layout: no radar, no camera behind glass
     vg = Engine().vehicle_geom(q)
@@ -500,10 +503,13 @@ def test_the_issue_cache_and_the_default_layout(base):
     p = copy.deepcopy(base)
     vg = Engine().vehicle_geom(p)
     M.issues(p, vg)
+    runs, run = [], M.run
+    monkeypatch.setattr(M, 'run', lambda *a, **k: runs.append(a) or run(*a, **k))
     t = time.perf_counter()
     for _ in range(20):
         M.issues(p, vg)
-    assert (time.perf_counter() - t) / 20 < 0.01                                        # cached on the inputs
+    assert not runs                                                                     # cached on the inputs
+    assert (time.perf_counter() - t) / 20 < 0.01 * perf_factor
 
 
 def test_export(p, tmp_path):
@@ -548,6 +554,7 @@ def _ready(pg):
     return c.result is not None and not c.busy and not c.stale and not c.timer.isActive() and pg._shown is c.result
 
 
+@pytest.mark.gui
 def test_page_edits_undoes_and_follows_the_project(app, win, tmp_path):
     from PyQt6.QtWidgets import QComboBox
     from vantage.ui.workspaces.materials_ws import MaterialsPage, scene_lines

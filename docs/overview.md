@@ -9,10 +9,10 @@ This document describes what the application is, who it is for, and everything i
 
 | | |
 |---|---|
-| Current release | **0.10.0** (2026-11-14). |
+| Current release | **0.11.0** (2026-11-25). |
 | Platforms | Linux x86_64 · Linux arm64 (NVIDIA Jetson Orin, JetPack 6). No Windows or macOS downloads. |
 | Built with | Python 3.10+, PyQt6, NumPy, SciPy, OpenCV, PyOpenGL (GLSL shader renderer) |
-| Size | about 188,000 lines of Python; 84 test files, about 2,050 tests; a validation suite of 71 model checks |
+| Size | about 303,000 lines of Python in the application; 169 test files, about 3,700 tests; a validation suite of 151 model checks |
 | Website and docs | <https://sherin-sef-ai.github.io/Vantage/> |
 | Licence | GNU GPL v3 or later. The reference stitchers that ship with the remap tables are Apache-2.0, and everything Vantage exports from your project is yours. |
 
@@ -820,6 +820,17 @@ Each study is a page under **Analysis**. Every study has these in common:
 | **Mount brackets** | Can I print a bracket that holds each camera at exactly its planned pose? | A 3D-printable bracket per camera: hole patterns, a surface-fitted base, VHB or screws, tube clamps for rig bars; checks for image blockage, pose accuracy, wall thickness and stiffness; watertight STL. | `--brackets` |
 | **Calibration observability** | How precisely will the planned calibration pin each sensor? | Fisher information per camera (checkerboard, ChArUco, AprilGrid), 1σ per axis, the weakest direction explained in plain words, suggested board moves with their gain, a Monte Carlo *Verify*, lidar–camera fusion density. | `--observability` |
 
+The six newest studies each have a page in the **Analysis** menu (Extent occlusion is a switch on the Perception range, Risk-weighted coverage and Lidar and radar coverage pages); they also run from the command line, as an export or through the assistant, and their findings join the Issues list once they have run. Each has a methods note in `docs/` with its physics, its sources and what is assumed.
+
+| Study | The question it answers | Key outputs and examples from the sample | Batch flag |
+|---|---|---|---|
+| **Effective resolution** | What do the pixels resolve on the ground and through the lens, not only on a target facing the camera? | Per camera and ground cell: the density along and across the ground and on an upright surface, from the projection's Jacobian (exact for fisheyes and for lenses with distortion terms); the system MTF (diffraction, pixel aperture, defocus) with MTF50 and MTF10 against Nyquist; every input marked datasheet or assumed. Sample: 100 % of the ROI reaches 3 px/cm facing the camera, 45 % along the ground and 92 % once the MTF is counted. ([method](effective-resolution.md)) | `--effective-resolution` |
+| **Motion and shutter** | How much resolution does motion cost, and what does a rolling shutter do? | The smear during the exposure at a speed and yaw rate, the density that leaves, the longest exposure and the top speed at which each camera keeps the minimum density; for a rolling shutter the row times, the shear of an upright object and the error of an uncompensated lidar point. The readout time is an assumed setting until you enter your sensor's. Sample at 10 km/h and 0.5 ms: 88 % of the ROI still reaches 3 px/cm (92 % standing still). ([method](motion-and-shutter.md)) | `--motion` |
+| **Lidar scan patterns** | Where do a lidar's points really go? | The pattern as data of the sensor model (rings with a channel table and staggered columns, a two-prism rosette, a raster); points on a pedestrian-sized target against range and integration time, the gap between scan lines, the share of the field covered after N frames. Four generic patterns, every figure assumed, can be tried without changing the project. Data rig: the OS1-128 puts 36 points on the target at 25 m in one frame. ([method](lidar-scan-patterns.md)) | `--lidar-patterns` |
+| **Traffic occlusion** | What does the rig still see with other vehicles around it? | Five fixed scenes (a car ahead, a truck alongside, a bus at a junction, parked cars, stop-and-go) as boxes in the occlusion maps; per scene the ground still seen, the range per class and sector and what each camera and lidar keeps, against the empty road. Sample: beside the truck 16 of 32 sector checks pass against 28 on the empty road; in stop-and-go 73.8 % of the seen ground is lost. ([method](traffic-occlusion.md)) | `--traffic-occlusion` |
+| **Extent occlusion** (a setting, off by default) | How much of an object shows past the bonnet, a mirror or a rig bar? | Objects judged by a grid of points over them instead of the ray to their centre: seen when at least half shows (an assumed share), resolved by the visible part's pixel height. Sample: the same sector verdicts both ways; 4 car cells and 26 traffic-sign cells next to the body change. ([method](extent-occlusion.md)) | `--extent-occlusion` |
+| **Compute and links** | What do the sensors plug into, and does every link carry its load? | The compute as a platform from a library of seven (Jetson AGX Orin carriers with GMSL2, GMSL3 or FPD-Link III, the DRIVE AGX Orin kit, x86 PCs with a frame grabber) or your own, one or more units per project; per deserializer the link and CSI-2 load, free ports, Ethernet and storage load; each figure marked datasheet or assumed. Sample: each camera link at 26 % of 6 Gbit/s, deserializer A's CSI-2 output at 62 % of 10 Gbit/s. ([method](compute-platforms.md)) | `--compute-links` |
+
 ### Risk-weighted coverage (Analysis ▸ Risk-weighted coverage)
 
 **What it asks:** a rig can cover almost all of the ground and still miss where crashes start. The study places the
@@ -873,8 +884,8 @@ variants.
 and roll (and optionally the stitch seams' angles) continuously with L-BFGS-B on a smooth surrogate of the coverage
 objective (blind ground, ground below the minimum density, unresolved critical targets, objects on a seam), annealed
 from soft to sharp. Cameras stay on their mount zone, locked cameras stay, mirrored pairs move together; every layout
-is checked with the exact engine and the best exact one kept. On the sample's data rig the blind ground falls from 0.183 to 0.145 m² (0.170 m² with the seam angles free); on the 4-cam variant the ground below 3 px/cm falls from 2.72
-to 2.26 m². Batch `--refine-rig` (`--refine-from`).
+is checked with the exact engine and the best exact one kept. On the sample's data rig the blind ground falls from 0.178 to 0.165 m² (0.173 m² with the seam angles free); on the 4-cam variant the ground below 3 px/cm falls from 2.72
+to 2.19 m². Batch `--refine-rig` (`--refine-from`).
 
 ### Variant comparison
 
@@ -1730,7 +1741,7 @@ using a wrong port, or with a missing model.
   pages), up to three of its findings to ask about, the next page of the workflow, its export and *What can I do
   here?*. It refreshes 60 ms after you change page; the model reads the same through `get_page_context`.
 - **A live strip** that follows what you are doing. Examples:
-  - *"QR alone sees 3.00 m²"*;
+  - *"QR alone sees 3.02 m²"*;
   - *"Your last change added 0.155 m² blind ground: undo it"*;
   - *"No server on port 2000: start it"*;
   - *"Generate data where recall is weak"*.
@@ -1772,7 +1783,7 @@ Each picture is drawn from the analysis with a caption of the figures, and shown
 
 **Answer-quality benchmark** (`python -m vantage.assistant.evals`):
 
-- 48 questions in ten categories, graded deterministically against the app's own numbers;
+- 76 questions in eleven categories, graded deterministically against the app's own numbers: 51 in a default run and 25 prompt-injection cases that run only when their category is named (`--category injection`);
 - the cost is shown first, and nothing is sent without `--yes`.
 
 ### 17.6 Privacy and cost
@@ -1799,6 +1810,13 @@ Images are never sent either, except the rendered analysis pictures, which need 
 - The first request to a provider asks once.
 - The usage line shows tokens and the estimated cost.
 - An optional daily token cap stops sending.
+- Every paid call is written to a cost ledger on the computer (time, provider, model, tokens, estimated cost; no
+  question, answer or key), and an optional monthly cap in USD refuses the next question once the month's estimate
+  reaches it. `vantage --assistant-ledger` prints the month. The cost is an estimate from a dated price table, not
+  an invoice.
+- Text that someone else can have written (the brief, the design log, documents, a lab's messages, a job's output)
+  reaches a model fenced as untrusted data. That lowers the risk of a planted instruction being followed; what keeps
+  one harmless is that the model can only propose, and only the user approves ([security.md](security.md)).
 
 ---
 
@@ -1814,7 +1832,12 @@ on a Claude subscription, reads and changes rig designs. Add it once with
   General ▸ Claude).
 - **With no window open**, Claude works on a `.vantage` file. It is analysed as the app does it and saved after each
   change, with the original kept as `.bak`.
-- **Tools (97).**
+- **Tools (133; 102 listed by default).** The 31 tools that only read one study's stored result are read through
+  `get_studies` and stay callable by name; `--tools all` lists every tool.
+- **What Claude may use** is the user's choice: `--read-only` offers only the tools that read, and `--allow` and
+  `--deny` choose among five groups (read, simulate, edit, run, export). `--save-consent` makes it the standing
+  choice, which the window holds for every client. Long results come in pages (`cursor`, `limit`, `read_more`).
+- **The tools.**
   - The assistant's tools.
   - `edit_project`: anything the user can change in the design, stitch seams included, checked as a whole before
     anything changes.
@@ -1896,6 +1919,10 @@ vantage project.vantage --rig-health 10 health.json       # watch every stream f
 vantage project.vantage --drive-log drive/ report/        # a recorded drive against the plan
 vantage project.vantage --as-built-check drive/ report/
 vantage project.vantage --perception-range ranges.json --condition night
+vantage project.vantage --effective-resolution resolution/  # density along the ground, MTF50 and MTF10
+vantage project.vantage --motion motion.json --motion-speed 30 --motion-exposure 1   # blur and rolling shutter
+vantage project.vantage --traffic-occlusion traffic/      # what the rig keeps beside a truck, in a jam
+vantage project.vantage --compute-links links.json        # ports, link and CSI-2 load per compute unit
 vantage project.vantage --dataset out/                    # synthetic nuScenes + ROS 2 bag
 vantage project.vantage --carla-run drive/ --carla-scenario pedestrian_crossing --carla-ground-truth all
 vantage project.vantage --campaign campaign/ --campaign-template fault_detectability
@@ -1927,7 +1954,7 @@ vantage project.vantage --run-plan P3F9A21C plan-run/     # a Copilot plan appro
 
 ### 19.1 Validation suite (Help ▸ Validate the models, `vantage --validate`)
 
-**71 quantitative checks** of every model, each against a reference that shares none of its code:
+**151 quantitative checks** of every model (44 models), each against a reference that shares none of its code:
 
 | Model | Reference |
 |---|---|
@@ -1942,6 +1969,14 @@ vantage project.vantage --run-plan P3F9A21C plan-run/     # a Copilot plan appro
 | Observability | Monte Carlo solves |
 | Experiments | the Ishigami function |
 | Dataset files | their formulae |
+| Public real rigs (KITTI, nuScenes) | the datasets' published calibrations |
+| Effective resolution | closed forms, finite differences, quadrature, OpenCV |
+| Motion and shutter | the pinhole motion field, a row-time simulation |
+| Lidar scan patterns | ring geometry, a direct simulation of the rosette |
+| Extent and traffic occlusion | similar triangles, exact ray casts |
+| Compute links | a hand-computed case, the data sheets' link rate |
+| Thermal cameras, FMCW lidar, imaging radar | Planck's law, published tables, a maker's design guide |
+| Frame, modal analysis, aerodynamics | catalogue figures, Euler–Bernoulli and Leissa, measured drag |
 
 **The report:**
 
@@ -1951,7 +1986,8 @@ vantage project.vantage --run-plan P3F9A21C plan-run/     # a Copilot plan appro
 - exit 6 on a failure.
 
 **Technical reference:** `site/methods.html` documents each model's equations, assumptions, parameters, sources and
-limits.
+limits, with a section for every model the suite checks. The checks against the public rigs are described in
+[validation-public-rigs.md](validation-public-rigs.md).
 
 ### 19.2 Provenance and reproducibility
 
@@ -1991,7 +2027,9 @@ tolerance. It says why a result does not reproduce:
 
 ### 19.3 Tests
 
-**About 1,400 pytest tests** check the models:
+**About 3,700 pytest tests** in 169 files. A fast tier of about 2,600 of them (everything not marked `slow`,
+`gui` or `subprocess`) runs on every push in CI, on Python 3.10 and 3.12; the whole suite runs every night
+([development.md](development.md), [CONTRIBUTING.md](../CONTRIBUTING.md)). The tests check the models:
 
 - **against closed-form results,** for example lens projection, ring radii and sync crossings;
 - **against the external tools that read the output:** the nuScenes devkit, the KITTI devkit, pykitti, Kalibr's reader,
@@ -2244,5 +2282,5 @@ Vantage states its limits wherever they apply. The main ones:
 
 ---
 
-*This overview was written for Vantage 0.7.0. The full, always-current reference is in
-the README and on the website: <https://sherin-sef-ai.github.io/Vantage/>.*
+*This overview is revised with each release; the release it describes is in the table at the top. The full
+reference is in the README and on the website: <https://sherin-sef-ai.github.io/Vantage/>.*

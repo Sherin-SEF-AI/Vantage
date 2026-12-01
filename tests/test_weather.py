@@ -464,6 +464,8 @@ def _type(app, f, text):
     pump(app, 0.1)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_picks_a_condition_edits_it_compares_and_undoes(app, win, tmp_path):
     pg = _open(app, win)
     ctl = win.ctx.perception

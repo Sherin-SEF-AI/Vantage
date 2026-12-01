@@ -14,6 +14,8 @@ An operation names a target and what to do with it:
     {"op": "aim", "target": "camera", "id": "F", "props": {"at": [6.0, 0.0, 0.0]}}
     {"op": "aim", "target": "camera", "id": "ML", "props": {"along": "normal"}}
     {"op": "aim", "target": "camera", "id": "QR", "props": {"level_roll": true}}
+    {"op": "set", "target": "sensor_model", "id": "my_lidar", "props": {"scan_pattern": {"kind": "rosette", ...}}}
+    {"op": "set", "target": "sensor_model", "id": "my_lidar", "props": {"scan_pattern": null}}
 
 apply() runs them in order on a project and returns the project sections they touched (the undo keys) and a line per
 operation. Every value is checked against the field it replaces (its type, its range, the library for a lens or a
@@ -38,12 +40,12 @@ from ..core import sensors as S
 
 OPS = ('set', 'add', 'remove', 'activate', 'link', 'unlink', 'aim')
 TARGETS = ('camera', 'sensor', 'rig_part', 'obstacle', 'target', 'variant', 'roi', 'ecu', 'analysis',
-           'target_settings', 'project', 'log', 'seam')
+           'target_settings', 'project', 'log', 'seam', 'sensor_model')
 LISTED = ('camera', 'sensor', 'rig_part', 'obstacle', 'target', 'variant')      # targets named by an id
 
 CAMERA_FIELDS = ('tag', 'name', 'location', 'x', 'y', 'z', 'yaw', 'pitch', 'roll', 'module_id', 'lens_id', 'port',
                  'sync', 'cable_m', 'standoff_mm', 'bracket', 'snap_normal', 'locked', 'visible', 'route_extra_m',
-                 'route_note')
+                 'route_note', 'mode_id', 'mode_y0_px')
 SENSOR_FIELDS = ('tag', 'name', 'model_id', 'x', 'y', 'z', 'yaw', 'pitch', 'roll', 'phase_deg', 'port', 'visible',
                  'locked')
 RIG_FIELDS = ('name', 'kind', 'x', 'y', 'z', 'length', 'width', 'height', 'radius', 'yaw', 'occludes', 'mountable',
@@ -59,7 +61,7 @@ CHOICES = {'sync': tuple('ABCDEFGH'), 'kind@rig_part': ('box', 'cylinder', 'bar'
            'measured_from': ('outline', 'bbox'), 'corners': ('round', 'square'),
            'heatmap': ('none', 'coverage', 'density', 'redundancy', 'stitched'),
            'obstacle_mode': ('ground', 'pole05', 'pole10', 'child'), 'frame': tuple(P.FRAME_PRESETS),
-           'units': ('m', 'mm')}
+           'units@project': ('m', 'mm')}      # (the project's display units; the ECU's `units` are its compute units)
 RANGES = {'x': (-50.0, 50.0), 'y': (-50.0, 50.0), 'z': (-5.0, 20.0), 'pitch': (-90.0, 90.0), 'roll': (-180.0, 180.0), 'cable_m': (0.0, 100.0), 'standoff_mm': (0.0, 1000.0),
           'route_extra_m': (0.0, 100.0), 'length': (0.001, 20.0), 'width': (0.001, 20.0), 'height': (0.001, 20.0),
           'radius': (0.001, 5.0), 'blend_m': (0.0, 2.0), 'rows': (2, 40), 'cols': (2, 40), 'square_mm': (5.0, 1000.0),
@@ -149,6 +151,82 @@ def _set_fields(obj, props, allowed, target, label):
     return f'{label}: ' + (', '.join(done) if done else 'no change')
 
 
+# =========================================================================== the compute units
+ECU_UNIT_FIELDS = ('name', 'platform', 'location', 'x', 'y', 'z')
+
+
+def _ecu_units(p, units) -> list:
+    """ecu.units as given, checked: the further compute units, each {platform (an id of the library or the project's
+    own), name, location, x, y, z}; what is left out is filled as Compute and links' Add unit fills it."""
+    from ..core import platforms as PL
+    if not isinstance(units, list) or not all(isinstance(u, dict) for u in units):
+        raise EditError('ecu.units: a list of the further compute units, each {platform, name, location, x, y, z}')
+    if len(units) > PL.MAX_UNITS - 1:
+        raise EditError(f'ecu.units: a project holds up to {PL.MAX_UNITS} compute units (the first and '
+                        f'{PL.MAX_UNITS - 1} further ones)')
+    out = []
+    for i, u in enumerate(units):
+        where = f'ecu.units[{i}]'
+        bad = [k for k in u if k not in ECU_UNIT_FIELDS]
+        if bad:
+            raise EditError(f'{where}: cannot set {", ".join(bad)} (settable: {", ".join(ECU_UNIT_FIELDS)})')
+        pid = u.get('platform', '')
+        plat = PL.find(p.ecu, pid) if isinstance(pid, str) else None
+        if plat is None:
+            raise EditError(f'{where}.platform: no compute platform {pid!r} (one of '
+                            f'{", ".join(x.id for x in PL.available(p.ecu))})')
+        row = {'name': _value('ecu', 'name', u.get('name', ''), '') or f'{plat.short} {i + 2}',
+               'platform': plat.id, 'location': _value('ecu', 'location', u.get('location', ''), '')}
+        for k in ('x', 'y', 'z'):
+            row[k] = _value('ecu', k, u[k], 0.0) if k in u else float(getattr(p.ecu, k))
+        out.append(row)
+    return out
+
+
+def _set_ecu(p, props, touched) -> str:
+    """Set fields of the ECU record. `platform` (the first unit's) and `units` (the further units) change which
+    camera ports there are, so they go through core.platforms: the record's ports, link rate and CSI-2 rate follow
+    the platform, every camera keeps its physical port (one whose port is gone becomes unassigned, and the line says
+    so), and the compute power and write rate the budgets took from the old platform follow the new one."""
+    from ..core import platforms as PL
+    if not isinstance(props, dict) or not props:
+        raise EditError('ECU: props with the values to set are needed')
+    if 'platform_synced' in props:
+        raise EditError('ecu.platform_synced: Vantage keeps it (set platform)')
+    props = dict(props)
+    touched.add('ecu')
+    done, lost = [], []
+    if 'platform' in props:
+        pid = props.pop('platform')
+        plat = PL.find(p.ecu, pid) if isinstance(pid, str) else None
+        if plat is None:
+            raise EditError(f'ecu.platform: no compute platform {pid!r} (one of '
+                            f'{", ".join(x.id for x in PL.available(p.ecu))})')
+        cur = p.ecu.platform
+        if plat.id != (cur or PL.DEFAULT_ID) or p.ecu.platform_synced != cur:
+            lost += PL.set_platform(p, plat.id)
+            done.append(f'platform {_fmt(cur)} → {_fmt(p.ecu.platform)} ({p.ecu.ports} camera ports)')
+    if 'units' in props:
+        units = _ecu_units(p, props.pop('units'))
+        if units != list(p.ecu.units or []):
+            before, figs = PL.layout(p.ecu), PL._figures_before(p)          # noqa: SLF001 — as PL.add_unit does
+            n0 = len(before.units)
+            p.ecu.units = units
+            after = PL.layout(p.ecu)
+            lost += PL._renumber(p, before, after)                          # noqa: SLF001 — units keep their place
+            PL._unpin(p, *figs)                                             # noqa: SLF001
+            done.append(f'compute units {n0} → {len(after.units)} ({after.total_ports} camera ports)')
+    if done:
+        touched.update(('variants', 'analysis'))    # camera ports, and the budgets' figures taken from the platform
+    if lost:
+        done.append('without a port now: ' + ', '.join(sorted(set(lost))))
+    rest = _set_fields(p.ecu, props, tuple(f for f in P.ECU.__dataclass_fields__ if f != 'platform_synced'), 'ecu',
+                       'ECU') if props else ''
+    if rest and not rest.endswith('no change'):
+        done.append(rest.split(': ', 1)[1])
+    return 'ECU: ' + (', '.join(done) if done else 'no change')
+
+
 # =========================================================================== finding things
 def _variant(p, ref):
     if ref in (None, '', 'active'):
@@ -189,8 +267,12 @@ def _check_camera(p, c):
         fits = [l.id for l in p.lenses.values() if l.module_id in ('', c.module_id)]
         raise EditError(f'lens {c.lens_id!r} is for {lens.module_id}, not {c.module_id} (lenses that fit: '
                         f'{", ".join(fits)})')
-    if not 0 <= c.port <= p.ecu.ports:
-        raise EditError(f'port {c.port}: 0 (unassigned) to {p.ecu.ports}')
+    if not 0 <= c.port <= p.ecu.total_ports():
+        raise EditError(f'port {c.port}: 0 (unassigned) to {p.ecu.total_ports()}')
+    from ..core.sensor_modes import check
+    why = check(p, c)                     # a sensor mode its module has, its window on the frame
+    if why:
+        raise EditError(why)
 
 
 def _check_sensor(p, s, kind):
@@ -201,8 +283,91 @@ def _check_sensor(p, s, kind):
 
 
 # =========================================================================== operations
+SCAN_PATTERN_MAX_CHARS = 4000       # a pattern description as JSON: a few numbers, its sources' texts
+
+
+def _scan_pattern(p, ref, props, touched) -> str:
+    """Attach a scan-pattern description (core.lidar_patterns: params.scan_pattern) to a lidar model of the project,
+    or clear it (null). The description is checked by reading it back: it must come out as the kind it names. A
+    built-in library model is a real product with read sources and is refreshed from the library when a project is
+    opened, so it is not changed: the pattern goes on a copy under a new id, which the line names."""
+    import json
+    from dataclasses import replace
+    from ..core import lidar_patterns as LP
+    if not isinstance(props, dict) or set(props) != {'scan_pattern'}:
+        raise EditError('sensor_model: props takes scan_pattern alone (an object, or null to clear it); a model\'s '
+                        'other figures are edited in Vantage (Project ▸ Hardware)')
+    m = p.sensor_models.get(ref) if isinstance(ref, str) else None
+    if m is None:
+        ids = ', '.join(k for k, mm in p.sensor_models.items() if mm.kind == 'lidar')
+        raise EditError(f'no sensor model {ref!r} (lidar models: {ids})')
+    if m.kind != 'lidar':
+        raise EditError(f'{ref} is a {m.kind} model: only a lidar has a scan pattern')
+    desc = props['scan_pattern']
+    if desc is None:
+        if not LP.raw_pattern(m):
+            raise EditError(f'{ref} has no scan-pattern description to clear')
+        if m.builtin:
+            raise EditError(f'{ref} is a built-in library model: its description is the library\'s')
+        m.params = {k: v for k, v in (m.params or {}).items() if k != LP.PATTERN_KEY}
+        touched.add('library')
+        return f'sensor model {ref}: scan pattern cleared (even rings)'
+    if not isinstance(desc, dict):
+        raise EditError('scan_pattern: an object (kind and its figures) or null')
+    unknown = sorted(k for k in desc if k not in LP.PATTERN_KEYS)
+    if unknown:
+        raise EditError(f'scan_pattern: unknown key {", ".join(map(str, unknown))} (keys: '
+                        f'{", ".join(LP.PATTERN_KEYS)})')
+    kind = desc.get('kind')
+    if kind not in LP.KINDS:
+        raise EditError(f'scan_pattern.kind: one of {", ".join(LP.KINDS)}')
+    wrong = sorted(k for k in desc if kind not in LP.PATTERN_KEYS[k] and LP.PATTERN_KEYS[k] != 'all')
+    if wrong:
+        raise EditError(f'scan_pattern: {", ".join(wrong)} is not a figure of a {kind} pattern')
+    try:
+        text = json.dumps(desc, allow_nan=False)
+    except (TypeError, ValueError):
+        raise EditError('scan_pattern: numbers (finite), texts, true/false and lists of them only') from None
+    if len(text) > SCAN_PATTERN_MAX_CHARS:
+        raise EditError(f'scan_pattern: at most {SCAN_PATTERN_MAX_CHARS} characters as JSON')
+    desc = json.loads(text)
+    if kind == 'rosette':
+        hz, bend = desc.get('rotor_hz'), desc.get('deflection_deg')
+        if not (isinstance(hz, list) and len(hz) == 2 and all(isinstance(x, (int, float)) for x in hz)
+                and hz[0] != hz[1] and any(hz)):
+            raise EditError('scan_pattern.rotor_hz: the two prisms\' rotation rates in Hz (signed, not equal: two '
+                            'prisms turning together draw one circle)')
+        if bend is not None and not (isinstance(bend, list) and len(bend) == 2
+                                     and all(isinstance(x, (int, float)) and x > 0 for x in bend)):
+            raise EditError('scan_pattern.deflection_deg: the angle each prism bends the beam by, two positive numbers')
+    if kind == 'rings' and 'az_offsets_deg' in desc:
+        off = desc['az_offsets_deg']
+        if not (isinstance(off, list) and len(off) == m.n_channels()
+                and all(isinstance(x, (int, float)) for x in off)):
+            raise EditError(f'scan_pattern.az_offsets_deg: one number per channel ({m.n_channels()}), lowest beam '
+                            f'first')
+    made = LP.with_pattern(m, desc)
+    got = LP.pattern_of(made)
+    if got.kind != kind:
+        raise EditError(f'scan_pattern: the description does not read as a {kind} pattern')
+    note = ''
+    if m.builtin:                       # a copy: the library model stays what its sources say
+        base, new, n = f'{m.id}_pattern', f'{m.id}_pattern', 2
+        while new in p.sensor_models:
+            new, n = f'{base}{n}', n + 1
+        made = replace(made, id=new, name=f'{m.name} (scan pattern)', builtin=False)
+        note = (f' on a copy, {new} (a built-in library model is not changed): set a sensor\'s model_id to {new} '
+                f'to use it')
+        ref = new
+    p.sensor_models[made.id] = made
+    touched.add('library')
+    return f'sensor model {ref}: scan pattern → {got.describe()}{note}'
+
+
 def _set(p, op, touched):
     t, ref, props = op['target'], op.get('id'), op.get('props')
+    if t == 'sensor_model':
+        return _scan_pattern(p, ref, props, touched)
     if t == 'camera':
         v = _variant(p, op.get('variant'))
         c = _named(v.cameras, ref, 'camera', 'tag')
@@ -267,8 +432,7 @@ def _set(p, op, touched):
             p.roi.polygon = [(float(x), float(y)) for x, y in poly]
         return line
     if t == 'ecu':
-        touched.add('ecu')
-        return _set_fields(p.ecu, props, tuple(P.ECU.__dataclass_fields__), 'ecu', 'ECU')
+        return _set_ecu(p, props, touched)
     if t == 'analysis':
         touched.add('analysis')
         allowed = tuple(f for f in P.AnalysisSettings.__dataclass_fields__ if f not in ANALYSIS_LOCKED)
@@ -421,15 +585,15 @@ def _add(p, op, touched):
         raise EditError('props must be an object')
     if t == 'camera':
         v = _variant(p, op.get('variant'))
-        if len(v.cameras) >= P.MAX_CAMERAS:
-            raise EditError(f'{v.name!r} already has {P.MAX_CAMERAS} cameras, the most a variant holds')
+        if len(v.cameras) >= p.max_cameras():
+            raise EditError(f'{v.name!r} already has {p.max_cameras()} cameras, the most a variant holds')
         c = P.Camera(tag=_free_tag(v, 'C'), slot=v.free_slot())
         props = {k: x for k, x in props.items() if k != 'locked' or x is True}
         _set_fields(c, props, CAMERA_FIELDS, 'camera', 'new camera')
         _check_tag(v, c.tag, c.uid)
         if c.port == 0:
             used = {o.port for o in v.cameras}
-            c.port = next((i for i in range(1, p.ecu.ports + 1) if i not in used), 0)
+            c.port = next((i for i in range(1, p.ecu.total_ports() + 1) if i not in used), 0)
         _check_camera(p, c)
         v.cameras.append(c)
         touched.add(_variant_key(p, v))
@@ -757,4 +921,7 @@ def data(project, sections=None) -> dict:
             'sensor_models': [{'id': m.id, 'name': m.name, 'kind': m.kind, 'vendor': m.vendor}
                               for m in p.sensor_models.values()],
             'rig_presets': [k for k, _ in R.PRESETS]}
+        from ..core import platforms as PL          # the ids ecu.platform and ecu.units[].platform take
+        out['library']['compute_platforms'] = [{'id': x.id, 'name': x.name, 'camera_ports': x.camera_ports}
+                                               for x in PL.available(p.ecu)]
     return out

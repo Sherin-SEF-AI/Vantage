@@ -174,4 +174,9 @@ def handover_text(transcript_md: str, from_provider: str, extra: str = '', cap=H
     body = '\n'.join(bits) if bits else '- (nothing yet)'
     if extra:
         body += '\n' + extra
-    return f'{head}\n{body}\n]'
+    # the summary quotes an earlier model's answers, which may themselves quote a project's or a document's text:
+    # the new model reads it as data (agent.fence_untrusted), and a ']' or a fence written in it closes nothing
+    from .agent import fence_untrusted
+    if not bits and not extra:                      # nothing of anyone's to fence: Vantage's own placeholder
+        return f'{head}\n{body}\n]'
+    return f'{head}\n{fence_untrusted(body, "earlier conversation")}\n]'

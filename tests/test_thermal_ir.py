@@ -289,6 +289,7 @@ def test_denser_fog_and_worse_netd_shorten_the_thermal_range():
     assert worse['range_m'] < out[1] and worse['limited_by'] == 'thermal contrast'
 
 
+@pytest.mark.slow
 def test_glass_blocks_lwir_and_an_ir_window_lets_it_through():
     from vantage.core import materials as MAT
     p = _data_rig()
@@ -401,6 +402,7 @@ def _type_into_field(app, f, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_page_driven_like_a_user(app, win, tmp_path):
     from vantage.ui.workspaces.thermal_ws import ThermalPage
     store = win.store

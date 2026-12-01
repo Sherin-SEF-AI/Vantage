@@ -242,6 +242,7 @@ def _mc_first_passage(m, P, qr, ql, lo, hi, H, N=60000, dt_=0.5, seed=0):
     return np.linspace(0, H, steps + 1), np.array(curve)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('m, P, qr, ql, lo, hi', [
     ((0.2, 0.004), (0.01, 0.0, 0.002 ** 2), 1e-9, 0.0, 1.0, 1.0),              # drifting up, an uncertain rate
     ((0.0, 0.0), (0.04, 0.0, 0.003 ** 2), 2e-8, 1e-4, 1.0, 0.6),               # no mean drift, asymmetric limits
@@ -340,6 +341,7 @@ def test_limits_from_critical_envelopes_else_the_mounting_tolerance():
     assert list(other['lo']) == [a.tol_mm] * 3 + [a.tol_deg] * 3
 
 
+@pytest.mark.slow
 def test_limits_from_a_real_critical_target():
     """A child in front of the car (core.critical's preset): the front camera's limits come from its envelope."""
     from vantage.core import critical as CR
@@ -363,7 +365,9 @@ def test_limits_from_a_real_critical_target():
 
 
 # =========================================================================== outputs, issues, tolerances, old files
-def test_drift_forecast_schedule_outputs_and_issues(tmp_path):
+@pytest.mark.slow
+@pytest.mark.perf
+def test_drift_forecast_schedule_outputs_and_issues(tmp_path, monkeypatch, perf_factor):
     p = fleet_of(rig_project(), n=5, records=9,
                  drift=lambda name, tag: [0, 0, 0, 0, 0.3 / 30.0, 0] if (name, tag) == ('V2', 'ML') else [0] * 6)
     st = FT.FleetTwinSettings(as_of='2026-10-01', limit_source='user', user_deg=3.0, user_mm=20.0)
@@ -390,9 +394,12 @@ def test_drift_forecast_schedule_outputs_and_issues(tmp_path):
     assert tuple(head) == FT.CSV_COLUMNS
     assert open(paths[2]).read().splitlines()[1].split(',')[2] == 'V2'
     assert 'provenance' in json.load(open(paths[4]))
+    runs, run = [], FT.run
+    monkeypatch.setattr(FT, 'run', lambda *a, **k: runs.append(a) or run(*a, **k))
     t0 = time.perf_counter()
     iss = FT.issues(p)                                                           # cheap: from the cache
-    assert time.perf_counter() - t0 < 0.1
+    assert not runs and FT.cached(p) is not None and time.perf_counter() - t0 < 0.1 * perf_factor
+    monkeypatch.setattr(FT, 'run', run)
     assert any('V2' in i.message and 'ML' in i.message for i in iss) == (c['urgency'] in ('due', 'soon', 'beyond'))
     s = FT.summary(res)
     assert s['schedule'][0]['sensor'] == 'ML' and json.dumps(s)
@@ -473,6 +480,7 @@ def drive(tmp_path_factory):
     return {'nd': nd, 'src': os.path.dirname(nd), 'p': p, 'eng': eng, 'base': base}
 
 
+@pytest.mark.slow
 def test_watch_folder_adds_observations_once_per_new_drive(drive):
     p = copy.deepcopy(drive['p'])
     veh = FL.add_vehicle(p.fleet, 'V1')
@@ -611,6 +619,7 @@ def _poll_until(p, ws, seconds, quiet, stop=None):
     return got
 
 
+@pytest.mark.slow
 def test_a_drive_being_written_is_never_read_and_is_read_once_when_complete(drive):
     """The recorder's order (images over time with pauses longer than the quiet time, the tables, dataset.json, then
     run.json): never ready before run.json, ready within the quiet time after it, read once, dated by its files."""
@@ -648,6 +657,7 @@ def test_a_drive_being_written_is_never_read_and_is_read_once_when_complete(driv
     assert ws.status[(vid, os.path.join(folder, 'drive_live', 'nuscenes'))][0] == 'read'
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('kill_after, status, why', [
     ('data', 'ok', 'no sample_data.json yet'),                 # the bridge killed while driving: never tables
     ('tables', 'ok', 'dataset.json not written yet'),          # killed while writing its last files
@@ -667,6 +677,7 @@ def test_a_drive_aborted_half_way_is_never_read(drive, kill_after, status, why):
     assert state == 'incomplete' and why in text
 
 
+@pytest.mark.slow
 def test_slow_copy_stall_rename_and_aborted_copy(drive, tmp_path):
     """A copy that puts the tables first and stalls longer than the quiet time with images missing is not read
     until every file is there; a copy cut short (half the images, or a JPEG cut) stays incomplete; a folder renamed
@@ -720,6 +731,7 @@ def test_slow_copy_stall_rename_and_aborted_copy(drive, tmp_path):
     assert len(FT.seen(p)[vid]) == 1
 
 
+@pytest.mark.slow
 def test_a_drive_changing_while_it_is_read_is_not_added(drive, monkeypatch):
     from vantage.core import online_calib as OC
     folder = str(drive['base'] / 'changing')
@@ -790,6 +802,7 @@ def test_drive_dates_calendar_clock_or_files(tmp_path):
     assert FT.drive_date(str(nus), ex_sim) == want.isoformat(timespec='seconds')
 
 
+@pytest.mark.slow
 def test_headless_watch_reads_a_drive_arriving_during_the_run(drive, tmp_path, capsys):
     """--fleet-twin-watch with --watch-runs N while a fake writer writes a drive: read once, saved, the twin run."""
     from vantage import batch
@@ -849,6 +862,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_runs_shows_edits_imports_watches_exports_and_undoes(app, win, tmp_path):
     from vantage.ui.workspaces.fleet_twin_ws import FleetTwinPage
     store = win.ctx.store
@@ -972,6 +986,8 @@ def _page_watch_run(app, win, project, vid, folder, src, quiet=1.0, timeout=600)
     return pg, w, shown
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_watch_reads_an_arriving_drive_once(app, win, drive, tmp_path):
     p = copy.deepcopy(drive['p'])
     veh = FL.add_vehicle(p.fleet, 'V1')
@@ -995,6 +1011,7 @@ def test_page_watch_reads_an_arriving_drive_once(app, win, drive, tmp_path):
     pump(app, 0.3)
 
 
+@pytest.mark.gui
 @pytest.mark.skipif(not os.environ.get('VANTAGE_CARLA_DRIVE'), reason='needs VANTAGE_CARLA_DRIVE (a finished CARLA '
                     'drive of the sample\'s Data rig) and VANTAGE_TWIN_PROJECT (a project whose fleet has its history)')
 def test_real_page_reads_an_arriving_carla_drive(app, win, tmp_path):

@@ -300,6 +300,7 @@ def fault_run(tmp_path_factory):
     return {'p': p, 'st': st, 'res': res, 'runner': runner, 'out': out}
 
 
+@pytest.mark.slow
 def test_fault_campaign_finds_each_fault_and_measures_it(fault_run):
     from vantage.core import simcampaign as SC
     res, out = fault_run['res'], fault_run['out']
@@ -351,6 +352,7 @@ def test_fault_campaign_finds_each_fault_and_measures_it(fault_run):
     json.dumps(s)
 
 
+@pytest.mark.slow
 def test_fault_campaign_exports(fault_run, tmp_path):
     from vantage.core import simcampaign as SC
     res, p = fault_run['res'], fault_run['p']
@@ -392,6 +394,7 @@ def _with_asbuilt(fault_run):
     return dataclasses.replace(res, evaluations=evals, observations=obs, detectability=SC.detectability(obs, st))
 
 
+@pytest.mark.slow
 def test_checks_that_cannot_judge_on_carla_are_listed_apart(fault_run, tmp_path):
     """The as-built check cannot judge a mount on a CARLA drive (CARLA's car is another body): its flags on clean
     drives stay visible, marked not applicable with the reason, but are no false alarms (the summary's, the headline's,
@@ -435,6 +438,7 @@ def test_checks_that_cannot_judge_on_carla_are_listed_apart(fault_run, tmp_path)
     html = (tmp_path / 'x' / 'campaign_report.html').read_text()
     assert 'Not applicable on CARLA: listed apart, not false alarms' in html and len(paths) >= 8
 
+@pytest.mark.slow
 def test_rerun_reuses_drives_and_evaluations(fault_run):
     from vantage.core import simcampaign as SC
     runner = Runner()
@@ -446,6 +450,7 @@ def test_rerun_reuses_drives_and_evaluations(fault_run):
     assert est['done'] == 5 and est['remaining_s'] == 0 and est['measured']
 
 
+@pytest.mark.slow
 def test_cancel_then_resume(tmp_path):
     from vantage.core import simcampaign as SC
     p = _project(cams=('F',))
@@ -473,6 +478,7 @@ def test_cancel_then_resume(tmp_path):
     assert runner3.runs == ['d0001', 'd0002', 'd0003']
 
 
+@pytest.mark.slow
 def test_a_rig_reworded_or_keyed_by_an_older_hash_keeps_its_drives(tmp_path):
     """A rig file a newer Vantage words differently (its prose, the render and memory budget it reports) or a key made
     by an older rig_hash is still the same recording: Run keeps the drives, the rig file and its key (the real fault
@@ -508,6 +514,7 @@ def test_a_rig_reworded_or_keyed_by_an_older_hash_keeps_its_drives(tmp_path):
     assert runner3.runs == ['d0001']
 
 
+@pytest.mark.subprocess
 def test_no_server_and_no_python_are_said(tmp_path, monkeypatch):
     from vantage.core import simcampaign as SC
     p = _project(cams=('F',))
@@ -520,6 +527,7 @@ def test_no_server_and_no_python_are_said(tmp_path, monkeypatch):
         SC.run(p, settings=st, python='/nonexistent/python')
 
 
+@pytest.mark.subprocess
 def test_campaign_starts_and_stops_its_own_server(tmp_path, monkeypatch):
     """server 'own': with nothing on the port the campaign starts a capped server (vantage.sim.server.Server), waits
     for it, drives, and stops it, also after a failure; a server that never comes up is said and stopped."""
@@ -567,6 +575,7 @@ def test_campaign_starts_and_stops_its_own_server(tmp_path, monkeypatch):
     assert log[-1] == 'stop'
 
 
+@pytest.mark.slow
 def test_rig_comparison_pairs_two_variants(tmp_path):
     """Rig A vs B: two variants driven through the same scenario and seed, compared by core.detection_eval (paired)."""
     from vantage.core import simcampaign as SC
@@ -635,6 +644,7 @@ class FogOracle:
                 'coco': np.zeros(len(objs), np.int16)}
 
 
+@pytest.mark.slow
 def test_weather_sweep_with_a_detector_that_fog_shortens(tmp_path):
     from vantage.core import simcampaign as SC
     p = _project(cams=('F',))
@@ -688,6 +698,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_builds_runs_cancels_resumes_and_exports(app, win, tmp_path):
     from vantage.core import simcampaign as SC
     from vantage.ui.workspaces.campaign_ws import CampaignPage
@@ -754,6 +765,8 @@ def SC_sample():
     return samples.tigor_sample_project()
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_false_alarm_tile_counts_only_checks_that_judge(app, win, fault_run):
     """The False alarms tile counts the checks that can judge on CARLA; the as-built check's flags (not applicable)
     are said beside it and listed in the False alarms tab after the others, greyed, marked with the reason; the

@@ -65,6 +65,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache, log_key_error
 from . import sensors as S
 from .lens import resolve
 from .mathutil import BODY_TO_OPTICAL, euler_zyx, rot_z, rot_zyx, wrap180
@@ -1736,7 +1737,7 @@ def _agreement(groups, trials) -> tuple[bool, float, float]:
 
 
 # =========================================================================== the Issues list
-_ISSUE_CACHE = {}
+_ISSUE_CACHE = ResultCache(32, 'observability issues')
 _ISSUE_LOCK = threading.Lock()
 _CUBES = None
 
@@ -1778,16 +1779,16 @@ def issues(project, vg=None, result=None) -> list:
     requirement (warning), and the radars short of reflectors, for the Issues list; only once calibration targets are
     planned (the page shows every figure). result: the analysis
     result, whose cube maps are used (else they are built once, cached). Cached on the inputs."""
-    from .rules import Issue
+    from .rules import Issue, off_link
     if not project.targets:
         return []
     v = project.variant
     try:
         key = _issue_key(project, v)
     except (TypeError, ValueError):
+        log_key_error('observability issues')              # no key: computed each time, and the reason is logged
         key = None
-    with _ISSUE_LOCK:
-        hit = _ISSUE_CACHE.get(key) if key is not None else None
+    hit = _ISSUE_CACHE.get(key) if key is not None else None
     if hit is not None:
         return list(hit)
     st = dataclass_replace(settings_of(project), suggest=False, lidar_pairs=False, fusion=False)
@@ -1803,6 +1804,11 @@ def issues(project, vg=None, result=None) -> list:
     for ci, cm in enumerate(m.cams):
         c = cm.cam
         if not det[ci]:
+            if off_link(project, c):                # a consumer 360 camera: only to register its video to the rig
+                out.append(Issue('warning', f'{c.tag} sees no calibration board whole: its pose on the rig cannot be '
+                                            'measured, which matters only when its video is to be registered to the '
+                                            'rig\'s data.', c.tag, [c.uid], where=(c.x, c.y)))
+                continue
             out.append(Issue('serious', f'{c.tag} sees no calibration board whole: the installation check cannot '
                                         'measure it. Move a board into its view (Calibrate ▸ Calibration '
                                         'observability suggests where).', c.tag, [c.uid], where=(c.x, c.y)))
@@ -1821,10 +1827,7 @@ def issues(project, vg=None, result=None) -> list:
             if r['sigma'] is None:
                 out.append(Issue('warning', f'{r["tag"]}: {r["note"]}', r['tag'], [r['uid']]))
     if key is not None:
-        with _ISSUE_LOCK:
-            while len(_ISSUE_CACHE) > 32:
-                _ISSUE_CACHE.pop(next(iter(_ISSUE_CACHE)))
-            _ISSUE_CACHE[key] = out
+        _ISSUE_CACHE.put(key, out)
     return list(out)
 
 

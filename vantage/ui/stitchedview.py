@@ -9,6 +9,10 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from ..core import stitched_objects as so
 from ..core.rules import SEVERITY_ORDER
+from .store import Section
+
+# a change to any of these moves or replaces the cameras a seam advice was worked out for
+_CAMERA_SECTIONS = frozenset({Section.VARIANT, Section.VARIANTS, Section.LIBRARY, Section.ANALYSIS})
 
 
 class _Sig(QObject):
@@ -32,7 +36,7 @@ class StitchedController(QObject):
         self._adv_gen = 0
         self._busy = False
         self._again = False
-        self.sig = _Sig()
+        self.sig = _Sig(self)
         self.sig.done.connect(self._done)
         self.sig.failed.connect(self._failed)
         self.sig.advice.connect(self._advice_done)
@@ -40,7 +44,7 @@ class StitchedController(QObject):
         self.timer.setSingleShot(True)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self._start)
-        ctx.analysis.finished.connect(lambda *_: self.schedule())
+        ctx.analysis.finished.connect(self.schedule)    # bound slots: gone with the controller
         ctx.analysis.secondary.connect(self._secondary)
         ctx.store.changed.connect(self._changed)
         ctx.store.project_replaced.connect(self._reset)
@@ -64,16 +68,17 @@ class StitchedController(QObject):
         self.schedule()
 
     # ---- the map
-    def schedule(self):
+    def schedule(self, *_):
         self.timer.start()
 
     def _changed(self, sections):
-        if 'variant' in sections or 'analysis' in sections or 'cameras' in sections:
+        # a camera edit says 'variant', a variant switch 'variants' (another set of cameras), a lens swap 'library'
+        if _CAMERA_SECTIONS & set(sections):
             if self.advice is not None or self.advising:
                 self._adv_gen += 1
                 self.advice, self.advising = None, False
                 self.advice_ready.emit()
-        if 'analysis' in sections:
+        if Section.ANALYSIS in sections:
             self.schedule()
 
     def _reset(self, *_):

@@ -11,13 +11,14 @@ import math
 import numpy as np
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHeaderView, QScrollArea, QTableWidget,
+                             QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import framing as FR
 from ...core import meshing as M
+from ..pagebase import SyncPage
 from ..theme import THEME, mono, sans
-from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, fit_width, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, label
 
 HOME = (-130.0, 24.0)
 # key, label, unit, decimals, step, tip
@@ -186,19 +187,23 @@ def set_findings(lay, findings):
         lay.insertWidget(i, StatusLine(sev, f['message']))
 
 
-class FramingPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: FR.FramingResult | None = None
-        self._dirty = True
+class FramingPage(SyncPage):
+    title = 'Frame'
+    blurb = ('A T-slot aluminium frame for the rig on the roof: members, plates under every sensor, fixings and '
+             'feet, with a cut list, a BOM, DXF plates, STL parts and a STEP assembly.')
+    depends = None              # the rig parts, every device above the roof and its model, the body, the profiles
+    study_id = 'framing'
+    export_tip = 'Cut list, BOM (CSV, PDF), DXF plates, STL parts, STEP assembly, JSON'
+    export_caption = 'Export the frame into'
+    exported_text = 'Exported the frame to {folder}'
+    side_min_width = 290
+    split_sizes = (300, 640, 660)
+
+    def init_state(self):
         self._layers = []
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+        self.combos, self.fields = {}, {}
+
+    def build_main(self):
         # centre: the view and the totals
         cw = QWidget()
         cw.setObjectName('panel')
@@ -206,16 +211,17 @@ class FramingPage(QWidget):
         cl.setContentsMargins(8, 6, 8, 8)
         self.view = FrameView(lambda: self._layers, 'Nothing on the roof to frame: fit a roof rack or a mast '
                                                     '(Rig) or place a sensor above the roof.')
+        self.view.setMinimumSize(max(self.view.minimumWidth(), 320), max(self.view.minimumHeight(), 240))
         cl.addWidget(self.view, 1)
         self.totals = label('', ink2=True, wrap=True)
         cl.addWidget(self.totals)
-        split.addWidget(cw)
         # right: tables and findings
         rw = QWidget()
         rw.setObjectName('panel')
         rl = QVBoxLayout(rw)
         rl.setContentsMargins(8, 6, 8, 8)
         self.tabs = QTabWidget()
+        self.tabs.setMinimumSize(340, 240)
         self.t_cut = table([('Item', 'Cut list item'), ('Profile', 'Catalogue profile'), ('Length mm', 'Cut length'),
                             ('Ends', 'End machining'), ('Qty', 'How many'), ('kg each', 'Mass of one cut'),
                             ('Members', 'Which members')], 3)
@@ -233,25 +239,15 @@ class FramingPage(QWidget):
         fsc, self.find_lay = findings_box()
         self.tabs.addTab(fsc, 'Findings')
         rl.addWidget(self.tabs, 1)
-        split.addWidget(rw)
-        split.setSizes([300, 640, 660])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_change)
-        THEME.changed.connect(self._on_theme)
+        return [cw, rw]
 
     # ------------------------------------------------------------------ settings
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        ll.addWidget(label('Frame'))
-        ll.addWidget(hline())
-        ll.addWidget(label('A T-slot aluminium frame for the rig on the roof: members, plates under every sensor, '
-                           'fixings and feet, with a cut list, a BOM, DXF plates, STL parts and a STEP assembly.',
-                           muted=True, small=True, wrap=True))
+        ll.addWidget(label('Profiles', bold=True))
         ll.addSpacing(6)
         ll.addWidget(label('Profiles', bold=True))
         self.combos = {}
@@ -286,7 +282,6 @@ class FramingPage(QWidget):
         ll.addSpacing(6)
         ll.addWidget(label('Plates and cuts', bold=True))
         grid = QGridLayout()
-        self.fields = {}
         for i, (key, text, unit, dec, step, tip) in enumerate(FIELDS):
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=100)
             f.setToolTip(tip)
@@ -297,36 +292,25 @@ class FramingPage(QWidget):
             grid.addWidget(f, i, 1)
             self.fields[key] = f
         ll.addLayout(grid)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         b = button('Defaults', 'ghost', None, 'Back to the default frame settings')
         b.clicked.connect(self._defaults)
-        bl.addWidget(b)
+        row.addWidget(b)
         self.b_apply = button('Add to rig', None, 'frame', 'Put the frame into the rig as parts (one undo step): the '
                                                            'parts it stands for are hidden, the frame occludes and '
                                                            'carries like them')
         self.b_apply.clicked.connect(self.apply_to_rig)
-        bl.addWidget(self.b_apply)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'Cut list, BOM (CSV, PDF), DXF plates, STL parts, STEP '
-                                                          'assembly, JSON')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(290)
-        return sc
+        row.addWidget(self.b_apply)
 
     @property
     def settings(self) -> FR.FramingSettings:
         return FR.settings_of(self.ctx.store.project)
 
     def _set(self, text, **kw) -> bool:
+        if self._syncing:
+            return False
         st = self.settings
         for k, v in kw.items():
             setattr(st, k, v)
@@ -335,19 +319,14 @@ class FramingPage(QWidget):
             self._sync()
             return False
 
-        def fn(p):
-            p.analysis.framing = new
-        self.ctx.store.edit('analysis', fn, f'Frame · {text}')
-        return True
+        return self.edit_settings(new, f'Frame · {text}')
 
     def _defaults(self):
         rep = self.settings.replaced
         if self.ctx.store.project.analysis.framing != FR.FramingSettings(replaced=rep).to_dict():
-            def fn(p):
-                p.analysis.framing = FR.FramingSettings(replaced=rep).to_dict() if rep else {}
-            self.ctx.store.edit('analysis', fn, 'Frame · defaults')
+            self.edit_settings(FR.FramingSettings(replaced=rep).to_dict() if rep else {}, 'Frame · defaults')
 
-    def _sync(self):
+    def sync_settings(self):
         st = self.settings
         for k, c in self.combos.items():
             i = c.findData(getattr(st, k))
@@ -361,35 +340,27 @@ class FramingPage(QWidget):
         self.t_cams.setChecked(st.frame_cameras)
         self.t_cams.blockSignals(False)
 
-    # ------------------------------------------------------------------ state
-    def _on_change(self, *_):
-        if self.isVisible():
-            self.refresh()
-        else:
-            self._dirty = True
-
-    def _on_theme(self, *_):
+    # ------------------------------------------------------------------ the study
+    def _theme_changed(self, *_):
         if self.result is not None:
-            self._build_layers()
+            self._build_layers()                    # the solids' colours follow the theme
+        super()._theme_changed(*_)
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
+    def compute(self, project, engine, progress, cancel):
+        return FR.synthesise(project)
 
-    def activate(self):
-        if self._dirty:
-            self.refresh()
+    def describe(self, res):
+        bad = sum(f['severity'] in ('critical', 'serious', 'warning') for f in res.findings)
+        return f'{res.variant}: ' + (f'{bad} finding{"s" * (bad != 1)} to look at' if bad else 'nothing to flag')
 
-    def refresh(self):
-        p = self.ctx.store.project
-        self._dirty = False
-        self._sync()
-        try:
-            res = self.result = FR.synthesise(p)
-        except Exception as e:                           # a broken input: say so, keep the page alive
-            self.result = None
-            self.status.setText(f'Failed: {type(e).__name__}: {e}')
+    def refresh_status(self):
+        super().refresh_status()
+        ok = self.result is not None and bool(self.result.members)      # nothing to export or add without members
+        self.b_export.setEnabled(ok)
+        self.b_apply.setEnabled(ok)
+
+    def show_result(self, res):
+        if res is None:
             self._layers = []
             self.view.changed()
             return
@@ -413,11 +384,6 @@ class FramingPage(QWidget):
                              '' if mt['gap_mm'] is None else f'{mt["gap_mm"]:.1f}'] for mt in res.mounts],
              numeric=(5,))
         set_findings(self.find_lay, res.findings)
-        bad = sum(f['severity'] in ('critical', 'serious', 'warning') for f in res.findings)
-        self.status.setText(f'{res.variant}: ' + (f'{bad} finding{"s" * (bad != 1)} to look at' if bad else
-                                                  'nothing to flag'))
-        self.b_export.setEnabled(bool(res.members))
-        self.b_apply.setEnabled(bool(res.members))
 
     def _build_layers(self):
         res = self.result
@@ -446,15 +412,6 @@ class FramingPage(QWidget):
         self.ctx.msg('The frame is in the rig: Undo takes it out again', 5000)
         return True
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the frame into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(FR.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the frame to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(FR.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

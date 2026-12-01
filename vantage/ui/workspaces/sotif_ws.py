@@ -6,22 +6,20 @@ corridor) and the triggering conditions it includes with their road surface. Rig
 it, the matrix (one row per condition; per critical class the detection range ahead against the stopping distance,
 the child hidden ahead, the sensors that lose their view; each cell's tooltip names the study that produced it), the
 ODD table, the known/unknown scenario areas, the requirements it traces to with the proposals (added to the scorecard
-as one undo step) and the findings. The study takes a few seconds: it runs in a background thread after an edit while
-the page shows. Supports a safety case; not a certification (the page says so)."""
+as one undo step) and the findings. The study takes a few seconds: it runs in the background after an edit while the
+page shows (ui.pagebase.PageBase: the shell, the run, the out-of-date badge). Supports a safety case; not a
+certification (the page says so)."""
 from __future__ import annotations
 
-import threading
-import traceback
-
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QProgressBar,
-                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QTableWidget,
+                             QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import sotif as SO
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME
-from ..widgets import (ROW_H, ScrubSpinBox, Section, SegmentedControl, StatusLine, ToggleSwitch, button, fit_width,
-                       hline, label)
+from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, StatusLine, ToggleSwitch, button, label
 from .recording_ws import Tile
 
 AUTO_DELAY_MS = 500
@@ -31,8 +29,11 @@ FIELDS = (('target_kmh', 'Target speed', 0, 'km/h', 5.0, 'The ODD\'s target spee
                                                          'centre line'))
 CUSTOM = (('perception_s', 'Perception', 2, 's', 0.05), ('reaction_s', 'Reaction', 2, 's', 0.05),
           ('decel_g', 'Deceleration', 3, 'g', 0.01), ('jerk_ms3', 'Jerk', 1, 'm/s³', 0.5))
-MORE = (('sun_min_share', 'Sun share above', 1, '%', 0.5, 100.0, 'A camera with the low sun in its image more than '
-                                                                  'this share of driving time is blinded'),
+# "Low sun ahead" is the app's name for the sun low in a camera's image (the Sun glare study, the ISP scenes, the
+# requirement metric, this page's condition): the threshold on it carries the same name, not a second one.
+MORE = (('sun_min_share', 'Low sun ahead above', 1, '%', 0.5, 100.0, 'Low sun ahead: a camera with the low sun in its '
+                                                                      'image more than this share of driving time '
+                                                                      'is blinded'),
         ('dirt_min_score', 'Dirt score from', 2, '', 0.05, 1.0, 'core.exposure\'s dirt and spray score from which a '
                                                                 'lens counts as obscured (0.5: high)'),
         ('fov_max_share', 'View lost above', 0, '%', 1.0, 100.0, 'A sensor losing more of its view than this is a '
@@ -42,12 +43,6 @@ MORE = (('sun_min_share', 'Sun share above', 1, '%', 0.5, 100.0, 'A camera with 
 LABEL = {k: t for k, t, *_ in FIELDS + CUSTOM + MORE}
 LABEL.update(stop_model='stop model', basis='basis', classes='critical classes')
 VERDICT_SEV = {'ok': 'good', 'insufficient': 'critical', 'not_evaluated': 'warning'}
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
 
 
 def _table(cols, stretch=0):
@@ -98,66 +93,32 @@ def _cell_text(c) -> str:
     return f'{c["sensor"]} {100 * c["value"]:.0f} %'
 
 
-class SotifPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: SO.SotifResult | None = None
-        self.busy = False
-        self.stale = False
-        self._gen = 0
-        self._for = None
-        self._syncing = False
-        self.status_text = ''
-        self.findings: list[StatusLine] = []
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([340, 1260])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(AUTO_DELAY_MS)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
-        ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._replaced)
-        THEME.changed.connect(self._theme_changed)
-        self._sync_fields()
-        self.refresh()
+class SotifPage(PageBase):
+    title = 'SOTIF matrix'
+    blurb = ('ISO 21448: which triggering conditions make the rig\'s perception insufficient, measured from the '
+             'app\'s studies, and the highest speed the rig supports in each.')
+    # what the key (the core's cache key) reads: the variant's devices and their models, the body, the rig parts and
+    # housings, the analysis cell, and the settings of the studies the matrix is filled from
+    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, S.VEHICLE, S.RIG, S.ANALYSIS, study('perception'), study('weather'),
+               study('sensor_coverage'), study('exposure'), study('volume'), study('isp'), study('cleaning'),
+               study('requirements'), study('housings')}
+    study_id = 'sotif'
+    auto_delay_ms = AUTO_DELAY_MS
+    export_tip = ('The matrix and the ODD table as JSON (every cell with its source and provenance), CSV, an HTML '
+                  'and a PDF report')
+    export_caption = 'Export the SOTIF matrix into'
+    exported_text = 'Exported the SOTIF matrix to {folder}'
+    side_min_width = 300
+    split_sizes = (340, 1260)
 
-    def _theme_changed(self, *_):
-        self.refresh()
+    def init_state(self):
+        self.findings: list[StatusLine] = []
+        self.fields, self.segs = {}, {}
+        self.class_toggles = {}
+        self._cond_ids = []
 
     # ------------------------------------------------------------------ panels
-    def _left(self):
-        outer = QWidget()
-        outer.setObjectName('panel')
-        outer.setMinimumWidth(300)
-        ol = QVBoxLayout(outer)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(0)
-        head = QWidget()
-        hl = QVBoxLayout(head)
-        hl.setContentsMargins(8, 6, 8, 4)
-        hl.addWidget(label('SOTIF matrix'))
-        hl.addWidget(hline())
-        hl.addWidget(label('ISO 21448: which triggering conditions make the rig\'s perception insufficient, measured '
-                           'from the app\'s studies, and the highest speed the rig supports in each.',
-                           muted=True, small=True, wrap=True))
-        ol.addWidget(head)
-        body = QWidget()
-        body.setObjectName('panel')
-        bl = QVBoxLayout(body)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(0)
+    def build_side(self, bl):
         self.fields, self.segs = {}, {}
         s = Section('Operational design domain')
         for key, text, dec, unit, step, tip in FIELDS:
@@ -179,17 +140,22 @@ class SotifPage(QWidget):
             f.committed.connect(lambda v, k=key: self.set_option(k, v))
             self.fields[key] = (f, 1.0)
             s.row(text, f)
-        seg = SegmentedControl([(b, SO.BASIS_LABEL[b].split()[0] if b != 'two' else 'Two') for b in SO.BASES])
-        seg.setToolTip('Which sensors make the detection range: the second-best sensor type at each azimuth (two kinds '
-                       'agree), the best one, or one kind alone')
-        seg.changed.connect(lambda k: self.set_option('basis', k))
-        self.segs['basis'] = seg
-        s.row('Basis', seg)
+        # five choices do not fit a segmented control beside the label (their names were cut off): a picker with
+        # the whole names
+        self.basis = QComboBox()
+        for b in SO.BASES:
+            self.basis.addItem(SO.BASIS_LABEL[b], b)
+        self.basis.setToolTip('Which sensors make the detection range: the second-best sensor type at each azimuth '
+                              '(two kinds agree), the best one, or one kind alone')
+        self.basis.activated.connect(self._basis_picked)
+        s.row('Basis', self.basis)
+        # the critical classes two to a line across the panel, so that every name shows whole
+        s.add(label('Critical classes', ink2=True))
         self.class_box = QWidget()
-        self.class_lay = QHBoxLayout(self.class_box)
+        self.class_lay = QGridLayout(self.class_box)
         self.class_lay.setContentsMargins(0, 0, 0, 0)
-        self.class_toggles = {}
-        s.row('Classes', self.class_box)
+        self.class_lay.setVerticalSpacing(2)
+        s.add(self.class_box)
         self.model_note = label('', muted=True, small=True, wrap=True)
         s.add(self.model_note)
         bl.addWidget(s)
@@ -205,48 +171,25 @@ class SotifPage(QWidget):
             f.setToolTip(tip)
             f.committed.connect(lambda v, k=key, sc=scale: self.set_option(k, v / sc))
             self.fields[key] = (f, scale)
-            s.row(text, f, tip=tip)
+            s.row(text, f, tip=tip, label_w=136)        # as wide as the longest of these labels needs
         bl.addWidget(s)
-        bl.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setWidget(body)
-        fit_width(scroll)
-        ol.addWidget(scroll, 1)
-        foot = QWidget()
-        fl = QVBoxLayout(foot)
-        fl.setContentsMargins(8, 4, 8, 8)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(4)
-        fl.addWidget(self.bar)
-        self.status = label('', muted=True, small=True, wrap=True)
-        fl.addWidget(self.status)
-        row = QHBoxLayout()
-        self.b_run = button('Run', 'primary', 'play', 'Run the study now')
-        self.b_run.clicked.connect(lambda: self.run())
+
+    def build_footer(self, row):
         self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default ODD and conditions')
         self.b_defaults.clicked.connect(self._defaults)
-        self.b_export = button('Export…', None, 'export', 'The matrix and the ODD table as JSON (every cell with its '
-                                                          'source and provenance), CSV, an HTML and a PDF report')
-        self.b_export.clicked.connect(lambda: self.export())
-        row.addWidget(self.b_run)
         row.addWidget(self.b_defaults)
-        row.addStretch(1)
-        row.addWidget(self.b_export)
-        fl.addLayout(row)
-        ol.addWidget(foot)
-        return outer
+
+    def build_main(self):
+        return self._right()
 
     def _right(self):
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.setHandleWidth(2)
+        """One column that scrolls as a whole (the base puts it in a scroll area): the tables keep a readable height
+        and every wrapped text gets the height its words need at the pane's width. (A splitter here let a small
+        window squeeze the texts until their last lines were cut off.)"""
         a = QWidget()
         a.setObjectName('panel')
         al = QVBoxLayout(a)
-        al.setContentsMargins(10, 8, 10, 6)
+        al.setContentsMargins(10, 8, 10, 8)
         al.setSpacing(6)
         self.disclaimer = label(SO.DISCLAIMER, small=True, wrap=True)
         self.disclaimer.setStyleSheet(f'color:{STATUS["warning"]}')
@@ -264,28 +207,19 @@ class SotifPage(QWidget):
         al.addLayout(tiles)
         al.addWidget(label('Insufficiency matrix', bold=True))
         self.t_mat = _table((('Condition', 'Triggering condition'),), stretch=0)
-        al.addWidget(self.t_mat, 1)
-        right.addWidget(a)
-        b = QWidget()
-        b.setObjectName('panel')
-        blay = QVBoxLayout(b)
-        blay.setContentsMargins(10, 6, 10, 6)
-        blay.addWidget(label('ODD table', bold=True))
+        self.t_mat.setMinimumHeight(ROW_H * 10)
+        al.addWidget(self.t_mat, 3)
+        al.addWidget(label('ODD table', bold=True))
         self.t_odd = _table((('Condition', ''), ('In ODD', ''), ('Road (μ)', 'Peak adhesion (Wong, Table 1.3)'),
                              ('Decel.', 'Full deceleration, m/s²'), ('Delay', 'Perception + reaction + blind time'),
                              ('Bound by', 'The class with the shortest range'), ('Range', 'Corridor range ahead'),
                              ('Max speed', 'The largest speed whose stopping distance fits')))
-        blay.addWidget(self.t_odd, 1)
-        right.addWidget(b)
-        c = QWidget()
-        c.setObjectName('panel')
-        cl = QVBoxLayout(c)
-        cl.setContentsMargins(10, 6, 10, 8)
-        cl.setSpacing(4)
-        cl.addWidget(label('Known and unknown scenarios', bold=True))
+        self.t_odd.setMinimumHeight(ROW_H * 7)
+        al.addWidget(self.t_odd, 2)
+        al.addWidget(label('Known and unknown scenarios', bold=True))
         self.areas = label('', small=True, wrap=True)
         self.areas.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        cl.addWidget(self.areas)
+        al.addWidget(self.areas)
         rr = QHBoxLayout()
         rr.addWidget(label('Requirements', bold=True))
         rr.addStretch(1)
@@ -293,32 +227,18 @@ class SotifPage(QWidget):
                                                                  '(one undo step)')
         self.b_props.clicked.connect(self.add_proposals)
         rr.addWidget(self.b_props)
-        cl.addLayout(rr)
+        al.addLayout(rr)
         self.req = label('', small=True, wrap=True)
         self.req.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        cl.addWidget(self.req)
-        cl.addWidget(label('Findings', bold=True))
+        al.addWidget(self.req)
+        al.addWidget(label('Findings', bold=True))
         self.find_host = QWidget()
         self.find_lay = QVBoxLayout(self.find_host)
         self.find_lay.setContentsMargins(0, 0, 0, 0)
         self.find_lay.setSpacing(4)
         self.find_lay.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(self.find_host)
-        cl.addWidget(sc, 1)
-        right.addWidget(c)
-        right.setSizes([480, 220, 320])
-        return right
-
-    def _engine(self):
-        win = getattr(self.ctx, 'window', None)
-        try:
-            if win is not None and hasattr(win, '_shared_engine'):
-                return win._shared_engine()
-            return self.ctx.analysis.engine.share()
-        except Exception:                                        # noqa: BLE001 — the study makes its own
-            return None
+        al.addWidget(self.find_host)
+        return a
 
     # ------------------------------------------------------------------ settings
     @property
@@ -330,10 +250,7 @@ class SotifPage(QWidget):
             self._sync_fields()
             return False
 
-        def fn(p):
-            p.analysis.sotif = new
-        self.ctx.store.edit('analysis', fn, f'SOTIF · {text}')
-        return True
+        return self.edit_settings(new, f'SOTIF · {text}')
 
     def set_option(self, key, value) -> bool:
         if self._syncing:
@@ -344,6 +261,9 @@ class SotifPage(QWidget):
         shown = new.get(key)
         shown = f'{shown:g}' if isinstance(shown, float) else shown
         return self._commit(new, f'{LABEL.get(key, key)} {shown}')
+
+    def _basis_picked(self, i):
+        self.set_option('basis', self.basis.itemData(i))
 
     def set_in_odd(self, tid, on) -> bool:
         if self._syncing:
@@ -375,18 +295,19 @@ class SotifPage(QWidget):
 
     def _defaults(self):
         if self.ctx.store.project.analysis.sotif:
-            def fn(p):
-                p.analysis.sotif = {}
-            self.ctx.store.edit('analysis', fn, 'SOTIF · defaults')
+            self.edit_settings({}, 'SOTIF · defaults')
 
     def _class_names(self):
         from ...core import perception as PR
         st = PR.PerceptionSettings.from_dict(getattr(self.ctx.store.project.analysis, 'perception', None))
         return [c['name'] for c in st.classes]
 
+    def sync_settings(self):
+        self._sync_fields()
+
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for k, (f, scale) in self.fields.items():
                 f.set_value(float(getattr(st, k)) * scale)
@@ -394,6 +315,7 @@ class SotifPage(QWidget):
                     f.setEnabled(st.stop_model == 'custom')
             for k, sg in self.segs.items():
                 sg.set_value(getattr(st, k))
+            self.basis.setCurrentIndex(max(self.basis.findData(st.basis), 0))
             m = st.model()
             self.model_note.setText(m['source'])
             names = self._class_names()
@@ -403,12 +325,12 @@ class SotifPage(QWidget):
                     w.hide()
                     w.deleteLater()
                 self.class_toggles = {}
-                for n in names:
+                for i, n in enumerate(names):
                     t = ToggleSwitch(n)
                     t.setToolTip(f'{n}s are a critical class: the ODD bound needs them detected within the stopping '
                                  'distance')
                     t.clicked.connect(lambda on, k=n: self.set_class(k, on))
-                    self.class_lay.addWidget(t)
+                    self.class_lay.addWidget(t, i // 2, i % 2)
                     self.class_toggles[n] = t
             for n, t in self.class_toggles.items():
                 t.blockSignals(True)
@@ -416,7 +338,7 @@ class SotifPage(QWidget):
                 t.blockSignals(False)
             self._fill_conditions(st)
         finally:
-            self._syncing = False
+            self._syncing = was
 
     def _fill_conditions(self, st):
         ids = [t for t in SO.TRIGGER_IDS if t not in SO.OPTIONAL or self._has_optional(t)]
@@ -448,109 +370,30 @@ class SotifPage(QWidget):
         want = 'lwir' if tid == 'thermal_night' else 'event'
         return any(c.visible and getattr(p.module_for(c), 'modality', 'rgb') == want for c in p.variant.cameras)
 
-    # ------------------------------------------------------------------ running
-    def _key(self):
+    # ------------------------------------------------------------------ the study
+    def key(self):
         try:
-            return SO.cache_key(self.ctx.store.project)
+            return SO.cache_key(self.ctx.store.project)                # the core's own key
         except Exception:                                        # noqa: BLE001
             return None
 
-    def _on_store(self, *_):
-        if self.isVisible():
-            self._sync_fields()
-        else:
-            self._fields_dirty = True
-        if self.result is not None or self.isVisible():
-            if self._for != self._key():
-                self.stale = True
-                self.refresh_status()
-                if self.isVisible():
-                    self.timer.start()
+    def _project_replaced(self, *_):
+        self.t_cond.setRowCount(0)                  # another project's conditions (its optional ones): built again
+        super()._project_replaced(*_)
 
-    def _replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.stale, self.busy = None, None, False, False
-        self.t_cond.setRowCount(0)
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self.timer.start()
+    def running_text(self, snapshot):
+        return 'Running the studies and filling the matrix…'
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if getattr(self, '_fields_dirty', False):
-            self._fields_dirty = False
-            self._sync_fields()
-        if self.result is None or self.stale:
-            self.timer.start()
+    def compute(self, snapshot, engine, progress, cancel):
+        return SO.run(snapshot, engine, progress=lambda f, *_: progress(f), cancel=cancel)
 
-    def activate(self):
-        if self.result is None or self.stale:
-            self.run(quiet=True)
-
-    def run(self, quiet=False) -> bool:
-        project = self.ctx.store.project.snapshot()
-        key = self._key()
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Running the studies and filling the matrix…'
-        self.bar.setValue(0)
-        self.refresh_status()
-        eng = self._engine()
-
-        def thread():
-            try:
-                res = SO.run(project, eng, progress=lambda f, *_: self.sig.progress.emit(gen, f),
-                             cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, res))
-            except RuntimeError:
-                pass
-            except Exception as e:                               # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out
-        if res is None:
-            self.status_text = 'Cancelled'
-            self.refresh_status()
-            return
-        self.result, self._for = res, key
-        self.stale = key != self._key()
+    def describe(self, res):
         m = res.metrics
-        self.status_text = f'{res.variant}: {m["rows"]} conditions · {m["cells"]} cells · {m["seconds"]:.1f} s'
-        self.bar.setValue(1000)
-        self.refresh()
-        if self.stale and self.isVisible():
-            self.timer.start()
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh_status()
+        return f'{res.variant}: {m["rows"]} conditions · {m["cells"]} cells · {m["seconds"]:.1f} s'
 
     # ------------------------------------------------------------------ views
-    def refresh_status(self):
-        txt = self.status_text
-        if self.stale and not self.busy and self.result is not None:
-            txt = (txt + ' · ' if txt else '') + 'out of date'
-        self.status.setText(txt)
-        self.b_export.setEnabled(self.result is not None)
-        self.b_props.setEnabled(self.result is not None and bool(self.result.proposals))
-
-    def refresh(self):
-        self.refresh_status()
-        res = self.result
+    def show_result(self, res):
+        self.b_props.setEnabled(res is not None and bool(res.proposals))
         for w in self.findings:
             self.find_lay.removeWidget(w)
             w.hide()
@@ -698,18 +541,9 @@ class SotifPage(QWidget):
         self.ctx.msg(f'Added {len(new)} requirement{"s" * (len(new) != 1)} to the scorecard', 4000)
         return len(new)
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the SOTIF matrix into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(SO.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the SOTIF matrix to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(SO.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
 
 def json_key(d) -> str:

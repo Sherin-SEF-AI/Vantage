@@ -51,6 +51,17 @@ MODELS = (
     ('experiments', 'Designed experiments and sensitivity', 'vantage.core.experiments', 'experiments'),
     ('recording', 'Recording checks: frozen cameras and capture skew', 'vantage.core.drivelog, vantage.core.rig_health',
      'recording-checks'),
+    ('public_rigs', 'Public real rigs: KITTI and nuScenes', 'vantage.core.reference_rigs, vantage.core.lens, '
+     'vantage.core.sensors', 'public-rigs'),
+    ('resolution', 'Effective resolution: slant, distortion terms and MTF', 'vantage.core.resolution, '
+     'vantage.core.lens', 'effective-resolution'),
+    ('motion', 'Motion and shutter: image velocity, blur and rolling-shutter skew', 'vantage.core.motion_blur',
+     'motion-and-shutter'),
+    ('lidar_patterns', 'Lidar scan patterns: rings, rosettes and rasters', 'vantage.core.lidar_patterns',
+     'lidar-scan-patterns'),
+    ('extent', 'Extent-based occlusion of objects', 'vantage.core.extent, vantage.core.perception',
+     'extent-occlusion'),
+    ('traffic', 'Traffic occlusion: neighbours as occluders', 'vantage.core.traffic_occlusion', 'traffic-occlusion'),
 ) + tuple((mid, title, f'vantage.core.{mod}', mid.replace('_', '-')) for mid, title, mod in (
     # the models whose modules give their own checks (validation_checks() in the module, registered by checks_modules)
     ('thermal', 'Thermal LWIR cameras and the night photon budget', 'thermal_ir'),
@@ -70,8 +81,9 @@ MODELS = (
     ('sotif', 'SOTIF: stopping distance and the ODD bound', 'sotif'),
     ('cleaning', 'Cleaning and de-icing', 'cleaning'),
     ('project_dir', 'The unpacked project format', 'project_dir'),
+    ('compute', 'Compute platforms: camera links and CSI-2', 'platforms'),
 ))
-MODULE_MODELS = MODELS[-17:]          # (id, title, module, anchor) of the models above
+MODULE_MODELS = MODELS[-18:]          # (id, title, module, anchor) of the models above
 MODEL_IDS = tuple(m[0] for m in MODELS)
 LIMITS = {'seed': (0, 2 ** 31 - 1)}
 
@@ -273,7 +285,8 @@ def available_models() -> tuple:
 def specs(settings: ValidationSettings | None = None) -> list:
     """The registered checks the settings select, in MODELS order (models whose module is not installed left out)."""
     from . import checks_optics, checks_ranging, checks_environment, checks_vehicle, checks_rig, \
-        checks_calibration, checks_formats, checks_experiments, checks_recording, \
+        checks_calibration, checks_formats, checks_experiments, checks_recording, checks_public_rigs, \
+        checks_resolution, checks_motion, checks_lidar_patterns, checks_extent, \
         checks_modules  # noqa: F401  (registration)
     st = settings or ValidationSettings()
     use = (set(st.models) if st.models else set(MODEL_IDS)) & set(available_models())

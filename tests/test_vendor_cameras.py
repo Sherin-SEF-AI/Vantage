@@ -11,7 +11,7 @@ from vantage.core import lens as L
 from vantage.core import samples
 from vantage.core.analysis import Engine
 
-MODS = {m.id: m for m in L.builtin_modules() if m.vendor != 'e-con Systems'}
+MODS = {m.id: m for m in L.builtin_modules() if m.vendor != 'e-con Systems' and not L.is_proxy(m)}   # (no maker)
 RGB = {k for k, m in MODS.items() if m.modality == 'rgb'}       # the thermal and event modules date their own readings
 LENSES = {l.id: l for l in L.builtin_lenses() if l.module_id in MODS}
 
@@ -44,6 +44,10 @@ def test_a_vendor_lens_reproduces_what_its_maker_states(lid):
             return
         assert l.projection == 'kannala_brandt'
         assert L.monotonic(l.focal_mm, l.kb, L.resolve(m, l).max_theta)
+    elif lid.startswith('kitti_'):          # known from its dataset's calibration: focal length and radial curve
+        assert l.projection == 'kannala_brandt' and 'calibration' in l.note and l.max_half_deg > 0
+        assert L.monotonic(l.focal_mm, l.kb, L.resolve(m, l).max_theta)
+        assert math.degrees(L.resolve(m, l).max_theta) == pytest.approx(l.max_half_deg)
     else:                                   # a machine-vision lens known by its focal length: rectilinear
         assert l.projection == 'rectilinear' and l.focal_mm > 0 and 'rectilinear' in l.note
         h = 2 * math.degrees(math.atan(m.sensor_w_mm / 2 / l.focal_mm))
@@ -60,8 +64,15 @@ def test_the_cameras_of_the_public_datasets():
     basler, flea = MODS['basler_aca1600_60gc'], MODS['flir_fl2_14s3c']
     assert (basler.width_px, basler.height_px, basler.pixel_um, basler.shutter) == (1600, 1200, 4.5, 'global')
     assert 'nuScenes' in basler.note and 'KITTI' in flea.note and MODS['flir_fl2_14s3m'].chroma == 'monochrome'
-    # KITTI's 4 mm lens on the Flea2: its "about 90°" opening angle is the diagonal's
-    assert L.model_fov(flea, LENSES['kitti_4mm'])[2] == pytest.approx(90.0, abs=1.0)
+    # KITTI's lens as its cameras were calibrated (4.2 to 4.6 mm with barrel distortion, not the paper's nominal
+    # 4 mm): 82.6° to 91.2° across the 1392 px image, the paper's "about 90°" horizontal opening angle
+    from dataclasses import replace
+    for lid, mid, f in (('kitti_4mm', 'flir_fl2_14s3c', 4.33), ('kitti_4mm_mono', 'flir_fl2_14s3m', 4.59)):
+        ln = LENSES[lid]
+        assert ln.focal_mm == f and L.KITTI_LENS['range_mm'][0] <= f <= L.KITTI_LENS['range_mm'][1]
+        assert ln.projection == 'kannala_brandt' and 'calibration' in ln.note and '4.2 and 4.6 mm' in ln.note
+        h = L.model_fov(replace(MODS[mid], width_px=1392, height_px=512), ln)[0]
+        assert 82.6 <= h <= 91.2
     # nuScenes' 5.5 mm front lens on the Basler: about 66° across, the paper's "70° FOV"
     assert L.model_fov(basler, LENSES['nuscenes_5_5mm'])[0] == pytest.approx(66.4, abs=0.1)
 

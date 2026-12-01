@@ -239,6 +239,8 @@ def _draws_with(tris, n):
     return [t for t in tris if len(t.tri) == n]
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_sensors_and_cameras_drawn_outlined_and_picked(app, win):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -299,6 +301,7 @@ def test_sensors_and_cameras_drawn_outlined_and_picked(app, win):
     vp.grab()                                                         # the software renderer draws it all
 
 
+@pytest.mark.gui
 def test_mesh_materials(app, win):
     from vantage.ui import viewport3d as V3
     from vantage.core.mesh import ROLE_GLASS, ROLE_WHEELS
@@ -316,6 +319,7 @@ def test_mesh_materials(app, win):
     assert (mats[np.isin(m.face_zone, glass_zone)] == V3.MAT_GLASS).all()
 
 
+@pytest.mark.gui
 def test_overlays_toggle_through_the_menu(app, win):
     from vantage.ui import sensorview as SV
     from vantage.ui.context import OVERLAYS
@@ -358,6 +362,8 @@ def test_overlays_toggle_through_the_menu(app, win):
     assert lid.uid in ctl.sweeps
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_lidar_points_follow_a_moved_lidar(app, win):
     from vantage.ui import sensorview as SV
     lid = SV.add_sensor(win.ctx, 'lidar')
@@ -392,6 +398,7 @@ def test_lidar_points_follow_a_moved_lidar(app, win):
         win.ctx.set_overlay('lidarpts', False)
 
 
+@pytest.mark.gui
 def test_brackets_drawn_after_generation(app, win):
     from vantage.ui.workspaces import brackets_ws as BW
     from vantage.ui import overlays3d as O3
@@ -433,6 +440,7 @@ def test_brackets_drawn_after_generation(app, win):
     vp.grab()
 
 
+@pytest.mark.gui
 def test_volumes_face_the_view_and_bad_poses_draw_nothing(app, win):
     from vantage.ui import sensorview as SV, overlays3d as O3
     st = win.store

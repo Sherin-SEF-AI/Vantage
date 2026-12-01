@@ -26,6 +26,7 @@ import html
 import importlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -411,8 +412,8 @@ def _run_issues(ev):
     for c in ev.v.cameras:
         try:
             mounts[c.uid] = rules.mount_info(ev.p, c, vg)
-        except Exception:
-            pass
+        except Exception:               # noqa: BLE001 — as batch mode: a camera off the mesh has none
+            logging.getLogger(__name__).debug('no mount information for %s', c.tag, exc_info=True)
     out = [i for i in rules.collect_issues(ev.p, res, vg, mounts, ev.engine) if i.action != 'requirement']
     if res is not None and not any(i.action == 'stitched' for i in out):
         sres = ev.optional('stitched')
@@ -2330,17 +2331,21 @@ def _evaluate_item(ev, it, run_studies=True) -> ItemResult:
 def inputs_key(project, variant_uid='') -> str:
     """Everything the studies read, hashed: a result made from other inputs is stale. The requirements themselves and
     the assistant's brief are left out (editing a requirement does not make the studies stale)."""
+    from .experiments import _mesh_key
     a = project.analysis.to_dict()
     for k in ('requirements', 'assistant', 'live', 'heatmap'):
         a.pop(k, None)
     veh = project.vehicle
     m = veh.mesh
-    doc = {'variants': [v.to_dict() for v in project.variants], 'active': variant_uid or project.active_uid,
+    # a variant's creation time is not read by any study (and the sample's variants are made fresh each run)
+    doc = {'variants': [{k: x for k, x in v.to_dict().items() if k != 'created'} for v in project.variants],
+           'active': variant_uid or project.active_uid,
            'analysis': a, 'roi': project.roi.to_dict(), 'rig': [r.to_dict() for r in project.rig],
            'ecu': project.ecu.to_dict(), 'library': project.section('library'),
            'targets': [t.to_dict() for t in project.targets], 'obstacles': [o.to_dict() for o in project.obstacles],
            'fleet': project.fleet, 'frame': [project.frame, list(project.custom_origin), project.units],
-           'mesh': [id(m), getattr(m, 'n_tris', 0), veh.occluder_target,
+           # the mesh's contents, not id(m): an address made the key (and the exported file) differ every run
+           'mesh': [_mesh_key(m), getattr(m, 'n_tris', 0), veh.occluder_target,
                     [(z.name, z.kind) for z in getattr(m, 'zones', [])] if m is not None else []],
            'wheels': veh.wheel_centres, 'streams': project.streams}
     text = json.dumps(doc, sort_keys=True, default=str)
@@ -2526,8 +2531,9 @@ def _plan_extras(project, v) -> list:
     for fn in _EXTRA_PLAN:
         try:
             out += fn(project, v)
-        except Exception:
-            pass
+        except Exception:               # noqa: BLE001 — the other studies' requirements are still proposed
+            logging.getLogger(__name__).warning('requirements: %s failed; its requirements are missing from the '
+                                                'plan', getattr(fn, '__name__', fn), exc_info=True)
     return [o for o in out if metric_available(o['metric'])]
 
 
@@ -3176,7 +3182,8 @@ def _figures_of(res, sid, project=None) -> list:
     ev = _ReadCtx(res, project)
     try:
         return [list(f) for f in s.figures(obj, ev)]
-    except Exception:
+    except Exception:                   # noqa: BLE001 — the report goes out without this study's figures
+        logging.getLogger(__name__).warning('requirements: the figures of %s could not be read', sid, exc_info=True)
         return []
 
 
@@ -3186,7 +3193,9 @@ def _assumptions_of(res, sid) -> str:
         return ''
     try:
         return str(s.assumptions(res.cache[sid]))
-    except Exception:
+    except Exception:                   # noqa: BLE001 — the report goes out without this study's assumptions
+        logging.getLogger(__name__).warning('requirements: the assumptions of %s could not be read', sid,
+                                            exc_info=True)
         return ''
 
 

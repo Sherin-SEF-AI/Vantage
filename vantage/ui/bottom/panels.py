@@ -5,7 +5,6 @@ import math
 import time
 
 import numpy as np
-from PyQt6 import sip
 from PyQt6.QtCore import Qt, QAbstractTableModel, QModelIndex, QTimer, pyqtSignal, QRectF, QPointF, QSize
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QKeySequence, QGuiApplication
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QTabBar, QStackedWidget,
@@ -67,12 +66,22 @@ class CameraDock(QWidget):
         lay.addWidget(sw)
         self.thumbs = []
         st = ctx.store
-        st.changed.connect(lambda *_: self.rebuild_thumbs())
+        # bound slots: disconnected when the dock is deleted (a lambda would fire into it after the window closed)
+        st.changed.connect(self._on_changed)
         st.project_replaced.connect(self.rebuild_thumbs)
         st.selection_changed.connect(self.update_text)
-        ctx.analysis.finished.connect(lambda *_: QTimer.singleShot(80, self.update_text))
-        self.view.timer.timeout.connect(lambda: QTimer.singleShot(5, self.update_text))
+        ctx.analysis.finished.connect(self._on_analysed)
+        self.view.timer.timeout.connect(self._on_view_tick)
         self.rebuild_thumbs()
+
+    def _on_changed(self, *_):
+        self.rebuild_thumbs()
+
+    def _on_analysed(self, *_):
+        QTimer.singleShot(80, self.update_text)
+
+    def _on_view_tick(self):
+        QTimer.singleShot(5, self.update_text)
 
     def rebuild_thumbs(self):
         cams = self.ctx.store.variant.cameras
@@ -188,13 +197,20 @@ class CoverageTab(QWidget):
         lay.addWidget(vline())
         self.hist = DensityHistogram()
         lay.addWidget(self.hist, 1)
-        ctx.analysis.finished.connect(lambda *_: self.refresh())
-        ctx.analysis.secondary.connect(lambda k, v: self.refresh() if k == 'worst' else None)
-        ctx.analysis.stale_changed.connect(lambda s: self._stale(s))
+        ctx.analysis.finished.connect(self._on_analysed)
+        ctx.analysis.secondary.connect(self._on_secondary)
+        ctx.analysis.stale_changed.connect(self._stale)
         ctx.store.selection_changed.connect(self.refresh)
         if getattr(ctx, 'stitched', None) is not None:
             ctx.stitched.ready.connect(self.refresh)
         self.refresh()
+
+    def _on_analysed(self, *_):
+        self.refresh()
+
+    def _on_secondary(self, kind, _val=None):
+        if kind == 'worst':
+            self.refresh()
 
     def _stale(self, s):
         eff = self.graphicsEffect()
@@ -254,11 +270,11 @@ class CamerasModel(QAbstractTableModel):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
-        ctx.store.changed.connect(lambda *_: self.reset())
+        ctx.store.changed.connect(self.reset)
         ctx.store.project_replaced.connect(self.reset)
-        ctx.analysis.finished.connect(lambda *_: self.reset())
+        ctx.analysis.finished.connect(self.reset)
 
-    def reset(self):
+    def reset(self, *_):
         self.beginResetModel()
         self.endResetModel()
 
@@ -358,9 +374,9 @@ class CamerasModel(QAbstractTableModel):
                 edit = lambda: st.set_cam(c.uid, location=text.strip(), text=f'Renamed {c.tag}')
             elif k == 'port':
                 port = 0 if text.strip() in ('—', '-', '') else float(text)
-                if port != int(port) or not 0 <= port <= p.ecu.ports:
+                if port != int(port) or not 0 <= port <= p.ecu.total_ports():
                     if not check:
-                        self.ctx.msg(f'GMSL port must be 1 to {p.ecu.ports}, or 0 to unassign.')
+                        self.ctx.msg(f'GMSL port must be 1 to {p.ecu.total_ports()}, or 0 to unassign.')
                     return False
                 port = int(port)
                 # 0 unassigns: no other camera takes this one's port
@@ -569,6 +585,7 @@ class ToleranceTab(QWidget):
 # ---------------------------------------------------------------------------------------- issues
 class IssuesTab(QWidget):
     countChanged = pyqtSignal(int, str)
+    BUTTONS_MIN_W = 112             # px: the last column, at least; as wide as Ask and Show need with the font in use
 
     def __init__(self, ctx):
         super().__init__()
@@ -592,19 +609,24 @@ class IssuesTab(QWidget):
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         self.t.setColumnWidth(0, 130)
-        self.t.setColumnWidth(3, 112)
+        self.t.setColumnWidth(3, self.BUTTONS_MIN_W)     # refresh() widens it to what the two buttons need
         self.t.cellClicked.connect(self._show)
         self.t.cellEntered.connect(self._hover)
         self.t.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.t.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.t)
-        ctx.analysis.secondary.connect(lambda k, v: self.refresh() if k == 'issues' else None)
+        ctx.analysis.secondary.connect(self._on_secondary)
         self._hover_row = -1
+
+    def _on_secondary(self, kind, _val=None):
+        if kind == 'issues':
+            self.refresh()
 
     def refresh(self):
         from PyQt6.QtWidgets import QTableWidgetItem
         iss = self.ctx.analysis.issues
         self.t.setRowCount(len(iss))
+        need = self.BUTTONS_MIN_W
         for i, x in enumerate(iss):
             a = QTableWidgetItem(x.severity.capitalize())
             a.setIcon(icons.status_icon(x.severity, 12))
@@ -614,8 +636,15 @@ class IssuesTab(QWidget):
             o.setFont(mono(11))
             o.setForeground(THEME.color('ink2'))
             self.t.setItem(i, 2, o)
+            # The view shows every cell widget again whenever it lays its rows out, and puts a new one at the top
+            # left corner (over the first row's severity) until it does: so the cell itself is an empty holder that
+            # may be shown anywhere, and the buttons sit in a box inside it that only the hovered row shows.
             cell = QWidget()
-            h = QHBoxLayout(cell)
+            cl = QHBoxLayout(cell)
+            cl.setContentsMargins(0, 0, 0, 0)
+            cl.setSpacing(0)
+            box = QWidget()
+            h = QHBoxLayout(box)
             h.setContentsMargins(0, 0, 4, 0)
             h.setSpacing(4)
             ask = QPushButton('Ask')
@@ -626,19 +655,31 @@ class IssuesTab(QWidget):
             b.clicked.connect(lambda _=False, i=i: self._show(i, 0))
             h.addWidget(ask)
             h.addWidget(b)
-            cell.setVisible(False)
+            cl.addWidget(box)
+            box.setVisible(False)
+            cell.buttons = box
             self.t.setCellWidget(i, 3, cell)
+            need = max(need, box.sizeHint().width())
+        if self.t.columnWidth(3) != need:
+            self.t.setColumnWidth(3, need)          # the buttons at their full width: never squeezed over each other
+        for i in range(len(iss)):                   # … and each holder in its own cell now, not after the next layout
+            r = self.t.visualRect(self.t.model().index(i, 3))
+            if r.isValid():
+                self.t.cellWidget(i, 3).setGeometry(r)
+        self._show_buttons()                        # the pointer has not moved: its row keeps its buttons
         worst = iss[0].severity if iss else ''
         self.countChanged.emit(len(iss), worst)
 
     def _hover(self, r, c):
-        if r == self._hover_row:
-            return
+        if r != self._hover_row:
+            self._hover_row = r                     # the row the pointer is on (kept while the list is filled again)
+            self._show_buttons()
+
+    def _show_buttons(self):
         for k in range(self.t.rowCount()):
             w = self.t.cellWidget(k, 3)
-            if w:
-                w.setVisible(k == r)
-        self._hover_row = r
+            if w is not None:
+                w.buttons.setVisible(k == self._hover_row)
 
     def _ask(self, r):
         iss = self.ctx.analysis.issues
@@ -681,14 +722,15 @@ class HistoryTab(QListWidget):
         super().__init__()
         self.ctx = ctx
         self.stack = ctx.store.undo
-        self.stack.indexChanged.connect(self._on_index)     # a bound slot: disconnected when this list is deleted
+        # a bound slot: disconnected when this list is deleted. (The stack empties itself while it is destroyed; the
+        # store silences it first, see ProjectStore, so that never arrives here.)
+        self.stack.indexChanged.connect(self._on_index)
         self.itemClicked.connect(self._jump)
         self.setUniformItemSizes(True)
         self.refresh()
 
     def _on_index(self, *_):
-        if not sip.isdeleted(self.stack):       # the stack announces its last change while it is being destroyed
-            self.refresh()
+        self.refresh()
 
     def refresh(self):
         self.clear()
@@ -714,8 +756,8 @@ class HistoryTab(QListWidget):
             self.addItem(it)
 
     def _jump(self, it):
+        # every step undone or redone on the way announces its sections: the window asks for the analysis they need
         self.stack.setIndex(int(it.data(Qt.ItemDataRole.UserRole)))
-        self.ctx.analysis.request()
 
 
 class LogTab(QPlainTextEdit):
@@ -729,7 +771,11 @@ class LogTab(QPlainTextEdit):
         t.setInterval(700)
         t.timeout.connect(self.refresh)
         t.start()
-        ctx.store.project_replaced.connect(lambda: (setattr(self, '_n', 0), self.refresh()))
+        ctx.store.project_replaced.connect(self._replaced)
+
+    def _replaced(self, *_):
+        self._n = 0
+        self.refresh()
 
     def refresh(self):
         log = self.ctx.store.project.log

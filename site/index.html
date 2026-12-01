@@ -481,7 +481,7 @@
           and pose that blocks each camera exactly like the body and the rig: in the ground coverage, the blind volume,
           the perception range, the simulated images, the camera light and the installation check.</p>
         <ul>
-          <li>On the sample's data rig the front radar RD1 sits just in front of the bumper, below camera F: its housing covers 10.7 % of F's image, and the blind ground in the ROI goes from 0.010 m² with the body and rig alone to 0.183 m². Moved 5 cm back behind the fascia, it is out of the image.</li>
+          <li>On the sample's data rig the front radar RD1 sits just in front of the bumper, below camera F: its housing covers 10.7 % of F's image, and the blind ground in the ROI goes from 0.005 m² with the body and rig alone to 0.178 m². Moved 5 cm back behind the fascia, it is out of the image.</li>
           <li>The Inspector shows the share of the selected camera's image each housing covers, and where. The Issues list warns above 2 % or at the image centre, is serious above 10 % and critical for a lens inside another housing.</li>
           <li><b>Analysis ▸ Housings block cameras</b> switches them off to compare with the body and rig alone. A housing set behind the bumper fascia or into a panel stays hidden by the body.</li>
           <li>Exported as JSON and CSV with the coverage both ways; in batch mode with <code class="nowrap">--housings</code>.</li>
@@ -965,7 +965,7 @@
         <ul>
           <li>Full factorial, one at a time, Latin hypercube, Sobol (Saltelli), Morris screening and Monte Carlo, the
             sampled designs seeded. On the sample, F's pitch from 25° to 45° × its two lenses is 6 points: with the
-            narrow lens 1.0 to 1.6 m² of the ROI is blind at every pitch, with the fisheye 0.01 to 0.135 m².</li>
+            narrow lens 1.0 to 1.6 m² of the ROI is blind at every pitch, with the fisheye 0.005 to 0.130 m².</li>
           <li>Sobol indices with bootstrap intervals: with F's and R's pitch each varying by 1° (1σ), as a mounting
             tolerance, R's pitch has a total index of 0.76 [0.58, 0.95] on the blind ground and F's 0.23 [0.15, 0.32]:
             512 points in about 10 s on four threads.</li>
@@ -995,7 +995,7 @@
       <div class="text">
         <div class="eyebrow">Validation</div>
         <h3>Every model checked against a reference that shares none of its code</h3>
-        <p><b>Help ▸ Validate the models</b> (or <code class="nowrap">vantage --validate</code>) runs 119 checks of 37
+        <p><b>Help ▸ Validate the models</b> (or <code class="nowrap">vantage --validate</code>) runs 151 checks of 44
           models against independent references and writes a report: for each check the quantity, the reference, the
           error measured, the tolerance and the verdict. The <a href="methods.html">technical reference</a> documents
           each model's equations, frames, assumptions and limits, with its sources.</p>
@@ -1005,8 +1005,10 @@
             the Sobol estimator against the Ishigami function.</li>
           <li>The suite found, and 0.3.0 fixed, the occlusion maps' depth: each texel held the distance to its
             triangle's centre, 14.9 % off in the median. It now holds the exact depth, 0.15 % off.</li>
-          <li>Seeded and reproducible: about a minute on the sample, 30 s with <code class="nowrap">--validate-quick</code>.
+          <li>Seeded and reproducible: a few minutes on the sample, one to two with <code class="nowrap">--validate-quick</code>.
             It exits with 6 when a check fails, so CI can gate on it.</li>
+          <li>Ten of the checks compare Vantage with two rigs that were built: the published descriptions of the KITTI
+            and nuScenes cars against their published calibrations.</li>
           <li>The <a href="validation/validation.html">published report</a> is the built-in sample's run, as HTML, JSON
             and CSV with its figures.</li>
         </ul>
@@ -1774,7 +1776,7 @@ does not match)</span></pre>
 <span class="p">$</span> vantage tigor.vantage --analyse report.json
 analysed 6-cam · v3: 6 cameras in 0.5 s
 wrote report.json
-<span class="c"># exit code 2: a critical issue (0.010 m² of blind ground)</span>
+<span class="c"># exit code 2: a critical issue (0.005 m² of blind ground)</span>
 <span class="p">$</span> vantage tigor.vantage --install-check captures/ \
       --report check.json --as-built built.vantage
 analysed 6-cam · v3: 6 cameras in 0.5 s
@@ -1800,12 +1802,18 @@ saved built.vantage with variant 6-cam · v3 · as-built
 <section class="alt" id="download">
   <div class="wrap">
     <div class="head">
-      <div class="eyebrow">Download · version 0.10.0</div>
+      <div class="eyebrow">Download · version 0.11.0</div>
       <h2>Install Vantage.</h2>
       <p>Vantage is free software, licensed under the GPL-3.0-or-later. Downloads that need no Python are on the
         <a href="https://github.com/Sherin-SEF-AI/Vantage/releases/latest">latest release</a>, with SHA-256 checksums in <code>SHA256SUMS.txt</code>; or install from
         source with Python 3.10 or later. The downloads are not code-signed yet, so the first start asks you to confirm,
         as each card says. <a href="docs.html#install">Install</a> in the docs has the details and the self-test.</p>
+      <p><b>New in 0.11.0:</b> from a review of the whole code base: security fixes for the MCP server, the lab
+        client and plan approvals; five new studies (effective resolution, motion and shutter, lidar scan patterns,
+        traffic occlusion, and compute platforms with several units); occlusion by an object's extent; an exact and
+        faster occlusion engine; and a window that marks out-of-date results, with a studies dashboard and a job
+        centre. Read <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/CHANGELOG.md">what changes for
+        you</a> before upgrading: plan approvals must be given once more.</p>
       <p><b>New in 0.10.0:</b> thermal and event cameras, FMCW lidar and 4D imaging radar; the rig's framing, structural and
         airflow checks, trigger firmware and a SOTIF matrix in the same project; projects in git and a self-hosted lab
         server; and a hardening pass from filming Claude Code working in the window and a bug hunt. 0.9.0 brought the

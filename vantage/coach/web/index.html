@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#1a1a19">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Coach">
+<title>Vantage Coach</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div id="app">
+
+  <header class="top">
+    <img class="mark" src="/icons/mark.svg" alt="">
+    <div class="title">
+      <div class="app-name">Calibration coach</div>
+      <div class="proj" id="proj">Connecting…</div>
+    </div>
+    <div class="conn" id="conn" title="Connection"><span class="dot"></span><span id="conn-text">offline</span></div>
+  </header>
+
+  <!-- pairing -->
+  <section class="pane" id="pane-pair" hidden>
+    <div class="pair">
+      <img src="/icons/mark.svg" alt="" class="pair-mark">
+      <h1>Pair with the rig</h1>
+      <p>Scan the QR code the coach printed on the Jetson's terminal, or open the address it printed. The link pairs
+        this phone for 30 days.</p>
+      <pre class="code">vantage --coach-server rig.vantage --tailscale</pre>
+      <button class="btn" id="pair-retry">Try again</button>
+    </div>
+  </section>
+
+  <nav class="cams" id="cams" aria-label="Cameras"></nav>
+
+  <!-- coach -->
+  <section class="pane" id="pane-coach">
+    <div class="viewer" id="viewer">
+      <img id="live" alt="">
+      <canvas id="grid"></canvas>
+      <div class="badge" id="badge"></div>
+      <div class="empty" id="empty">
+        <div class="empty-tag" id="empty-tag"></div>
+        <div id="empty-text">No view yet</div>
+        <button class="btn ghost small" id="btn-peek">Show the camera</button>
+      </div>
+      <div class="kept-flash" id="flash"></div>
+    </div>
+
+    <div class="next" id="next">
+      <div class="next-label">Next</div>
+      <div class="next-text" id="next-text">Pick a source for this camera, then start.</div>
+      <div class="next-why" id="next-why"></div>
+    </div>
+
+    <div class="meters" id="meters"></div>
+    <div class="progress"><div class="bar" id="bar"></div></div>
+
+    <div class="section">
+      <div class="label">This camera</div>
+      <div class="field">
+        <span>Source</span>
+        <select id="f-source"></select>
+      </div>
+      <div class="field">
+        <span>Method</span>
+        <div class="seg" id="f-method"></div>
+      </div>
+      <div class="field">
+        <span>Unit id</span>
+        <input id="f-unit" placeholder="read from the label" autocomplete="off" autocapitalize="characters">
+      </div>
+      <div class="cal-now" id="cal-now"></div>
+    </div>
+    <div class="spacer"></div>
+  </section>
+
+  <!-- results -->
+  <section class="pane" id="pane-results" hidden>
+    <div class="section">
+      <div class="label">Results</div>
+      <div class="results" id="results"></div>
+    </div>
+    <div class="section" id="applied-box" hidden>
+      <div class="label">Applied to the project</div>
+      <ul class="applied" id="applied"></ul>
+    </div>
+    <div class="spacer"></div>
+  </section>
+
+  <!-- board -->
+  <section class="pane" id="pane-board" hidden>
+    <div class="section">
+      <div class="label">Board on this screen</div>
+      <p class="hint">Show the ChArUco board on this tablet or phone and hold it in front of the camera. A screen is
+        flat, and its pixels are evenly spaced, so the square size follows from the screen's size. Check it once
+        with a ruler.</p>
+      <div class="field"><span>Screen diagonal</span>
+        <div class="unit"><input id="b-diag" inputmode="decimal" placeholder="e.g. 10.9"><em>in</em></div></div>
+      <div class="field"><span>For camera</span><select id="b-cam"></select></div>
+      <div class="board-preview"><img id="b-img" alt=""></div>
+      <div class="board-facts" id="b-facts"></div>
+      <div class="field"><span>Measured</span>
+        <div class="unit"><input id="b-measured" inputmode="decimal" placeholder="ruler, optional"><em>mm</em></div></div>
+      <div class="row">
+        <button class="btn" id="b-show">Show full screen</button>
+        <button class="btn ghost" id="b-use">Use for calibration</button>
+      </div>
+    </div>
+    <div class="spacer"></div>
+  </section>
+
+  <!-- settings -->
+  <section class="pane" id="pane-settings" hidden>
+    <div class="section">
+      <div class="label">Board</div>
+      <div class="field"><span>Board</span><input id="s-board" autocomplete="off"></div>
+      <div class="field"><span>Square</span><div class="unit"><input id="s-square_mm" inputmode="decimal"><em>mm</em></div></div>
+    </div>
+    <div class="section">
+      <div class="label">Collection</div>
+      <div class="field"><span>Live time limit</span><div class="unit"><input id="s-seconds" inputmode="decimal"><em>s</em></div></div>
+      <div class="field"><span>Views kept at most</span><input id="s-max_views" inputmode="numeric"></div>
+      <div class="field"><span>Cameras at once</span><input id="s-workers" inputmode="numeric"></div>
+      <label class="check"><input type="checkbox" id="s-holdout"><span>Hold every fifth view out and check it</span></label>
+    </div>
+    <div class="section">
+      <div class="label">Gates</div>
+      <div class="field"><span>Focal length within</span><div class="unit"><input id="s-focal_tol_pct" inputmode="decimal"><em>%</em></div></div>
+      <div class="field"><span>Principal point within</span><div class="unit"><input id="s-centre_frac" inputmode="decimal"><em>× size</em></div></div>
+      <div class="field"><span>RMS at most</span><div class="unit"><input id="s-rms_max_px" inputmode="decimal"><em>px</em></div></div>
+      <div class="row"><button class="btn" id="s-save">Save settings</button></div>
+    </div>
+    <div class="section">
+      <div class="label">Appearance</div>
+      <div class="seg" id="theme-seg">
+        <button data-v="auto">Auto</button><button data-v="dark">Dark</button><button data-v="light">Light</button>
+      </div>
+    </div>
+    <div class="section about" id="about"></div>
+    <div class="spacer"></div>
+  </section>
+
+  <!-- sticky actions -->
+  <div class="actions" id="actions">
+    <button class="btn primary" id="a-start">Start</button>
+    <button class="btn" id="a-stop" hidden>Stop collecting</button>
+    <button class="btn ghost" id="a-cancel" hidden>Cancel</button>
+    <button class="btn primary" id="a-apply" hidden>Apply</button>
+  </div>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="coach" class="on"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></svg><span>Coach</span></button>
+    <button data-tab="results"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg><span>Results</span><i class="pip" id="pip" hidden></i></button>
+    <button data-tab="board"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3 12h18M12 5v14M7.5 5v7M16.5 12v7"/></svg><span>Board</span></button>
+    <button data-tab="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></button>
+  </nav>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+
+<!-- the board, full screen -->
+<div class="board-full" id="board-full" hidden>
+  <canvas id="board-canvas"></canvas>
+  <div class="board-exit" id="board-exit">Tap twice to close</div>
+</div>
+</body>
+</html>

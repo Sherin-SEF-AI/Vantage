@@ -217,6 +217,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page(app, win, tmp_path):
     from vantage.ui.workspaces.risk_ws import RiskPage
     pg = _open(win, 'risk_coverage', RiskPage)
@@ -257,13 +258,14 @@ def cached_rig():
     return p, eng, res
 
 
-def test_cache_hit_and_miss_on_each_input(cached_rig, monkeypatch):
+@pytest.mark.perf
+def test_cache_hit_and_miss_on_each_input(cached_rig, monkeypatch, perf_factor):
     import time
     from vantage.core.project import RigPart
     p, eng, res = cached_rig
     assert RC.cached(p) is res and RC.cached(p.snapshot()) is res               # a worker's snapshot: the same key
     t = time.perf_counter()
-    assert RC.run(p, eng) is res and time.perf_counter() - t < 0.05             # a second run: from the cache
+    assert RC.run(p, eng) is res and time.perf_counter() - t < 0.05 * perf_factor   # a second run: from the cache
     assert res.variant_uid == p.variant.uid
     cam = p.variant.cameras[0]
 
@@ -325,7 +327,8 @@ def test_a_fake_coverage_is_never_cached(cached_rig):
     assert RC.cached(p) is res
 
 
-def test_issues_from_the_cache_timing_severities_and_selection(cached_rig):
+@pytest.mark.perf
+def test_issues_from_the_cache_timing_severities_and_selection(cached_rig, perf_factor):
     import time
     from vantage.core import rules
     p, eng, res = cached_rig
@@ -333,7 +336,7 @@ def test_issues_from_the_cache_timing_severities_and_selection(cached_rig):
     q.variant.cameras[0].yaw += 2.0                                               # not cached: nothing, at once
     t = time.perf_counter()
     assert RC.issues(q) == []
-    assert time.perf_counter() - t < 0.03
+    assert time.perf_counter() - t < 0.03 * perf_factor
     assert RC.issues(p) == []                                                     # the defaults: the sample passes
     assert RC.thresholds(p)['pedestrian'] == {'pct': 80.0, 'source': 'the default threshold', 'priority': ''}
     ped = 100 * res.classes['pedestrian']['weighted']
@@ -394,6 +397,7 @@ def test_background_run_after_an_analysis(cached_rig):
     assert not RC.wants_prime(q) and RC.prime(q, eng) is None and RC.issues(q) == []
 
 
+@pytest.mark.gui
 def test_page_thresholds_push_the_issues_list(app, win):
     from vantage.ui.workspaces.risk_ws import RiskPage
     store = win.ctx.store

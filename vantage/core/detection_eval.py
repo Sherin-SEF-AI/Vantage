@@ -58,6 +58,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import detection as DT
 
 SCHEMA = 'vantage.detection_quality/1'
@@ -1676,19 +1677,18 @@ def _slug(s) -> str:
 # ---------------------------------------------------------------- overlays
 _COL = {'hit': (90, 180, 60), 'miss': (40, 110, 240), 'ignored': (150, 150, 150), 'tp': (230, 160, 40),
         'fp': (200, 60, 200)}
-_VIEWS: dict = {}
+_VIEWS = ResultCache(8, 'detection views')
 
 
 def views_for(path, tag, st: DetectionSettings) -> list:
     """The pinhole views of a recording's camera (cached: they take a moment)."""
     key = (os.path.abspath(path), tag, st.view_fov_deg, st.view_pitch_deg, st.view_width, st.view_aspect,
            tuple(st.view_yaws))
-    if key not in _VIEWS:
+    hit = _VIEWS.get(key)
+    if hit is None:
         rec = open_recording(path)
-        _VIEWS[key] = make_views(rec.cameras[tag], st) if tag in rec.cameras else []
-        while len(_VIEWS) > 8:
-            _VIEWS.pop(next(iter(_VIEWS)))
-    return _VIEWS[key]
+        hit = _VIEWS.put(key, make_views(rec.cameras[tag], st) if tag in rec.cameras else [])
+    return hit
 
 
 def frame_image(res: DetectionEvalResult, rec: int, mode: str, cam: str, k: int):

@@ -150,6 +150,7 @@ def test_rotation_verdict_for_a_camera_looking_straight_down(sample):
     assert r.rot_err_deg == pytest.approx(0.1, abs=1e-6) and r.status == 'good'
 
 
+@pytest.mark.slow
 def test_board_corners_have_no_half_pixel_bias(sample):
     from vantage.core.install import detect_boards, board_rms
     from vantage.core.mathutil import rot_zyx
@@ -163,6 +164,7 @@ def test_board_corners_have_no_half_pixel_bias(sample):
     assert max(board_rms(p, c, obs, img.shape, pose)) < 0.25
 
 
+@pytest.mark.slow
 def test_joint_solve_resolves_after_rejecting(sample):
     import copy
     from vantage.core.install import check_all, InstallSettings
@@ -240,6 +242,7 @@ def test_sixteen_bit_images_keep_their_black_level(tmp_path):
     assert capture.load_image(str(path))[0, 0] == round(30000 * 255 / 65535)
 
 
+@pytest.mark.slow
 def test_live_source_restart_while_a_read_is_stuck(monkeypatch):
     import threading
     import time
@@ -389,6 +392,7 @@ def test_density_counts_the_pixels_a_patch_covers(projection, aspect):
     assert float(intr.density_px_per_cm(th, rng)) == pytest.approx(expect, rel=2e-3)
 
 
+@pytest.mark.slow
 def test_ui_thread_on_another_car_does_not_disturb_a_running_analysis(sample):
     """The UI asks the shared engine about the live project while the worker analyses an older snapshot (e.g. just
     after a model import): each thread must keep its own car, and neither may rebuild the other's geometry."""

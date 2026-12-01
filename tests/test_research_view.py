@@ -10,6 +10,8 @@ from PyQt6.QtCore import QPointF
 from vantage.core import samples
 from test_gui import app, win, pump, settle  # noqa: F401  (fixtures)
 
+pytestmark = [pytest.mark.slow, pytest.mark.gui]
+
 
 def _scene(win):
     return win.viewarea.panes[0].scene

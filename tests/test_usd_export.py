@@ -285,6 +285,7 @@ def _subproc(pylib, code, *args):
                           timeout=600)
 
 
+@pytest.mark.subprocess
 @pytest.mark.skipif(not os.path.isdir(os.path.join(USD_PYLIB, 'pxr')), reason='usd-core not in VANTAGE_USD_PYLIB')
 def test_real_usd_core_opens_the_stage_and_its_cameras_project(tmp_path):
     """usd-core (pxr) opens the stage; its own Gf.Camera frustum projects the rectilinear camera as core.lens, and
@@ -324,6 +325,7 @@ print(json.dumps({'ok': bool(st), 'up': UsdGeom.GetStageUpAxis(st), 'mpu': UsdGe
     assert np.hypot(uu - u, vv - v).max() < 1e-3
 
 
+@pytest.mark.subprocess
 @pytest.mark.skipif(not os.path.isdir(os.path.join(NCORE_PYLIB, 'ncore')), reason='nvidia-ncore not in '
                                                                                    'VANTAGE_NCORE_PYLIB')
 def test_real_nvidia_ncore_reads_the_rig_and_projects_as_vantage(tmp_path):

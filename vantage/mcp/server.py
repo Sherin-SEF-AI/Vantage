@@ -1,6 +1,7 @@
 """The Vantage MCP server: Claude (Claude Code, Claude Desktop or any MCP client) reads and changes rig designs.
 
-    vantage --mcp [--mcp-project FILE.vantage] [--mcp-mode auto|live|file]
+    vantage --mcp [--mcp-project FILE.vantage] [--mcp-mode auto|live|file] [--root DIR] [--read-only]
+                  [--allow GROUP,…] [--deny TOOL_OR_GROUP,…] [--tools compact|all]
     python -m vantage.mcp ...
 
 It speaks MCP over stdio (JSON-RPC 2.0, one message per line) with the Python standard library only. Each tool call
@@ -9,15 +10,21 @@ window, to the project file (file mode: analysed here, saved after each change, 
 
 What it offers (MCP 2024-11-05 to 2025-11-25):
 
-- tools: about a hundred (vantage.mcp.service), annotated (read-only, destructive, idempotent), with structured
-  content for every JSON result and pictures where a tool draws one;
+- tools: about ninety listed by default and some thirty more callable (vantage.mcp.service: the compact profile
+  reads plain study results through get_studies; --tools all lists every one), annotated (read-only, destructive,
+  idempotent), with structured content for every JSON result and pictures where a tool draws one; --read-only,
+  --allow and --deny (vantage.mcp.consent) choose what a client may use; long lists are paged (cursor, limit,
+  next_cursor, total);
 - background jobs: start_job runs any tool in the background, get_job / cancel_job / list_jobs follow it;
 - cancellation (notifications/cancelled) of any call: a batch run is stopped at once, a study at its next check;
 - progress (notifications/progress, every PROGRESS_S seconds while a call runs, when the client gives a token);
 - resources and resource templates (vantage.mcp.catalog), with subscriptions: a subscribed client is told when the
   project changes, in the window or on the file;
 - prompts for the common workflows, and argument completion for prompts and resource templates;
-- logging (notifications/message, once the client sets a level with logging/setLevel).
+- logging (notifications/message, once the client sets a level with logging/setLevel);
+- notifications/tools/list_changed when the user's consent changes what tools/list answers while the server runs
+  (mcp-consent.json stored again, by this process or another: looked at every WATCH_S seconds once the client has
+  asked for the list).
 
 Calls run on worker threads in the order they arrive: reads run side by side, a call that changes something waits
 for every call before it and holds back the ones after it, so a client that sends an edit and then a read gets the
@@ -104,6 +111,9 @@ class Router:
 
     def call(self, name, args, cancel=None) -> dict:
         args = args if isinstance(args, dict) else {}
+        why = SV.refused(name, args)               # the user's consent (mcp/consent.py): before anything is done,
+        if why:                                    # for the window, the file, open_project and the job tools alike
+            return SV.text({'error': why, 'changed': 'nothing'}, True)
         if name == 'open_project':
             out = self.open(args)
             return SV.text(out, 'error' in out)
@@ -137,6 +147,9 @@ class Router:
             a = args.get('arguments') or {}
             if not isinstance(a, dict):
                 return SV.text({'error': 'arguments: an object (the tool\'s arguments)'}, True)
+            why = SV.refused(tool, a)              # told now, not when the job reaches its turn
+            if why:
+                return SV.text({'error': why, 'changed': 'nothing'}, True)
             return SV.text(jobs.start(tool, a, str(args.get('label') or '')))
         if name == 'list_jobs':
             return SV.text({'jobs': jobs.list()})
@@ -160,10 +173,12 @@ class Router:
         if kind == 'jobs':
             return self.jobs.ids() if self.jobs is not None else []
         try:
-            r = self.call('vantage_status' if kind in ('cameras', 'variants') else 'get_issues', {})
+            r = self.call('vantage_status' if kind in ('cameras', 'variants', 'camera_ports') else 'get_issues', {})
         except Exception:                          # noqa: BLE001
             return []
         st = r.get('structuredContent') or {}
+        if kind == 'camera_ports':                 # how many cameras the project's compute units have ports for
+            return [st['camera_ports']] if st.get('camera_ports') else []
         if kind == 'cameras':
             return list(st.get('cameras', [])) + list(st.get('sensors', []))
         if kind == 'variants':
@@ -226,6 +241,10 @@ class Server:
         self.client = {}
         self.jobs = Jobs(lambda tool, args, cancel: self._run_tool(tool, args, cancel), on_done=self._job_done)
         router.jobs = self.jobs
+        self._tools_sent = None                    # the tool names of the last tools/list (None: never asked)
+        self._tools_lock = threading.Lock()
+        self._consent_watch = None
+        SV.CN.on_change(self.tools_changed)        # a choice stored in this process: told at once
 
     # ---------------------------------------------------------------- output
     def send(self, doc):
@@ -270,6 +289,39 @@ class Server:
         with self._subs_lock:
             if uri in self.subs:
                 self.notify('notifications/resources/updated', {'uri': uri})
+
+    # ---------------------------------------------------------------- the list of tools
+    def _tool_names(self) -> tuple:
+        return tuple(t.name for t in SV.listed(SV.profile(), SV.CN.consent()))
+
+    def tools_changed(self) -> bool:
+        """Tell the client that tools/list would now answer differently (notifications/tools/list_changed), when it
+        would: the user's consent changed while the server runs (mcp-consent.json was stored again, here or by
+        another process such as the window or `vantage --mcp --save-consent`). Nothing is sent before the client
+        has asked for the list once. True when the notification went out."""
+        with self._tools_lock:
+            if self._tools_sent is None:
+                return False
+            now = self._tool_names()
+            if now == self._tools_sent:
+                return False
+            self._tools_sent = now
+        self.notify('notifications/tools/list_changed', {})
+        self.log('notice', {'event': 'tools list changed', 'tools': len(now)})
+        return True
+
+    def _consent_watcher(self):
+        while not self._stop.wait(WATCH_S):         # (a look at the consent file's time stamp: cheap)
+            self.tools_changed()
+
+    def _tools_list(self) -> dict:
+        tools = SV.listing(SV.profile(), SV.CN.consent())
+        with self._tools_lock:
+            self._tools_sent = tuple(t['name'] for t in tools)
+            if self._consent_watch is None or not self._consent_watch.is_alive():
+                self._consent_watch = threading.Thread(target=self._consent_watcher, daemon=True)
+                self._consent_watch.start()
+        return {'tools': tools}
 
     def _heartbeat(self, token, name, done, t0):
         n = 0
@@ -372,7 +424,7 @@ class Server:
                 want = params.get('protocolVersion')
                 self.client = params.get('capabilities') or {}
                 result = {'protocolVersion': want if want in VERSIONS else VERSIONS[0],
-                          'capabilities': {'tools': {'listChanged': False},
+                          'capabilities': {'tools': {'listChanged': True},      # (the consent can change: below)
                                            'resources': {'subscribe': True, 'listChanged': False},
                                            'prompts': {'listChanged': False},
                                            'completions': {}, 'logging': {}},
@@ -382,7 +434,7 @@ class Server:
             elif method == 'ping':
                 result = {}
             elif method == 'tools/list':
-                result = {'tools': SV.listing()}
+                result = self._tools_list()
             elif method == 'tools/call':
                 name, args = params.get('name', ''), params.get('arguments') or {}
                 self._threaded(mid, lambda ev: self._run_tool(name, args, ev), token, name)
@@ -400,7 +452,8 @@ class Server:
             elif method == 'prompts/list':
                 result = {'prompts': CT.PROMPTS}
             elif method == 'prompts/get':
-                result = CT.prompt_messages(params.get('name', ''), params.get('arguments') or {})
+                result = CT.prompt_messages(params.get('name', ''), params.get('arguments') or {},
+                                            hidden=SV.folded() if SV.profile() == 'compact' else ())
             elif method == 'completion/complete':
                 ref, arg = params.get('ref') or {}, params.get('argument') or {}
                 self._threaded(mid, lambda ev: {'completion': self._complete(ref, arg)})
@@ -424,8 +477,9 @@ class Server:
         return {'jsonrpc': '2.0', 'id': mid, 'result': result}
 
     def _complete(self, ref, arg):
-        vals = CT.complete(ref, arg, self.router.lookup)
-        return {'values': vals, 'total': len(vals), 'hasMore': False}
+        every = CT.complete_all(ref, arg, self.router.lookup)
+        vals = every[:CT.COMPLETE_MAX]             # the protocol carries at most 100: say how many there are
+        return {'values': vals, 'total': len(every), 'hasMore': len(every) > len(vals)}
 
     def serve(self, inp):
         for raw in inp:
@@ -450,7 +504,48 @@ INSTRUCTIONS = (' Long work (run_batch, design_rig, optimise_rig, run_validation
                 'start_job, then get_job. Resources give the project by URI (vantage://overview, vantage://camera/F, '
                 'vantage://study/power_budget …) and can be subscribed to; prompts give the common workflows. '
                 'CARLA runs, downloads and the automation command never start from here: a plan the user approves '
-                'in the window runs them (propose_plan).')
+                'in the window runs them (propose_plan). A list longer than a page comes with total and '
+                'next_cursor: pass next_cursor as cursor for the next page; a result that was cut names the '
+                'read_more cursor that returns all of it. A tool the user has not allowed answers with how they '
+                'allow it: do not try another way around it.')
+
+
+def _consent_args(ap, args):
+    """The consent and profile flags: checked, then put into this process's environment (one place to read them:
+    consent.from_env, service.profile). --save-consent and --show-consent do their work and give the exit code;
+    None otherwise (the server starts)."""
+    CN = SV.CN
+    allow = None if args.allow is None else [g.strip() for g in args.allow.split(',') if g.strip()]
+    deny = None if args.deny is None else [g.strip() for g in args.deny.split(',') if g.strip()]
+    bad = [g for g in allow or [] if g not in CN.GROUPS]
+    if bad:
+        ap.error(f'--allow: {", ".join(bad)} is not a group (groups: {", ".join(CN.GROUPS)})')
+    bad = [x for x in deny or [] if x not in CN.GROUPS and x not in SV.BY_NAME]
+    if bad:
+        ap.error(f'--deny: {", ".join(bad)} is neither a tool nor a group (groups: {", ".join(CN.GROUPS)})')
+    if args.save_consent:
+        c = CN.set_consent(read_only=bool(args.read_only), allow=allow, deny=deny or [])
+        print(f'stored in {CN.path()}: {CN.describe(c)}')
+        return 0
+    if args.read_only:
+        os.environ[CN.ENV_READONLY] = '1'
+    if allow is not None:
+        os.environ[CN.ENV_ALLOW] = ','.join(allow) or 'none'
+    if deny is not None:
+        os.environ[CN.ENV_DENY] = ','.join(deny)
+    if args.tools:
+        os.environ[SV.ENV_TOOLS] = args.tools
+    if args.show_consent:
+        c = CN.consent()
+        tools = SV.listed(SV.profile(), c)
+        doc = {'stored': CN.stored().to_dict(), 'this_start': CN.from_env().to_dict(), 'in_force': c.to_dict(),
+               'summary': CN.describe(c), 'profile': SV.profile(), 'tools_listed': len(tools),
+               'tools_callable': sum(1 for t in SV.TOOLS if SV.refusal(t.name, None, c) is None),
+               'tools_in_all': len(SV.TOOLS),
+               'groups': {g: sorted(t.name for t in SV.TOOLS if SV.group(t.name) == g) for g in CN.GROUPS}}
+        print(json.dumps(doc, indent=1, ensure_ascii=False))
+        return 0
+    return None
 
 
 def main(argv=None) -> int:
@@ -458,7 +553,33 @@ def main(argv=None) -> int:
     ap.add_argument('--mcp', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--mcp-project', '--project', dest='project', help='a .vantage file for when no window is open')
     ap.add_argument('--mcp-mode', '--mode', dest='mode', choices=('auto', 'live', 'file'), default='auto')
+    ap.add_argument('--root', action='append', metavar='DIR',
+                    help='a folder path arguments may point into (repeatable; default: your home and the temporary '
+                         'folder, or VANTAGE_MCP_ROOTS)')
+    ap.add_argument('--read-only', action='store_true',
+                    help=f'offer and run only tools that read (also {SV.CN.ENV_READONLY}=1)')
+    ap.add_argument('--allow', metavar='GROUP[,GROUP]',
+                    help=f'the groups of tools a client may use: {", ".join(SV.CN.GROUPS)} (default: all; also '
+                         f'{SV.CN.ENV_ALLOW})')
+    ap.add_argument('--deny', metavar='TOOL_OR_GROUP[,…]',
+                    help=f'tools or groups a client may not use, whatever --allow says (also {SV.CN.ENV_DENY})')
+    ap.add_argument('--tools', choices=SV.PROFILES,
+                    help=f'which tools are listed: compact (default: plain study readers are read through '
+                         f'get_studies) or all (also {SV.ENV_TOOLS}=all); every tool stays callable in both')
+    ap.add_argument('--save-consent', action='store_true',
+                    help='store --read-only, --allow and --deny as your standing choice (the window holds it for '
+                         'every client) and exit; with none of them, clear it')
+    ap.add_argument('--show-consent', action='store_true',
+                    help='print what a client may use (the stored choice and this command\'s) and exit')
     args, _ = ap.parse_known_args(argv)
+    code = _consent_args(ap, args)
+    if code is not None:
+        return code
+    from . import session as SS
+    if args.root:                                     # the flag replaces the environment's list (session.mcp_roots)
+        os.environ[SS.ROOTS_ENV] = os.pathsep.join(os.path.abspath(os.path.expanduser(r)) for r in args.root)
+    if args.project:                                  # the project the user named is theirs to work on, and its folder
+        SS.allow_root(os.path.dirname(os.path.abspath(os.path.expanduser(args.project))))
     out = sys.stdout
     sys.stdout = sys.stderr                           # only protocol messages may reach stdout
     try:

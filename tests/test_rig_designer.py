@@ -425,6 +425,7 @@ def _dominates(a, b):
     return all(x <= y + 1e-9 for x, y in pairs) and any(x < y - 1e-9 for x, y in pairs)
 
 
+@pytest.mark.slow
 def test_designer_options_nondominated_and_rechecked(design):
     p, eng, st, res, before = design
     assert 3 <= len(res.options) <= 7
@@ -455,6 +456,7 @@ def test_designer_options_nondominated_and_rechecked(design):
         assert math.isclose(PW.run(q, variant=v).totals['steady_w'], o['power_w'], abs_tol=0.01)
 
 
+@pytest.mark.slow
 def test_marginal_contributions_add_up(design):
     p, eng, st, res, before = design
     o = next(o for o in res.options if o['feasible'])
@@ -495,6 +497,7 @@ def test_marginal_contributions_add_up(design):
     assert any(s['serves'] == 'R1' for s in o['sensors'])   # some camera is there for the 80 m requirement
 
 
+@pytest.mark.slow
 def test_critique_is_computed(design):
     p, eng, st, res, before = design
     for o in res.options:
@@ -506,6 +509,7 @@ def test_critique_is_computed(design):
     assert any(c['kind'] == 'requirement' and 'Pedestrians at 80 m forward' in c['message'] for c in cur['critique'])
 
 
+@pytest.mark.slow
 def test_sensors_in_view_and_power_headroom():
     """The data rig's front radar sits in the front camera's image: the critique says so."""
     from vantage.core.analysis import Engine
@@ -523,6 +527,7 @@ def test_sensors_in_view_and_power_headroom():
     assert any(c['kind'] == 'power' and 'headroom' in c['message'] for c in crit)      # 167 W of 175 W
 
 
+@pytest.mark.slow
 def test_deterministic_with_a_seed():
     from vantage.core.analysis import Engine
     p = _design_project()
@@ -551,6 +556,7 @@ def test_cancel_and_no_requirements():
         RD.run(p, Engine(), RD.DesignerSettings())
 
 
+@pytest.mark.slow
 def test_prices_cost_and_budget(design):
     p, eng, st, res, before = design
     o = res.options[0]
@@ -569,6 +575,7 @@ def test_prices_cost_and_budget(design):
     assert rows[0]['status'] == 'not_evaluated' and ok
 
 
+@pytest.mark.slow
 def test_learned_model_is_used_when_trained(monkeypatch):
     """With a trained perception model (perf_model.load_model), detection is its prediction with its uncertainty."""
     from vantage.core.analysis import Engine
@@ -609,6 +616,7 @@ def test_settings_tolerant_of_junk():
     assert RD.DesignerSettings.from_dict(st.to_dict()).to_dict() == st.to_dict()
 
 
+@pytest.mark.slow
 def test_accept_writes_variant_and_log(design):
     from vantage.assistant import memory as M
     p, eng, st, res, before = design
@@ -641,6 +649,7 @@ def test_accept_writes_variant_and_log(design):
     RD.accept(q, res2, big['label'])
 
 
+@pytest.mark.slow
 def test_exports(design, tmp_path):
     p, eng, st, res, before = design
     paths = RD.export(res, p, str(tmp_path))
@@ -682,6 +691,7 @@ def _open(win):
     return win._page_widgets['designer']
 
 
+@pytest.mark.gui
 def test_page_brief_read_run_accept_undo(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -803,6 +813,7 @@ def test_page_brief_read_run_accept_undo(app, win, tmp_path):
     assert len(win.ctx.store.project.variants) == n_var + 1
 
 
+@pytest.mark.gui
 def test_page_cancel_and_project_replaced(app, win):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

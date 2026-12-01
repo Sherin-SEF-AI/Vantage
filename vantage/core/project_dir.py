@@ -763,6 +763,10 @@ def _git(cwd: str, *args, check=True) -> bytes:
 def git_files_at(path: str, rev: str) -> tuple:
     """('dir', {relative path: bytes}) or ('file', bytes): the project at path as it was at git revision rev
     (read-only commands: rev-parse, cat-file, ls-tree)."""
+    rev = str(rev)
+    if not rev or rev.startswith('-') or any(ord(ch) < 32 for ch in rev):
+        # git would read a revision that starts with '-' as one of its options
+        raise ProjectDirError(f'{rev[:60]!r} is not a git revision (a branch, a tag, a commit or HEAD~1)')
     path = os.path.abspath(path)
     base = path if os.path.isdir(path) else os.path.dirname(path)
     while base and not os.path.isdir(base):
@@ -1082,11 +1086,11 @@ def _pose_change(a: dict, b: dict) -> dict | None:
     d = {f'd{k}_mm': (pb[k] - pa[k]) * 1000.0 for k in ('x', 'y', 'z')}
     d.update({f'd{k}_deg': wrap180(pb[k] - pa[k]) for k in ('yaw', 'pitch', 'roll')})
     moved = math.sqrt(sum(d[f'd{k}_mm'] ** 2 for k in ('x', 'y', 'z')))
-    turned = _rotation_deg(pa, pb)
-    if moved <= MOVE_EPS_MM and turned <= TURN_EPS_DEG and all(abs(d[f'd{k}_deg']) <= TURN_EPS_DEG
-                                                                for k in ('yaw', 'pitch', 'roll')):
+    # Told by the three angles themselves: the rotation between two equal orientations comes out of acos as about
+    # 1e-6 degrees, not 0, and an untouched camera then counted as turned (an empty line in the diff).
+    if moved <= MOVE_EPS_MM and all(abs(d[f'd{k}_deg']) <= TURN_EPS_DEG for k in ('yaw', 'pitch', 'roll')):
         return None
-    return {'moved_mm': moved, 'rotation_deg': turned, **d}
+    return {'moved_mm': moved, 'rotation_deg': _rotation_deg(pa, pb), **d}
 
 
 def _match(a_items: list, b_items: list) -> list:

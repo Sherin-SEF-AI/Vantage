@@ -69,6 +69,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import math
 import os
 import time
@@ -623,7 +624,9 @@ def wiped_shares(project, vg=None) -> dict:
     try:
         from . import materials as M
         res = M.cached_run(project, vg)
-    except Exception:
+    except Exception:                   # noqa: BLE001 — no wiper information: callers go on without it
+        logging.getLogger(__name__).warning('weather: the materials study failed; no wiped share is known',
+                                            exc_info=True)
         return {}
     wp = getattr(res, 'wipers', None)
     out = {}

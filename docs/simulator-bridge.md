@@ -166,7 +166,7 @@ SUMO's pedestrians, and SUMO's vehicles do not see CARLA's walkers.
 | `output.epoch_us` | `t = 0` in microseconds since 1970 UTC (2026-01-01 12:00:00 UTC; a whole second, so the sync pulses fall on multiples of the lidar period) |
 | `output.image_scale`, `jpeg_quality` | images are this share of the sensor's size (the result is in `cameras[].image`); their JPEG quality |
 | `output.camera_rate` | `lidar`: one frame per lidar rotation at the sync plan's trigger; `module`: the module's frame rate |
-| `output.undistort` | rectified pinhole images instead of the real lens's (the `lens` block of a camera whose lens is not rectilinear is then a pinhole) |
+| `output.undistort` | rectified pinhole images instead of the real lens's (the `lens` block of a camera whose lens is not rectilinear, or is rectilinear with distortion terms, is then a pinhole) |
 | `output.channel_names` | `tags` (`CAM_<TAG>` …) or `nuscenes` (`CAM_FRONT`, `LIDAR_TOP` …); the channels in the sensor entries are already the chosen ones. The checks map streams by tag, so drives meant for them keep `tags`. |
 | `output.keyframe_hz`, `keyframe_ref_hz` | nuScenes samples per second asked for; the rate of the stream they are taken from |
 | `output.lidar_noise_cm` | range noise (1 σ) along each lidar ray |
@@ -185,7 +185,7 @@ Each entry of `cameras` is one visible camera of the variant.
 | `cameras[].channel`, `topic`, `frame_id` | its nuScenes channel, bag topic prefix and image frame id (`<safe_tag>_optical_frame`) |
 | `cameras[].pose_vehicle` | the optical centre and orientation, vehicle frame (the plan) |
 | `cameras[].image.width`, `height` | the image the bridge writes, px |
-| `cameras[].image.K`, `distortion_model`, `D` | the calibration the outputs state at that size (OpenCV coordinates): `equidistant` is Kannala-Brandt k1..k4 as `cv2.fisheye` uses it (ROS's name for it), `plumb_bob` a pinhole with zero coefficients. For a lens whose projection is not Kannala-Brandt these coefficients are a fit; the `lens` block is exact. |
+| `cameras[].image.K`, `distortion_model`, `D` | the calibration the outputs state at that size (OpenCV coordinates): `equidistant` is Kannala-Brandt k1..k4 as `cv2.fisheye` uses it (ROS's name for it), `plumb_bob` a pinhole with zero coefficients, or with a rectilinear lens's own k1 k2 p1 p2 k3 where it has them. For a lens whose projection is not Kannala-Brandt these coefficients are a fit; the `lens` block is exact. |
 | `cameras[].image.rectified`, `sensor_size`, `lens_projection`, `max_theta_deg` | rectified images or not; the module's sensor [w, h] px; the lens model's projection; its field, the largest angle off the axis that reaches the image |
 | `cameras[].capture.rate_hz`, `recorded_hz`, `every_ticks`, `phase_ticks` | frames at the steps `phase_ticks + k · every_ticks` from the sync pulse: `recorded_hz = tick_hz / every_ticks` (the planned `rate_hz` rounded to whole steps) |
 | `cameras[].capture.exposure_centre_s`, `recorded_centre_s`, `offset_error_ms` | the sync plan's exposure centre after the pulse, the step it is rounded to, and the difference |
@@ -207,6 +207,7 @@ edges) sees the ray that the model sends to the sensor point `((i + ½)·W/w, (j
 | `cameras[].lens.model` | `lens` (the real lens) or `pinhole` (rectified images, `output.undistort`) |
 | `cameras[].lens.projection` | image height for a ray θ off the axis: `rectilinear` f tan θ, `equidistant` f θ, `equisolid` 2f sin(θ/2), `stereographic` 2f tan(θ/2), `orthographic` f sin θ, `kannala_brandt` f θ (1 + k1 θ² + k2 θ⁴ + k3 θ⁶ + k4 θ⁸) |
 | `cameras[].lens.f_px`, `kb` | f in sensor pixels; k1..k4 |
+| `cameras[].lens.radtan` | only for a `rectilinear` lens with radial and tangential terms: k1, k2, p1, p2, k3 (OpenCV's plumb bob). With x = X/Z, y = Y/Z, r² = x² + y²: `u = cx + f·(x·(1 + k1r² + k2r⁴ + k3r⁶) + 2p1xy + p2(r² + 2x²))`, `v = cy + f·aspect·(y·(1 + …) + p1(r² + 2y²) + 2p2xy)`. The key is absent for every other lens. `image.D` then holds the same five terms; with `output.undistort` such a lens is rectified like a fisheye (the block is a `pinhole`, `D` zeros) |
 | `cameras[].lens.cx`, `cy`, `aspect` | the principal point in the sensor's pixel-edge coordinates; fy / fx. A ray `(x, y, z)` in the optical frame with `ρ = √(x² + y²)` lands at `u = cx + x·r(θ)/ρ`, `v = cy + y·r(θ)/ρ · aspect`, then scaled by `w/W`, `h/H`. |
 | `cameras[].lens.max_theta_deg`, `sensor_size`, `image_size` | the field; the sensor [W, H] and the image [w, h] |
 | `cameras[].lens.K` | `pinhole` only: the 3×3 matrix at the image size, OpenCV coordinates, up to `max_theta_deg` (at most 89°) |

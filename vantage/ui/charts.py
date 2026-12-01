@@ -796,3 +796,60 @@ class ProjectionPlot(ChartBase):
                 p.drawText(QRectF(x + 4, R.top() + 2, 80, 12), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.vline[1])
         p.setClipping(False)
         p.end()
+
+
+_RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+
+
+class LabelledChart(ChartBase):
+    """A chart that knows where it wrote: every label goes through text(), which keeps its rectangle in `labels`,
+    cuts a caption that is longer than its row and leaves a tick label out when it would touch one already there.
+    Each kind of label has a row or a column of its own (the title, the captions, the ticks, the axis unit), so
+    none is written over another at any size."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.labels = []                 # [(QRectF, text)] of the last paint
+
+    def text(self, p, rect, flags, s, elide=False, skip=False) -> bool:
+        if elide:
+            s = QFontMetricsF(p.font()).elidedText(s, Qt.TextElideMode.ElideRight, max(rect.width(), 0.0))
+        br = p.boundingRect(rect, int(getattr(flags, 'value', flags)), s)
+        if skip and any(br.intersects(r) for r, _ in self.labels):
+            return False
+        p.drawText(rect, flags, s)
+        self.labels.append((br, s))
+        return True
+
+    def title_row(self, p):
+        """The title, and the subtitle right of it when the row has room for both."""
+        self.labels = []
+        tw = QFontMetricsF(sans(12, QFont.Weight.DemiBold)).horizontalAdvance(self.title)
+        fm = QFontMetricsF(sans(11))
+        room = self.width() - tw - 12
+        if self.subtitle and fm.horizontalAdvance(self.subtitle) > room:
+            self.subtitle = fm.elidedText(self.subtitle, Qt.TextElideMode.ElideRight, room) if room > 60 else ''
+        sw = fm.horizontalAdvance(self.subtitle)
+        self.paint_title(p)
+        self.labels.append((QRectF(0, 0, min(tw, self.width()), 18), self.title))
+        if self.subtitle:
+            self.labels.append((QRectF(self.width() - sw, 0, sw, 18), self.subtitle))
+
+    def grid_y(self, p, r, ticks, top, fmt):
+        """ChartBase.paint_grid_y with the tick labels kept (one that would touch its neighbour is left out)."""
+        p.setFont(mono(10))
+        for v in ticks:
+            y = r.bottom() - r.height() * v / top
+            if v > 0:
+                p.setPen(QPen(THEME.color('hair'), 1))
+                p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setPen(THEME.color('muted'))
+            self.text(p, QRectF(0, y - 7, r.left() - 6, 14), _RIGHT, fmt(v), skip=True)
+
+    def ticks_x(self, p, y, marks):
+        """The time axis' tick labels [(x, text)] in the row at y (clear of the lowest label of the value axis), each
+        centred on its tick."""
+        p.setFont(mono(10))
+        p.setPen(THEME.color('muted'))
+        for x, s in marks:
+            self.text(p, QRectF(x - 24, y, 48, 14), Qt.AlignmentFlag.AlignCenter, s, skip=True)

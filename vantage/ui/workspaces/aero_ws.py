@@ -3,16 +3,15 @@ modes (lock-in) and the wind load on each sensor (core.aero). Not CFD: published
 rig's own areas, every one cited. Left: the speeds, the air, the vehicle and its battery. Centre: range loss and rig
 drag over speed. Right: the drag of every element, the range at the two report speeds, shedding and lock-in, the
 wind load case and the findings. Cheap without a frame-modes result: worked out again on every edit while the page
-shows; with one (Analysis ▸ Frame modes) its modes are used for the lock-in check."""
+shows (ui.pagebase.SyncPage); with one (Analysis ▸ Frame modes) its modes are used for the lock-in check."""
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QScrollArea, QSplitter, QTabWidget, QVBoxLayout,
-                             QWidget)
+from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QTabWidget, QVBoxLayout, QWidget
 
 from ...core import aero as AE
+from ..pagebase import SyncPage
 from ..theme import THEME
-from ..widgets import ScrubSpinBox, ToggleSwitch, button, fit_width, hline, label
+from ..widgets import ScrubSpinBox, ToggleSwitch, button, label
 from .framing_ws import fill, findings_box, set_findings, table
 from .thermo_vib_ws import LineChart
 
@@ -43,18 +42,28 @@ FIELDS = (
 )
 
 
-class AeroPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: AE.AeroResult | None = None
-        self._dirty = True
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+# The vehicle figures that are worked out when their setting is 0: setting -> (key in the result's vehicle block, what
+# the tag beside the field says). The field shows the figure used, never the 0 that only means "work it out".
+AUTO = {'cd_base': ('cd', 'cd_source'), 'frontal_m2': ('area', 'area_source'), 'mass_kg': ('mass', 'mass_source')}
+
+
+class AeroPage(SyncPage):
+    title = 'Aerodynamics'
+    blurb = ('The rig\'s drag and the range it costs, vortex shedding against the frame\'s modes and the wind on each '
+             'sensor.')
+    depends = None              # the rig parts, the frame, every device, the vehicle and its suspension: all of it
+    study_id = 'aero'
+    export_tip = 'Drag, range, lock-in and the wind case as JSON, CSV, PNG'
+    export_caption = 'Export the aerodynamics into'
+    exported_text = 'Exported the aerodynamics to {folder}'
+    side_min_width = 290
+    split_sizes = (300, 640, 660)
+
+    def init_state(self):
+        self.fields, self.auto_tags = {}, {}
+
+    # ------------------------------------------------------------------ the shell's parts
+    def build_main(self):
         cw = QWidget()
         cw.setObjectName('panel')
         cl = QVBoxLayout(cw)
@@ -63,16 +72,17 @@ class AeroPage(QWidget):
         cl.addWidget(self.headline)
         self.c_loss = LineChart('Range loss', unit='%', x_fmt=lambda v: f'{v:g} km/h')
         self.c_drag = LineChart('Rig drag', unit='N', x_fmt=lambda v: f'{v:g} km/h')
-        cl.addWidget(self.c_loss, 1)
-        cl.addWidget(self.c_drag, 1)
+        for c in (self.c_loss, self.c_drag):
+            c.setMinimumSize(320, 170)              # the pane scrolls below this instead of squeezing the charts
+            cl.addWidget(c, 1)
         cl.addWidget(label('Not CFD: drag coefficients of simple bluff bodies (cited in the export) times the rig\'s '
                            'frontal areas, with stated corrections.', muted=True, small=True, wrap=True))
-        split.addWidget(cw)
         rw = QWidget()
         rw.setObjectName('panel')
         rl = QVBoxLayout(rw)
         rl.setContentsMargins(8, 6, 8, 8)
         self.tabs = QTabWidget()
+        self.tabs.setMinimumSize(340, 240)
         self.t_drag = table([('Element', ''), ('Kind', ''), ('Drag N 1', 'At report speed 1'),
                              ('Drag N 2', 'At report speed 2'), ('Cd', 'Its coefficient at speed 2'),
                              ('Area m²', 'Its reference area'), ('Shield', 'Share of its drag left in the wake of '
@@ -97,29 +107,18 @@ class AeroPage(QWidget):
         rl.addWidget(self.tabs, 1)
         self.modes_from = label('', muted=True, small=True, wrap=True)
         rl.addWidget(self.modes_from)
-        split.addWidget(rw)
-        split.setSizes([300, 640, 660])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_change)
-        THEME.changed.connect(self._on_change)
+        return [cw, rw]
 
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        ll.addWidget(label('Aerodynamics'))
-        ll.addWidget(hline())
-        ll.addWidget(label('The rig\'s drag and the range it costs, vortex shedding against the frame\'s modes and '
-                           'the wind on each sensor.', muted=True, small=True, wrap=True))
         self.t_frame = ToggleSwitch('The frame (not the rig as drawn)')
         self.t_frame.setToolTip('Take the synthesised frame (Analysis ▸ Frame) with its members, plates and feet; '
                                 'off: the rig parts as drawn')
         self.t_frame.clicked.connect(lambda on: self._set('frame' if on else 'rig as drawn', use_frame=bool(on)))
         ll.addWidget(self.t_frame)
-        self.fields = {}
         group, grid = None, None
         for g, key, text, unit, dec, step, tip in FIELDS:
             if g != group:
@@ -135,84 +134,92 @@ class AeroPage(QWidget):
             a = label(text, ink2=True)
             a.setToolTip(tip)
             i = grid.rowCount()
-            grid.addWidget(a, i, 0)
+            if key in AUTO:                         # "auto" beside the name, so the fields stay in one column
+                tag = self.auto_tags[key] = label('', muted=True, small=True)
+                box = QWidget()
+                hb = QHBoxLayout(box)
+                hb.setContentsMargins(0, 0, 0, 0)
+                hb.setSpacing(6)
+                hb.addWidget(a)
+                hb.addWidget(tag)
+                hb.addStretch(1)
+                grid.addWidget(box, i, 0)
+            else:
+                grid.addWidget(a, i, 0)
             grid.addWidget(f, i, 1)
             self.fields[key] = f
         ll.addLayout(grid)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         b = button('Defaults', 'ghost', None, 'Back to the default settings')
         b.clicked.connect(self._defaults)
-        bl.addWidget(b)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'Drag, range, lock-in and the wind case as JSON, CSV, PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(290)
-        return sc
+        row.addWidget(b)
 
+    # ------------------------------------------------------------------ settings
     @property
     def settings(self) -> AE.AeroSettings:
         return AE.settings_of(self.ctx.store.project)
 
     def _set(self, text, **kw) -> bool:
+        if self._syncing:
+            return False
         st = self.settings
         for k, v in kw.items():
+            if k in AUTO and self.auto_value(k) is not None and abs(float(v) - self.auto_value(k)) < 1e-9:
+                continue                            # the worked-out figure the field showed, entered again: still auto
             setattr(st, k, v)
         new = AE.AeroSettings.from_dict(st.to_dict()).to_dict()
         if new == self.settings.to_dict():
             self._sync()
             return False
-
-        def fn(p):
-            p.analysis.aero = new
-        self.ctx.store.edit('analysis', fn, f'Aerodynamics · {text}')
-        return True
+        return self.edit_settings(new, f'Aerodynamics · {text}')
 
     def _defaults(self):
         if self.ctx.store.project.analysis.aero:
-            def fn(p):
-                p.analysis.aero = {}
-            self.ctx.store.edit('analysis', fn, 'Aerodynamics · defaults')
+            self.edit_settings({}, 'Aerodynamics · defaults')
 
-    def _sync(self):
+    def auto_value(self, key):
+        """The figure the model uses for a vehicle setting left at 0 (None when the setting is given, or cannot be
+        worked out)."""
         st = self.settings
+        if key not in AUTO or float(getattr(st, key)) > 0:
+            return None
+        try:
+            return float(AE.vehicle_defaults(self.ctx.store.project, st)[AUTO[key][0]])
+        except Exception:                                # noqa: BLE001 — an unreadable vehicle: the field shows 0
+            return None
+
+    def sync_settings(self):
+        st = self.settings
+        try:
+            veh = AE.vehicle_defaults(self.ctx.store.project, st)
+        except Exception:                                # noqa: BLE001 — see auto_value
+            veh = None
         for k, f in self.fields.items():
-            f.set_value(float(getattr(st, k)))
+            v = float(getattr(st, k))
+            if k in AUTO:
+                auto = v <= 0 and veh is not None
+                if auto:
+                    v = float(veh[AUTO[k][0]])
+                self.auto_tags[k].setText('auto' if auto else '')
+                self.auto_tags[k].setToolTip(f'Worked out, not entered: {veh[AUTO[k][1]]}. Type a value to set it; '
+                                             '0 goes back to this.' if auto else '')
+            f.set_value(v)
         self.t_frame.blockSignals(True)
         self.t_frame.setChecked(st.use_frame)
         self.t_frame.blockSignals(False)
 
-    def _on_change(self, *_):
-        if self.isVisible():
-            self.refresh()
-        else:
-            self._dirty = True
+    # ------------------------------------------------------------------ the study
+    def compute(self, project, engine, progress, cancel):
+        return AE.run(project)
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
+    def describe(self, res):
+        bad = sum(f['severity'] in ('critical', 'serious', 'warning') for f in res.findings)
+        return f'{res.variant}: ' + (f'{bad} finding{"s" * (bad != 1)} to look at' if bad else 'nothing to flag')
 
-    def activate(self):
-        if self._dirty:
-            self.refresh()
-
-    def refresh(self):
-        self._dirty = False
-        self._sync()
-        try:
-            res = self.result = AE.run(self.ctx.store.project)
-        except Exception as e:                           # a broken input: say so, keep the page alive
-            self.result = None
-            self.status.setText(f'Failed: {type(e).__name__}: {e}')
+    def show_result(self, res):
+        if res is None:
             return
         st = res.settings
         hi = res.speeds[-1] if res.speeds else None
@@ -252,19 +259,7 @@ class AeroPage(QWidget):
         self.modes_from.setText(f'Lock-in modes from {res.modes_source}. Wind noise: the tones are the shedding '
                                 'frequencies; no level is estimated (it depends on the roof\'s transmission and the '
                                 'slots: fit slot covers).')
-        bad = sum(f['severity'] in ('critical', 'serious', 'warning') for f in res.findings)
-        self.status.setText(f'{res.variant}: ' + (f'{bad} finding{"s" * (bad != 1)} to look at' if bad else
-                                                  'nothing to flag'))
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the aerodynamics into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(AE.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the aerodynamics to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(AE.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

@@ -27,6 +27,8 @@ import sys
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.subprocess
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 FAKE_SUMO = os.path.join(HERE, 'fake_sumo')
@@ -328,6 +330,7 @@ def test_sumo_vehicles_are_in_the_ground_truth_and_the_report(drive):
     assert (vx, vy, vz) == pytest.approx((7 * math.cos(math.radians(30)), 7 * math.sin(math.radians(30)), 0.0))
 
 
+@pytest.mark.slow
 def test_the_same_seed_gives_the_same_sumo_vehicles_on_the_same_paths(tmp_path):
     """Same seed: the same SUMO vehicles, types, blueprints and every pose they were given in CARLA (the fake world's
     LOG has each spawn; their annotations hold every keyframe pose); another seed: other ones."""
@@ -664,6 +667,7 @@ def test_sumo_missing_is_refused_before_carla_is_touched(tmp_path, monkeypatch):
     assert fc.LOG == []
 
 
+@pytest.mark.slow
 def test_carla_traffic_writes_what_it_wrote_before(tmp_path):
     """traffic_source carla: no traffic block in the rig or the run, the traffic manager's vehicles, SUMO never
     started (the outputs were compared file by file with the code before SUMO: identical; see the note)."""
@@ -756,6 +760,7 @@ def test_the_app_asks_carlas_python_for_sumo_and_caches_the_answer(tmp_path, mon
     assert SV.sumo_bundled_towns(FAKE_ROOT) == ['Town01'] and SV.cosim_folder(FAKE_ROOT)
 
 
+@pytest.mark.gui
 def test_page_traffic_section_undo_status_and_refusal(app, win, tmp_path, monkeypatch):
     from test_gui import pump
     from test_sim import _open

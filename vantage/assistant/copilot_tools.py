@@ -19,9 +19,13 @@ def _wd(tc):
     return tc.working_dir or workdir.default()
 
 
+RUNS_PAGE = 40                       # CARLA drives a page of get_catalogue's recordings and past_runs has
+
+
 def find_runs(project, working_dir='', gt_only=False, limit=40) -> list:
-    """CARLA drives in the project's runs folder, newest first: {'path', 'name', 'town', 'weather', 'duration_s',
-    'scenario', 'faults', 'ground_truth', 'status', 'when'}."""
+    """CARLA drives in the project's runs folder, newest first (the same time: by name): {'path', 'name', 'town',
+    'weather', 'duration_s', 'scenario', 'faults', 'ground_truth', 'status', 'when'}. limit: the first so many
+    (None: all; get_catalogue pages them)."""
     from .. import workdir
     root = workdir.project_dir(project, working_dir or workdir.default(), 'carla')
     out = []
@@ -51,11 +55,12 @@ def find_runs(project, working_dir='', gt_only=False, limit=40) -> list:
                     'scenario': sc.get('name') if isinstance(sc, dict) else sc,
                     'faults': len(doc.get('faults_injected') or []), 'ground_truth': gt,
                     'when': os.path.getmtime(f)})
-    out.sort(key=lambda r: -r['when'])
-    return out[:limit]
+    out.sort(key=lambda r: (-r['when'], r['path']))
+    return out if limit is None else out[:limit]
 
 
-def get_catalogue(tc, topic='', **_):
+def get_catalogue(tc, topic='', cursor=None, limit=None, **_):
+    from . import paging as PG
     from ..core import simrig as SR
     from ..sim import carla_bridge as CB
     p = tc.project
@@ -114,19 +119,22 @@ def get_catalogue(tc, topic='', **_):
                 'licence': s['licence'], 'classes': list(st.classes),
                 'note': CP.LIMITS_DOC['detector']}
     if topic == 'recordings':
-        rows = find_runs(p, _wd(tc), gt_only=True)
-        return {'recordings': [{k: r[k] for k in ('name', 'town', 'weather', 'duration_s', 'scenario', 'faults',
-                                                  'status')} for r in rows if r['status'] == 'ok'],
-                'note': 'newest first; CARLA drives with ground truth (detection quality needs it); name them in a '
-                        'detection step\'s recordings as shown'}
+        rows = find_runs(p, _wd(tc), gt_only=True, limit=None)
+        return PG.paged({'note': 'newest first; CARLA drives with ground truth (detection quality needs it); name '
+                                 'them in a detection step\'s recordings as shown'}, 'recordings',
+                        [{k: r[k] for k in ('name', 'town', 'weather', 'duration_s', 'scenario', 'faults', 'status')}
+                         for r in rows if r['status'] == 'ok'], cursor, limit, RUNS_PAGE)
     if topic == 'past_runs':
-        rows = find_runs(p, _wd(tc))
+        rows = find_runs(p, _wd(tc), limit=None)
+        recs = CP.records(p)
         plans = [{'plan': r.get('id'), 'version': r.get('version'), 'title': r.get('title'), 'status': r.get('status'),
                   'approved_utc': r.get('approved_utc'), 'steps': [s['kind'] for s in r.get('steps') or []]}
-                 for r in CP.records(p)[-12:]]
-        return {'carla_drives': [{k: r[k] for k in ('name', 'status', 'town', 'weather', 'duration_s', 'scenario',
-                                                    'faults', 'ground_truth')} for r in rows],
-                'approved_plans': plans}
+                 for r in recs[-12:]]
+        return PG.paged({'approved_plans': plans, 'approved_plans_total': len(recs),
+                         'approved_plans_shown': 'the latest 12 (Copilot ▸ Plans in the window lists every one)'},
+                        'carla_drives', [{k: r[k] for k in ('name', 'status', 'town', 'weather', 'duration_s',
+                                                             'scenario', 'faults', 'ground_truth')} for r in rows],
+                        cursor, limit, RUNS_PAGE)
     if topic == 'export_formats':
         from ..core import exporters as ex
         return {'formats': [{'id': f.id, 'group': f.group, 'label': f.label} for f in ex.FORMATS

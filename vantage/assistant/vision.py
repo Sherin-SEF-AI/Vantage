@@ -362,7 +362,8 @@ def render_map(project, result, layer='density', centre=None, radius_m=None) -> 
     a = g.cell ** 2
     info = {'view': pic.view, 'layer': layer, 'variant': var, 'height_m': round(float(m.get('z', 0.0)), 3),
             'cell_m': round(float(g.cell), 4), 'px_per_m': round(s, 2),
-            'blind_m2': round(float(m.get('blind_m2', 0.0)), 4),
+            # the analysis's own number, not rounded: rounding 2.9225 first prints 2.922 where the metric prints 2.923
+            'blind_m2': float(m.get('blind_m2', 0.0)),
             'covered_pct': round(float(m.get('covered_pct', 0.0)), 2),
             'multi_pct': round(float(m.get('multi_pct', 0.0)), 2),
             'min_density_px_cm': round(float(m.get('min_density', 0.0)), 3),
@@ -371,7 +372,7 @@ def render_map(project, result, layer='density', centre=None, radius_m=None) -> 
             'blind_patches': patches, 'cameras': [c.tag for c in project.variant.cameras if c.visible]}
     if centre is not None:
         info.update({'centre': [round(cx, 3), round(cy, 3)], 'radius_m': r,
-                     'window_blind_m2': round(float((roi_w & (cnt_w == 0)).sum() * a), 4),
+                     'window_blind_m2': round(float((roi_w & (cnt_w == 0)).sum() * a), 6),
                      'window_roi_m2': round(float(roi_w.sum() * a), 4)})
         dens_w = np.asarray(result.best_dens)[win_cells]
         low = roi_w & (cnt_w > 0) & (dens_w < mind)

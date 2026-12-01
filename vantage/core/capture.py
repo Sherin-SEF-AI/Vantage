@@ -10,6 +10,7 @@ the pipeline runs in the system's own gst-launch-1.0 (GstPipe), which on a Jetso
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shlex
@@ -70,8 +71,16 @@ def match_folder(folder: str, tags) -> dict:
     return out
 
 
-def default_spec(port: int) -> str:
-    """Device a camera on GMSL port n usually appears as on a Jetson with a quad deserialiser."""
+def default_spec(port: int, src=None) -> str:
+    """Device a camera on port n usually appears as on a Linux computer whose camera driver enumerates in port order
+    (a Jetson with quad deserialisers): /dev/video<n − 1>. src (a project or its ECU record): the count starts again
+    on each compute unit (core.platforms.layout), so the second unit's first port is its /dev/video0. Without src, or
+    for a port no unit has: counted from port 1, as before platforms were data."""
+    if src is not None and port:
+        from . import platforms
+        unit = platforms.layout(src).unit_of(port)
+        if unit is not None:
+            return f'/dev/video{max(0, int(port) - unit.first)}'
     return f'/dev/video{max(0, port - 1)}'
 
 
@@ -293,8 +302,11 @@ class LiveSource:
                 if cb is not None:
                     try:
                         cb(f, t)
-                    except Exception:           # a statistics hook must never stop the stream
-                        pass
+                    except Exception:           # noqa: BLE001 — a statistics hook must never stop the stream
+                        if not getattr(self, '_cb_failed', False):      # (said once, not per frame)
+                            self._cb_failed = True
+                            logging.getLogger(__name__).warning('a frame callback failed; the stream keeps running',
+                                                                exc_info=True)
                 if is_file:
                     nxt += period
                     delay = nxt - time.monotonic()

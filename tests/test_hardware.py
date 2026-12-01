@@ -157,6 +157,7 @@ def test_custom_sensors_and_cameras_join_the_project_library():
     assert {'lidar', 'camera_module', 'lens'} <= kinds
 
 
+@pytest.mark.slow
 def test_rig_hardware_drives_the_studies_and_comes_off_cleanly():
     from vantage.core import clock_tree as CT
     from vantage.core import power as PW
@@ -220,6 +221,7 @@ def test_saved_and_loaded(tmp_path):
 from test_gui import app, win, pump, settle  # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.gui
 def test_the_dialog_builds_validates_and_adds(app, win, tmp_path):  # noqa: F811
     from vantage.ui.dialogs.hardware_dialog import HardwareDialog
     p = _rig()
@@ -260,6 +262,7 @@ def test_the_dialog_builds_validates_and_adds(app, win, tmp_path):  # noqa: F811
     d.close()
 
 
+@pytest.mark.gui
 def test_the_library_panel_lists_custom_hardware(app, win):  # noqa: F811
     from vantage.ui.outliner import LibraryPanel, select_hardware
     p = _rig()

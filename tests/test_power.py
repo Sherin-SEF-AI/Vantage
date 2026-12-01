@@ -333,12 +333,13 @@ def test_settings_are_validated():
     assert res.settings.compute_w == 30.0 and res.row('Compute')['steady_a'] == pytest.approx(30 / 24)
 
 
-def test_issues_are_cheap(p):
+@pytest.mark.perf
+def test_issues_are_cheap(p, perf_factor):
     PW.issues(p)
     t0 = time.perf_counter()
     for _ in range(200):
         PW.issues(p)
-    assert (time.perf_counter() - t0) / 200 < 0.005
+    assert (time.perf_counter() - t0) / 200 < 0.005 * perf_factor
 
 
 # ----------------------------------------------------------------------------- output
@@ -415,6 +416,7 @@ def _row_of(table, text, col=0):
     return next(i for i in range(table.rowCount()) if table.item(i, col) and table.item(i, col).text() == text)
 
 
+@pytest.mark.gui
 def test_page_edits_undoes_adds_loads_and_exports(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from vantage.ui.workspaces.power_ws import PowerPage, C_CABLE, C_CIRCUIT, C_DROP, C_ENCL, C_FUSE

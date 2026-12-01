@@ -765,6 +765,7 @@ def test_real_model_checksum_and_forward(monkeypatch):
 
 
 # ======================================================================= evaluate_variant through the (fake) bridge
+@pytest.mark.slow
 def test_evaluate_variant_runs_the_rig_and_evaluates(tmp_path):
     """A variant driven through the bridge against the fake carla (in-process), then evaluated; a second call with
     the same rig reuses the drive. Skipped while the fake carla writes no ground truth."""
@@ -843,6 +844,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_runs_compares_shows_frames_and_undoes(app, win, recs, tmp_path, http_file):
     from vantage.ui.workspaces.detection_ws import DetectionPage
     pg = _open(win, 'detection', DetectionPage)

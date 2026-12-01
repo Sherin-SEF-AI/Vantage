@@ -5,6 +5,8 @@ import copy
 import io
 import json
 import math
+import numbers
+import os
 import time
 import uuid
 import zipfile
@@ -17,8 +19,10 @@ from .mesh import Mesh, Part, Zone
 from .sensors import SensorModel, builtin_sensor_models, KINDS as SENSOR_KINDS
 from . import credentials as _credentials
 
-FORMAT_VERSION = 1
-MAX_CAMERAS = 8
+FORMAT_VERSION = 2                 # the format's number: a newer one is refused, an older one goes through migrate()
+MAX_CAMERAS = 8                    # the default platform's camera ports, and the colour slots; a project's own limit
+                                   # is Project.max_cameras() (core.platforms: its units' ports, at most the ceiling)
+HARD_MAX_CAMERAS = 32              # no variant holds more, whatever the platforms offer (core.platforms has the same)
 FRAME_PRESETS = {
     'rear_axle': 'ISO 8855 · rear axle',
     'front_axle': 'ISO 8855 · front axle',
@@ -30,6 +34,42 @@ FRAME_PRESETS = {
 
 def new_uid() -> str:
     return uuid.uuid4().hex[:10]
+
+
+def _coerce(obj, what: str, floats=(), ints=(), heal=None) -> None:
+    """Make the numeric fields of a camera or sensor read from a file numbers: a number given as text ('1.25') is
+    converted, anything else raises ValueError naming the entity and the field, so a hand-edited value never reaches
+    the geometry as a string. heal: an object whose value replaces a field that is not finite (None: that raises
+    too)."""
+    for k in floats + ints:
+        v = getattr(obj, k)
+        t = type(v)
+        if t is float:
+            f = v
+        elif t is int:
+            f = float(v)
+        elif t is str:
+            try:
+                f = float(v.strip())
+            except ValueError:
+                f = None
+        elif isinstance(v, numbers.Real) and not isinstance(v, bool):      # numpy scalars and the like
+            f = float(v)
+        else:
+            f = None
+        if f is None:
+            raise ValueError(f'{what} {getattr(obj, "tag", "")!r}: {k} must be a number, not {v!r}')
+        if not math.isfinite(f):
+            if heal is None:
+                raise ValueError(f'{what} {getattr(obj, "tag", "")!r}: {k} must be a finite number, not {v!r}')
+            f = float(getattr(heal, k))
+        if k in ints:
+            if f != int(f):
+                raise ValueError(f'{what} {getattr(obj, "tag", "")!r}: {k} must be a whole number, not {v!r}')
+            if t is not int:
+                setattr(obj, k, int(f))
+        elif t is not float or f != v:
+            setattr(obj, k, f)
 
 
 # ---------------------------------------------------------------- entities
@@ -48,7 +88,8 @@ class Camera:
     roll: float = 0.0
     module_id: str = 'sturdecam31'
     lens_id: str = 'h05r2'
-    port: int = 0                      # GMSL port 1..8, 0 = unassigned
+    port: int = 0                      # camera port, 0 = unassigned: 1..n counted through the compute units in order
+                                       # (core.platforms.layout names its unit and deserializer)
     sync: str = 'A'
     cable_m: float = 3.0
     standoff_mm: float = 12.0
@@ -60,17 +101,34 @@ class Camera:
     route_extra_m: float = 0.0
     route_note: str = ''
     calib: dict = field(default_factory=dict)   # unit calibration (core.calib record); overrides the lens model
+    mode_id: str = ''                  # the module's sensor mode it records in (core.sensor_modes), '' = full frame
+    mode_y0_px: int = -1               # the mode window's first row on the full frame, -1 = the mode's own
 
     def pos(self):
         return np.array([self.x, self.y, self.z])
 
     def to_dict(self):
-        return asdict(self)
+        d = asdict(self)
+        for k, v in (('mode_id', ''), ('mode_y0_px', -1)):     # the full frame is written as it always was
+            if d[k] == v:
+                del d[k]
+        return d
 
     @staticmethod
     def from_dict(d):
+        """A camera from its saved fields (unknown keys are ignored). A number written as text is converted; a field
+        that is not a finite number raises ValueError naming the camera and the field."""
         known = Camera.__dataclass_fields__.keys()
-        return Camera(**{k: v for k, v in d.items() if k in known})
+        c = Camera(**{k: v for k, v in d.items() if k in known})
+        _coerce(c, 'Camera', _CAMERA_FLOATS, _CAMERA_INTS)
+        c.mode_id = c.mode_id.strip() if isinstance(c.mode_id, str) else ''
+        c.mode_y0_px = max(-1, c.mode_y0_px)
+        return c
+
+
+_CAMERA_FLOATS = ('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'cable_m', 'standoff_mm', 'route_extra_m')
+_CAMERA_INTS = ('slot', 'port', 'mode_y0_px')
+_SENSOR_FLOATS = ('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'phase_deg')
 
 
 @dataclass
@@ -102,17 +160,20 @@ class Sensor:
 
     @staticmethod
     def from_dict(d):
+        """A sensor from its saved fields (unknown keys are ignored). A number written as text is converted and a
+        number that is not finite takes the default (as before); a field that is not a number at all raises
+        ValueError naming the sensor and the field."""
         known = Sensor.__dataclass_fields__.keys()
         s = Sensor(**{k: v for k, v in d.items() if k in known})
         s.kind = s.kind if s.kind in SENSOR_KINDS else 'lidar'
-        for k in ('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'phase_deg'):
-            try:
-                v = float(getattr(s, k))
-            except (TypeError, ValueError):
-                v = float('nan')
-            setattr(s, k, v if math.isfinite(v) else getattr(Sensor(), k))
+        _coerce(s, 'Sensor', _SENSOR_FLOATS, heal=_SENSOR_DEFAULT)
         s.phase_deg %= 360.0
+        if not 0.0 <= s.phase_deg < 360.0:           # -1e-20 % 360 rounds to 360.0: keep it inside [0, 360), so that
+            s.phase_deg = 0.0                        # a saved sensor reads back the same
         return s
+
+
+_SENSOR_DEFAULT = Sensor(uid='')
 
 
 def mirror_props(src: Camera, dst: Camera, keys):
@@ -123,7 +184,8 @@ def mirror_props(src: Camera, dst: Camera, keys):
             dst.yaw = -src.yaw
         elif k == 'roll':
             dst.roll = -src.roll
-        elif k in ('x', 'z', 'pitch', 'module_id', 'lens_id', 'standoff_mm', 'bracket', 'snap_normal', 'cable_m'):
+        elif k in ('x', 'z', 'pitch', 'module_id', 'lens_id', 'standoff_mm', 'bracket', 'snap_normal', 'cable_m',
+                   'mode_id', 'mode_y0_px'):
             # not the trigger line ('sync'): partners on opposite sides are swept at different times
             setattr(dst, k, getattr(src, k))
 
@@ -273,30 +335,66 @@ class Obstacle:
 
 @dataclass
 class ECU:
+    """The rig's compute: the first unit's own figures, the platform it is (core.platforms: its deserializers,
+    Ethernet ports, power and storage) and any further units. With no platform named it is the default one, the
+    Jetson AGX Orin with 2 × 4-port GMSL2 these figures describe."""
     name: str = 'Jetson AGX Orin'
     location: str = 'Centre console, under the rear seat'
     x: float = 1.00
     y: float = 0.0
     z: float = 0.35
-    ports: int = 8
+    ports: int = 8                      # the first unit's camera ports (total_ports() counts every unit's)
     route_factor: float = 1.08          # routing slack over the Manhattan length
     service_loop_m: float = 0.25
     link_gbps: float = 6.0              # GMSL2 forward channel per camera link
     csi_gbps_per_deser: float = 10.0    # deserializer CSI-2 output: 4 lanes x 2.5 Gbps
     bpp: int = 16                       # YUV 4:2:2 output
     overhead: float = 1.10              # blanking and protocol overhead on the pixel payload
+    platform: str = ''                  # the first unit's platform id (core.platforms); '' = the default platform
+    platform_synced: str = ''           # the platform whose figures ports, link_gbps and csi_gbps_per_deser were taken
+                                        # from (Vantage sets it). Equal to `platform`: a figure that differs from the
+                                        # platform's is an edit and wins. Not equal (a hand-edited file, a field set on
+                                        # its own): the three are stale and the platform's figures apply
+    platforms: dict = field(default_factory=dict)   # the project's own platforms: id -> Platform.to_dict()
+    units: list = field(default_factory=list)       # further units: [{'name', 'platform', 'location', 'x', 'y', 'z'}]
 
     def deserializer(self, port: int) -> str:
+        """A camera port in words ('deserializer A, link 1'; with the unit's name when there are several)."""
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            return '—'
         if port <= 0:
             return '—'
-        return f"deserializer {'A' if port <= 4 else 'B'}, link {((port - 1) % 4) + 1}"
+        from . import platforms
+        return platforms.port_label(self, port)
+
+    def total_ports(self) -> int:
+        """Camera ports over every compute unit."""
+        from . import platforms
+        return platforms.total_ports(self)
 
     def to_dict(self):
         return asdict(self)
 
     @staticmethod
     def from_dict(d):
-        return ECU(**{k: v for k, v in d.items() if k in ECU.__dataclass_fields__})
+        """The record from its saved fields (unknown keys are ignored). A record whose platform is not the one its
+        figures were taken from (platform_synced: a hand-edited file names a platform and leaves the rest) takes ports,
+        link_gbps and csi_gbps_per_deser from the platform, and its name when the record has none."""
+        d = d if isinstance(d, dict) else {}
+        e = ECU(**{k: v for k, v in d.items() if k in ECU.__dataclass_fields__})
+        e.platform = e.platform.strip() if isinstance(e.platform, str) else ''
+        e.platform_synced = e.platform_synced.strip() if isinstance(e.platform_synced, str) else ''
+        e.platforms = {str(k): v for k, v in e.platforms.items() if isinstance(v, dict)} \
+            if isinstance(e.platforms, dict) else {}
+        e.units = [dict(u) for u in e.units if isinstance(u, dict)] if isinstance(e.units, (list, tuple)) else []
+        if e.platform != e.platform_synced:
+            from . import platforms
+            if platforms.find(e, e.platform) is not None:      # (an unknown id stays as it is: the study reports it)
+                platforms.sync_record(e, ('ports', 'link_gbps', 'csi_gbps_per_deser') + (() if 'name' in d else
+                                                                                         ('name',)))
+        return e
 
 
 @dataclass
@@ -321,6 +419,7 @@ class AnalysisSettings:
     recording: dict = field(default_factory=dict)     # recording budget (core.recording)
     gnss: dict = field(default_factory=dict)          # GNSS and IMU study (core.gnss)
     power: dict = field(default_factory=dict)         # power budget (core.power)
+    compute_links: dict = field(default_factory=dict)  # compute and links (core.platforms.ComputeLinksSettings)
     exposure: dict = field(default_factory=dict)      # sun glare and dirt exposure (core.exposure)
     brackets: dict = field(default_factory=dict)      # mount bracket generator (core.brackets)
     dataset: dict = field(default_factory=dict)       # synthetic sample dataset (core.dataset)
@@ -372,6 +471,12 @@ class AnalysisSettings:
     thermal_intrinsics: dict = field(default_factory=dict)  # focal drift per °C from temperature sweeps (core.thermal_intrinsics)
     sotif: dict = field(default_factory=dict)         # ISO 21448 triggering conditions and the ODD bound (core.sotif)
     cleaning: dict = field(default_factory=dict)      # washer nozzles, air knives, heaters on the rig (core.cleaning)
+    resolution: dict = field(default_factory=dict)    # effective resolution: ground slant and MTF (core.resolution)
+    motion: dict = field(default_factory=dict)        # motion blur and rolling shutter (core.motion_blur)
+    lidar_patterns: dict = field(default_factory=dict)  # lidar scan patterns: points on a target (core.lidar_patterns)
+    traffic: dict = field(default_factory=dict)       # traffic occlusion: neighbours as occluders (core.traffic_occlusion)
+    stitch360: dict = field(default_factory=dict)     # the 360 video stitch: horizon, sphere, seams (core.stitch360)
+    mast360: dict = field(default_factory=dict)       # the 360 camera on its mast: height, hidden ground (core.mast360)
     copilot: dict = field(default_factory=dict)       # the Copilot's approval records: {'plans': [record, ...]}
                                                       # (vantage.assistant.copilot; an audit trail: undo keeps it)
     assistant_log: list = field(default_factory=list)  # the design log: decisions, rejected ideas, constraints,
@@ -571,7 +676,13 @@ class Project:
         return None
 
     def module_for(self, cam: Camera) -> Module:
-        return self.modules.get(cam.module_id) or next(iter(self.modules.values()))
+        """The camera's module as it records: in its sensor mode (a crop or binned view, core.sensor_modes) when it
+        has one, else the library module."""
+        m = self.modules.get(cam.module_id) or next(iter(self.modules.values()))
+        if getattr(cam, 'mode_id', ''):
+            from .sensor_modes import apply
+            return apply(m, cam.mode_id, getattr(cam, 'mode_y0_px', -1))
+        return m
 
     def lens_for(self, cam: Camera) -> Lens:
         """The lens model in use: the camera's own unit calibration when it has one, else the library lens."""
@@ -583,6 +694,12 @@ class Project:
 
     def nominal_lens_for(self, cam: Camera) -> Lens:
         return self.lenses.get(cam.lens_id) or next(iter(self.lenses.values()))
+
+    def max_cameras(self) -> int:
+        """The most cameras a variant holds: the camera ports of the compute units (core.platforms), never more than
+        HARD_MAX_CAMERAS. 8 for a project on the default platform."""
+        from . import platforms
+        return platforms.max_cameras(self)
 
     def sensor_model_for(self, s: Sensor) -> SensorModel:
         """The sensor's library model; a missing one falls back to the first of the same kind."""
@@ -795,7 +912,7 @@ class Project:
             data = json.loads(z.read('project.json').decode('utf-8'))
             mesh_bytes = z.read('mesh.npz') if 'mesh.npz' in names else None
             thumb = z.read('thumb.png') if 'thumb.png' in names else b''
-        if data.get('format') != 'vantage':
+        if not isinstance(data, dict) or data.get('format') != 'vantage':
             raise ValueError('Not a Vantage project.')
         arrays = None
         if mesh_bytes:
@@ -807,8 +924,18 @@ class Project:
     def from_data(data: dict, mesh: dict | None = None, thumb: bytes = b'', path: str = '') -> 'Project':
         """A project from project.json's content (as to_json writes it), the mesh arrays (vertices, faces, face_part,
         face_zone, as mesh.npz holds them; None: no body) and the thumbnail: what load does after reading the file."""
-        if data.get('format') != 'vantage':
+        if not isinstance(data, dict) or data.get('format') != 'vantage':
             raise ValueError('Not a Vantage project.')
+        check_shape(data)
+        data = migrate(data)
+        try:
+            return Project._from_checked(data, mesh, thumb, path)
+        except (AttributeError, TypeError, KeyError, IndexError) as e:
+            # a part deeper than check_shape looks (a hand-edited or damaged file): say so, never a traceback
+            raise ValueError(f'project.json is damaged: {type(e).__name__}: {e}') from e
+
+    @staticmethod
+    def _from_checked(data: dict, mesh, thumb: bytes, path: str) -> 'Project':
         p = Project()
         p.path = path
         p.name = data.get('name', 'untitled')
@@ -860,6 +987,104 @@ class Project:
                                  f'{"s" if len(tags) == 1 else ""} the {new}. Check its figures against your unit.')
         p.thumb_png = thumb
         return p
+
+
+# ---------------------------------------------------------------- the document's shape
+_OBJECTS = ('vehicle', 'roi', 'analysis', 'target_settings', 'ecu', 'photos')        # an object when present
+_OBJECTS_OR_NULL = ('modules', 'lenses', 'sensor_models', 'streams')                 # (null reads as empty)
+_LISTS = ('variants', 'targets', 'obstacles', 'rig', 'log')
+
+
+def _kind(v) -> str:
+    return {dict: 'an object', list: 'a list', str: 'text', bool: 'true/false', type(None): 'null'}.get(
+        type(v), 'a number' if isinstance(v, (int, float)) else type(v).__name__)
+
+
+def check_shape(data: dict) -> None:
+    """Raise ValueError naming the first part of project.json that has the wrong shape (a list where an object
+    belongs, text where a list does), so a hand-edited or damaged file is refused with what to fix rather than with
+    an AttributeError from deep inside. Missing parts are fine (they take their defaults)."""
+    def need(value, kind, where):
+        if not isinstance(value, kind):
+            raise ValueError(f'project.json: {where} must be {"an object" if kind is dict else "a list"}, '
+                             f'not {_kind(value)}')
+    for k in _OBJECTS:
+        if k in data:
+            need(data[k], dict, k)
+    for k in _OBJECTS_OR_NULL:
+        if data.get(k) is not None:
+            need(data[k], dict, k)
+            for name, entry in data[k].items():
+                if k != 'streams':
+                    need(entry, dict, f'{k}.{name}')
+    for k in _LISTS:
+        if k in data:
+            need(data[k], list, k)
+    for k in ('targets', 'obstacles', 'rig'):
+        for i, entry in enumerate(data.get(k, [])):
+            need(entry, dict, f'{k}[{i}]')
+    for i, v in enumerate(data.get('variants', [])):
+        need(v, dict, f'variants[{i}]')
+        for k in ('cameras', 'sensors'):
+            if k in v:
+                need(v[k], list, f'variants[{i}].{k}')
+                for j, entry in enumerate(v[k]):
+                    need(entry, dict, f'variants[{i}].{k}[{j}]')
+        if 'seams' in v:
+            need(v['seams'], dict, f'variants[{i}].seams')
+    veh = data.get('vehicle', {})
+    for k in ('parts', 'zones'):
+        if k in veh:
+            need(veh[k], list, f'vehicle.{k}')
+    for k in ('landmarks', 'wheel_centres', 'spec'):
+        if k in veh:
+            need(veh[k], dict, f'vehicle.{k}')
+    if 'frames' in data.get('photos', {}):
+        need(data['photos']['frames'], list, 'photos.frames')
+
+
+# ---------------------------------------------------------------- format versions
+def format_version(data: dict) -> int:
+    """The format number a project.json states (1 when it states none or something that is not a number: the first
+    format had no reader for it)."""
+    v = data.get('version', 1)
+    if isinstance(v, bool):
+        return 1
+    try:
+        return max(1, int(float(v)))
+    except (TypeError, ValueError, OverflowError):
+        return 1
+
+
+def _v1_to_v2(data: dict) -> dict:
+    """Format 2: the compute record ('ecu') names its platform and may hold the project's own platforms and further
+    units; a camera's port counts through the units in order. A format 1 record is the first unit on the default
+    platform with its own figures, which is what format 1 meant, so nothing a format 1 file reports changes (except
+    that its `ports` now count: format 1 always laid out 8 ports on two deserializers whatever it said)."""
+    ecu = dict(data['ecu']) if isinstance(data.get('ecu'), dict) else {}
+    ecu.setdefault('platform', '')
+    ecu.setdefault('platform_synced', ecu['platform'] if isinstance(ecu['platform'], str) else '')
+    ecu.setdefault('platforms', {})
+    ecu.setdefault('units', [])
+    return dict(data, ecu=ecu)
+
+
+# format n -> the function that makes its document a format n + 1 document (never changing the one it is given)
+MIGRATIONS = {1: _v1_to_v2}
+
+
+def migrate(data: dict) -> dict:
+    """project.json's content brought to this version's format: an older document goes through MIGRATIONS one format
+    at a time (a copy: the given one is not changed), the current one is returned as it is, and a newer one raises
+    ValueError saying so, rather than being half read."""
+    ver = format_version(data)
+    if ver > FORMAT_VERSION:
+        raise ValueError(f'This project was written by a newer Vantage (project format {ver}; this version reads up '
+                         f'to format {FORMAT_VERSION}): update Vantage to open it.')
+    while ver < FORMAT_VERSION:
+        data = dict(MIGRATIONS[ver](data), version=ver + 1)
+        ver += 1
+    return data
 
 
 def _refresh_builtin_models(p) -> list[str]:

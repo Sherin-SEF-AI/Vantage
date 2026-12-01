@@ -64,13 +64,15 @@ def page_modules(root: str = ROOT) -> list[str]:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PAGE_CLASSES'
                                                 for t in node.targets):
             table = ast.literal_eval(node.value)
-            return [f'vantage.ui.workspaces.{mod}' for mod, _ in table.values()] + _pages17(root)
+            return ([f'vantage.ui.workspaces.{mod}' for mod, _ in table.values()] + _pages17(root)
+                    + _pages17(root, 'pages18.py') + _pages17(root, 'pages19.py'))
     raise ValueError('no PAGE_CLASSES table in vantage/ui/mainwindow.py')
 
 
-def _pages17(root: str) -> list[str]:
-    """Round 17's pages, which mainwindow adds from vantage/ui/pages17.py's PAGES table (read the same way)."""
-    path = os.path.join(root, 'vantage', 'ui', 'pages17.py')
+def _pages17(root: str, name: str = 'pages17.py') -> list[str]:
+    """Round 17's pages, which mainwindow adds from vantage/ui/pages17.py's PAGES table (read the same way); round
+    18's from pages18.py, the same table."""
+    path = os.path.join(root, 'vantage', 'ui', name)
     with open(path, encoding='utf-8') as fh:
         tree = ast.parse(fh.read(), path)
     for node in tree.body:
@@ -80,7 +82,7 @@ def _pages17(root: str) -> list[str]:
                 kw = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
                 out.append(f'vantage.ui.workspaces.{kw["module"]}')
             return out
-    raise ValueError('no PAGES table in vantage/ui/pages17.py')
+    raise ValueError(f'no PAGES table in vantage/ui/{name}')
 
 
 _LICENCE = re.compile(r'(LICEN[CS]E|COPYING|NOTICE)', re.I)

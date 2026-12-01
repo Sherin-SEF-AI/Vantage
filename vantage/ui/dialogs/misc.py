@@ -77,8 +77,14 @@ class PreferencesDialog(VDialog):
         self.assistant = AssistantPrefs(self.settings)
         self.assistant.setObjectName('panel')
         self.tabs.addTab(self.assistant, 'Assistant')
+        from ..mcp_consent_prefs import McpConsentPrefs
+        self.mcp_consent = McpConsentPrefs()                 # what Claude may use through the MCP server
+        self.mcp_consent.setObjectName('panel')
+        self.tabs.addTab(self.mcp_consent, 'Claude (MCP)')
         if tab == 'assistant':
             self.tabs.setCurrentWidget(self.assistant)
+        elif tab == 'mcp':
+            self.tabs.setCurrentWidget(self.mcp_consent)
         outer.addWidget(self.tabs)
         g = QGridLayout(general)
         g.setContentsMargins(14, 12, 14, 12)
@@ -183,6 +189,7 @@ class PreferencesDialog(VDialog):
             if proj.analysis.live != self.live.isChecked():
                 w.actions_by_id['live'].setChecked(self.live.isChecked())
         self.assistant.apply()
+        self.mcp_consent.apply()
         if self.ctx is not None and getattr(self.ctx, 'assistant', None) is not None:
             self.ctx.assistant.reload()
         self.accept()
@@ -284,7 +291,7 @@ class SpecDialog(VDialog):
                 v = parse_number(self.t.item(i, 2).text(), 'length')
                 if v > 0:
                     spec[k] = round(v, 4)
-            except Exception:
+            except (ValueError, TypeError, AttributeError):     # an empty or unreadable cell: that figure is not set
                 pass
         self.ctx.store.edit('vehicle', lambda p: setattr(p.vehicle, 'spec', spec), 'Edited vehicle spec')
         self.accept()

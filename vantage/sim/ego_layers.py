@@ -144,6 +144,16 @@ def lens_unproject(lens: dict, u, v):
     f = float(lens['f_px'])
     x = (us - float(lens['cx'])) / f
     y = (vs - float(lens['cy'])) / (f * float(lens.get('aspect', 1.0)))
+    from ..core.groundtruth import lens_radtan, radtan_undistort
+    rt = lens_radtan(lens)
+    if rt is not None:
+        # a rectilinear lens with radial and tangential terms: the iterative inverse (core.groundtruth's numpy-only
+        # copy of core.lens's, which the bridge ships); a pixel no ray reaches is outside the field
+        xn, yn, found = radtan_undistort(x, y, rt)
+        d = np.stack([xn, yn, np.ones_like(xn)], 1)
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        th = np.arctan(np.hypot(xn, yn))
+        return d, th, found & (th <= math.radians(float(lens['max_theta_deg']))) & (th < math.radians(89.9))
     r = np.hypot(x, y)
     th = theta_of_r(r, lens['projection'], lens.get('kb', (0, 0, 0, 0)))
     s = np.where(r > 1e-12, np.sin(th) / np.where(r > 1e-12, r, 1.0), 0.0)

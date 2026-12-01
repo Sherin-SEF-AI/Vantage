@@ -263,7 +263,11 @@ class Ros2Source:
             try:
                 cb(img, t)
             except Exception:                         # noqa: BLE001 - a statistics hook never stops the stream
-                pass
+                if not getattr(self, '_cb_failed', False):              # (said once, not per frame)
+                    self._cb_failed = True
+                    import logging
+                    logging.getLogger(__name__).warning('a frame callback failed; the stream keeps running',
+                                                        exc_info=True)
 
     def _run(self, stop):
         try:

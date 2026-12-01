@@ -390,6 +390,7 @@ def knock(tmp_path_factory):
             'st': st, 'base': base}
 
 
+@pytest.mark.slow
 def test_the_knock_is_found_with_its_time_size_and_the_clean_poses(knock):
     res = knock['res']
     t_step = knock['starts'][1]
@@ -424,6 +425,7 @@ def test_the_knock_is_found_with_its_time_size_and_the_clean_poses(knock):
     assert knock['seconds'] < 90
 
 
+@pytest.mark.slow
 def test_the_corrected_variant_takes_the_final_segment(knock):
     res, p = knock['res'], knock['p']
     v = OC.corrected_variant(p, res)
@@ -436,6 +438,7 @@ def test_the_corrected_variant_takes_the_final_segment(knock):
         assert (c.yaw, c.pitch, c.roll) == pytest.approx((c0.yaw, c0.pitch, c0.roll), abs=1e-6)
 
 
+@pytest.mark.slow
 def test_the_nuscenes_export_has_a_row_per_segment_and_leaves_the_input_alone(knock, tmp_path):
     res = knock['res']
     ver_in = os.path.join(knock['path'], DS.VERSION)
@@ -479,6 +482,7 @@ def test_the_nuscenes_export_has_a_row_per_segment_and_leaves_the_input_alone(kn
     assert DL.open_log(info['path']).counts == DL.open_log(knock['path']).counts
 
 
+@pytest.mark.slow
 def test_the_tf_sidecar_follows_the_segments(knock, tmp_path):
     res = knock['res']
     out = OC.export_tf_bag(res, knock['p'], str(tmp_path / 'tf'))
@@ -508,6 +512,7 @@ def test_the_tf_sidecar_follows_the_segments(knock, tmp_path):
     assert len(near) == 2 and near[1, 1] - near[0, 1] > 0.4                  # a jump 1 ms wide
 
 
+@pytest.mark.slow
 def test_documents_files_and_determinism(knock, tmp_path):
     res = knock['res']
     doc = OC.to_doc(res, knock['p'])
@@ -537,6 +542,7 @@ def test_documents_files_and_determinism(knock, tmp_path):
     assert again.series['QR']['est'] == res.series['QR']['est'] and again.events[0]['t_s'] == res.events[0]['t_s']
 
 
+@pytest.mark.slow
 def test_batch_cancel_and_errors(knock, tmp_path):
     p = knock['p']
     st = OC.OnlineCalibSettings(window_s=4.0, stride_s=4.0, frames_per_window=4, outline=False)
@@ -571,15 +577,18 @@ def flex(tmp_path_factory):
     return {'res': OC.run(p, eng, st, path=path), 'p': p}
 
 
+@pytest.mark.slow
 def test_flex_with_speed_is_found_and_not_taken_for_knocks(flex):
     res = flex['res']
     fx = [e for e in res.events if e['kind'] == 'flex']
     pf = [e for e in fx if e['axes'] == ['pitch']]
     assert len(pf) == 1 and pf[0]['sensor'] == 'F' and pf[0]['covariate'] == 'speed'
     # the OS1-128's 42.4° vertical field covers little of the mirror camera MR's view: its yaw estimate drifts with
-    # speed (0.02° per m/s, ±0.12°) and is reported as a flex; a known limit, smaller than F's real one
+    # speed (0.02-0.03° per m/s, ±0.12-0.15°) and is reported as a flex; a known limit, smaller than F's real one
+    # (its size hangs on a few texels of the body's silhouette in the cube maps: 0.15° with the depth buffer's
+    # outline, 0.12° with the painter's or with none)
     extra = [e for e in fx if e not in pf]
-    assert all(e['sensor'] in ('ML', 'MR') and e['axes'] == ['yaw'] and e['amplitude'] < 0.75 * pf[0]['amplitude']
+    assert all(e['sensor'] in ('ML', 'MR') and e['axes'] == ['yaw'] and e['amplitude'] < 0.9 * pf[0]['amplitude']
                for e in extra), [(e['sensor'], e['axes'], e['amplitude']) for e in fx]
     fx = pf
     assert fx[0]['slope'] == pytest.approx(FLEX_K, abs=0.012)
@@ -600,6 +609,8 @@ def test_flex_with_speed_is_found_and_not_taken_for_knocks(flex):
 from test_gui import app, win, pump  # noqa: E402,F401 (fixtures)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_runs_shows_applies_undoes_and_exports(app, win, knock, tmp_path):
     from vantage.ui.workspaces.online_calib_ws import OnlineCalibPage
     p, _ = make_project()

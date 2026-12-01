@@ -4,7 +4,6 @@ driving speed. The plan is cheap: it is worked out again on every edit while the
 from __future__ import annotations
 
 import math
-import traceback
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor, QFont
@@ -13,6 +12,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLay
 
 from ...core import timing as TM
 from ...core.mathutil import parse_number
+from ..pagebase import SyncPage
 from ..theme import STATUS, THEME, mono
 from ..timingview import TimingDial
 from ..widgets import ROW_H, ScrubSpinBox, StatusLine, button, hline, label
@@ -83,20 +83,38 @@ def _f(v, dp=1):
     return '—' if v is None or not math.isfinite(v) else f'{v:.{dp}f}'
 
 
-class TimingPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.res: TM.TimingResult | None = None
+class TimingPage(SyncPage):
+    """The sync and timing plan (core.timing), worked out on the spot after every edit while the page shows
+    (ui.pagebase.SyncPage). `res` is the plan (the base's `result`)."""
+    title = 'Sync and timing'
+    subtitle = 'cameras against the lidar'
+    blurb = ('Every camera should expose its image while the spinning lidar sweeps across its view. Cameras on one '
+             'trigger line fire together; a rolling shutter reads its rows over the readout, so the middle row is '
+             'aimed at the sweep. Enter your sensor\'s readout and exposure.')
+    depends = None              # the cameras, the lidars, their models, the ECU, the body and the frame of reference
+    settings_key = 'timing'
+    auto_delay_ms = 30          # after an edit made in one of the tables has been committed (see _on_maybe_stale)
+    export_tip = 'The plan as JSON (in the project\'s frame and units) and the dial as PNG'
+    export_caption = 'Export the sync and timing plan into'
+    exported_text = 'Exported the sync and timing plan to {folder}'
+    side_min_width = 280
+    split_sizes = (300, 680, 720)
+
+    def init_state(self):
         self.proposing = False             # the suggested trigger letters are shown in the table
-        self._dirty = True
-        self._syncing = False
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+        self.fields = {}
+
+    @property
+    def res(self):
+        """The plan shown (the page guide and the tests read it under this name)."""
+        return self.result
+
+    @property
+    def _dirty(self) -> bool:
+        """Nothing worked out yet, or what is held is older than the project (worked out when the page shows)."""
+        return self.result is None or self.is_stale()
+
+    def build_main(self):
         # ---------------- centre: the dial
         cw = QWidget()
         cw.setObjectName('panel')
@@ -106,11 +124,10 @@ class TimingPage(QWidget):
         self.head = label('', ink2=True, wrap=True)
         cl.addWidget(self.head)
         self.dial = TimingDial()
+        self.dial.setMinimumSize(max(self.dial.minimumWidth(), 300), max(self.dial.minimumHeight(), 300))
         cl.addWidget(self.dial, 1)
-        split.addWidget(cw)
-        # ---------------- right: cameras, groups, lidars, what needs attention
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.setHandleWidth(2)
+        # ---------------- right: cameras, groups, lidars, what needs attention, in one column that scrolls as a
+        # whole in a small window (the notes are as tall as their text needs)
         tw = QWidget()
         tw.setObjectName('panel')
         tl = QVBoxLayout(tw)
@@ -121,11 +138,12 @@ class TimingPage(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked |
                                    QAbstractItemView.EditTrigger.EditKeyPressed)
         self.table.itemChanged.connect(self._cam_edited)
+        self.table.setMinimumHeight(ROW_H * 8)
         tl.addWidget(self.table, 1)
         row = QHBoxLayout()
         self.b_suggest = button('Suggest groups', None, 'sync', 'Split the cameras over the trigger lines so the worst '
                                                                'misalignment is smallest')
-        self.b_suggest.clicked.connect(lambda: self.set_proposing(not self.proposing))
+        self.b_suggest.clicked.connect(self._toggle_proposing)
         self.b_apply = button('Apply', 'primary', None, 'Set the cameras\' sync groups to the suggested lines (one '
                                                         'undo step)')
         self.b_apply.clicked.connect(self.apply_groups)
@@ -135,12 +153,8 @@ class TimingPage(QWidget):
         tl.addLayout(row)
         self.proposal = label('', small=True, wrap=True)
         tl.addWidget(self.proposal)
-        right.addWidget(tw)
-        lw = QWidget()
-        lw.setObjectName('panel')
-        ll = QVBoxLayout(lw)
-        ll.setContentsMargins(8, 6, 8, 6)
-        ll.setSpacing(4)
+        ll = tl
+        ll.addSpacing(6)
         ll.addWidget(label('Spinning lidars', bold=True))
         self.lidars = _table(LIDAR_COLS)
         self.lidars.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked |
@@ -159,39 +173,14 @@ class TimingPage(QWidget):
         self.notes_box = QVBoxLayout()
         self.notes_box.setSpacing(3)
         ll.addLayout(self.notes_box)
-        ll.addStretch(1)
-        right.addWidget(lw)
-        right.setSizes([520, 380])
-        split.addWidget(right)
-        split.setSizes([300, 680, 720])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(30)
-        self.timer.timeout.connect(self.recompute)
-        ctx.store.changed.connect(self._changed)
-        ctx.store.project_replaced.connect(self._replaced)
-        self.recompute()
+        return [cw, tw]
 
     # ------------------------------------------------------------------ settings panel
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
-        w.setMinimumWidth(280)
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Sync and timing'))
-        top.addStretch(1)
-        top.addWidget(label('cameras against the lidar', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Every camera should expose its image while the spinning lidar sweeps across its view. '
-                           'Cameras on one trigger line fire together; a rolling shutter reads its rows over the '
-                           'readout, so the middle row is aimed at the sweep. Enter your sensor\'s readout and '
-                           'exposure.', muted=True, small=True, wrap=True))
-        ll.addSpacing(4)
         grid = QGridLayout()
         grid.setVerticalSpacing(2)
         grid.setHorizontalSpacing(6)
@@ -201,9 +190,8 @@ class TimingPage(QWidget):
         grid.addWidget(a, 0, 0)
         self.ref = QComboBox()
         self.ref.setToolTip('The spinning lidar the cameras follow')
-        self.ref.activated.connect(lambda i: self.set_option('lidar_uid', self.ref.itemData(i) or ''))
+        self.ref.activated.connect(self._ref_picked)
         grid.addWidget(self.ref, 0, 1, 1, 2)
-        self.fields = {}
         for i, (key, text, kind, dec, unit, step, tip) in enumerate(FIELDS, 1):
             a = label(text, ink2=True)
             a.setFixedWidth(84)
@@ -217,17 +205,13 @@ class TimingPage(QWidget):
         ll.addSpacing(6)
         self.figures = label('', small=True, wrap=True, ink2=True)
         ll.addWidget(self.figures)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The plan as JSON (in the project\'s frame and units) and '
-                                                          'the dial as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        return w
+        lay.addWidget(w)
+
+    def _ref_picked(self, i):
+        self.set_option('lidar_uid', self.ref.itemData(i) or '')
+
+    def _toggle_proposing(self, *_):
+        self.set_proposing(not self.proposing)
 
     @property
     def settings(self) -> TM.TimingSettings:
@@ -235,6 +219,8 @@ class TimingPage(QWidget):
 
     def set_option(self, key, value) -> bool:
         """Change one setting, saved with the project as one undo step; False when nothing changes."""
+        if self._syncing:
+            return False
         st = self.settings
         old = st.to_dict()
         setattr(st, key, value)
@@ -245,15 +231,15 @@ class TimingPage(QWidget):
         name = next((f[1].lower() for f in FIELDS if f[0] == key), 'reference lidar')
         shown = new[key] if key != 'lidar_uid' else (self.ref.currentText() if value else 'first spinning lidar')
 
-        def fn(p):
-            p.analysis.timing = new
-        self.ctx.store.edit('analysis', fn, f'Sync and timing · {name} {shown:g}' if isinstance(shown, float)
-                            else f'Sync and timing · {name} {shown}')
-        return True
+        return self.edit_settings(new, f'Sync and timing · {name} {shown:g}' if isinstance(shown, float)
+                                  else f'Sync and timing · {name} {shown}')
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for key, f in self.fields.items():
                 f.set_value(float(getattr(st, key)))
@@ -271,48 +257,37 @@ class TimingPage(QWidget):
             if self.ref.currentIndex() != i:
                 self.ref.setCurrentIndex(i)
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ state
-    def _changed(self, *_):
-        self._dirty = True
-        if self.isVisible():
-            self.timer.start()
+    def _on_maybe_stale(self):
+        """Not on the spot but a moment later: the edit may come from a cell of one of the tables, which is still
+        being committed, and working the plan out fills those tables again."""
+        self.refresh_status()
+        self.timer.start()
 
-    def _replaced(self, *_):
+    def _project_replaced(self, *_):
         self.proposing = False
-        self._changed()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.timer.start()
-
-    def activate(self):
-        if self._dirty:
-            self.recompute()
+        super()._project_replaced(*_)
 
     def recompute(self):
+        """Work the plan out now."""
         self.timer.stop()
-        self._dirty = False
-        try:
-            self.res = TM.plan(self.ctx.store.project)
-            self.status.setText(f'Worked out in {self.res.metrics["seconds"] * 1000:.0f} ms')
-        except Exception as e:                 # keep the last plan on the page; say what went wrong
-            self.status.setText(f'Failed: {type(e).__name__}: {e}')
-            traceback.print_exc()
-        self._sync_fields()
-        self.refresh()
+        self.run()
+
+    def compute(self, project, engine, progress, cancel):
+        return TM.plan(project)
+
+    def describe(self, res):
+        return f'Worked out in {res.metrics["seconds"] * 1000:.0f} ms'
 
     def set_proposing(self, on: bool):
         self.proposing = bool(on) and self.res is not None and self.res.lidar is not None
         self.refresh()
 
     # ------------------------------------------------------------------ the views
-    def refresh(self):
-        res = self.res
+    def show_result(self, res):
         self.dial.set_result(res)
-        self.b_export.setEnabled(res is not None)
         if res is None:
             return
         st, m, lid = res.settings, res.metrics, res.lidar
@@ -340,7 +315,7 @@ class TimingPage(QWidget):
         res = self.res
         sug = res.suggestion['letters'] if self.proposing else {}
         t = self.table
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             t.setRowCount(len(res.cams))
             for r, c in enumerate(res.cams):
@@ -384,7 +359,7 @@ class TimingPage(QWidget):
                 t.item(r, 9).setToolTip(f'{c["skew_px"]:.1f} px at worst, {c["skew_centre_px"]:.1f} px at the image '
                                         f'centre')
         finally:
-            self._syncing = False
+            self._syncing = was
         # the suggestion
         lid = res.lidar
         self.b_suggest.setEnabled(lid is not None and bool(res.suggestion['letters']))
@@ -416,7 +391,7 @@ class TimingPage(QWidget):
             rows.append((lid.uid, f'{lid.tag} · reference', lid.rate_hz, lid.rotation, lid.phase_deg, None, None, None))
             rows += [(d['uid'], d['tag'], d['rate_hz'], d['rotation'], d['phase_deg'], d['suggested_phase_deg'],
                       d['misalign_ms'], d['after_ms']) for d in res.lidars]
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             t.setRowCount(len(rows))
             for r, (uid, tag, hz, turns, ph, sug, now, after) in enumerate(rows):
@@ -436,7 +411,7 @@ class TimingPage(QWidget):
                 t.setItem(r, 5, _num(_f(now)))
                 t.setItem(r, 6, _num(_f(after)))
         finally:
-            self._syncing = False
+            self._syncing = was
         t.setFixedHeight(ROW_H * (max(len(rows), 1) + 1) + 6)
         self.b_phases.setEnabled(any(abs(((d['suggested_phase_deg'] - d['phase_deg']) + 180) % 360 - 180) > 0.01
                                      for d in res.lidars))
@@ -524,17 +499,9 @@ class TimingPage(QWidget):
         return True
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        if self.res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the sync and timing plan into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(TM.export(self.res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the sync and timing plan to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(TM.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
 
 def _warn_icon():

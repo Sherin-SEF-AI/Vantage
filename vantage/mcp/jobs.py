@@ -7,6 +7,7 @@ with a cancel event that cancel_job sets: a batch run's process is stopped at on
 Jobs live as long as the MCP server; a finished job keeps its result until the server stops (the last MAX_KEPT)."""
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import itertools
@@ -94,8 +95,8 @@ class Jobs:
             if self.on_done is not None:
                 try:
                     self.on_done(job)
-                except Exception:                   # noqa: BLE001
-                    pass
+                except Exception:                   # noqa: BLE001 — a listener's error must not lose the job's result
+                    logging.getLogger(__name__).debug('the job listener failed for %s', job.id, exc_info=True)
 
     def start(self, tool, args=None, label='') -> dict:
         job = Job(tool, args, label)
@@ -135,8 +136,8 @@ class Jobs:
             if self.on_done is not None:
                 try:
                     self.on_done(job)
-                except Exception:                   # noqa: BLE001
-                    pass
+                except Exception:                   # noqa: BLE001 — a listener's error must not lose the job's result
+                    logging.getLogger(__name__).debug('the job listener failed for %s', job.id, exc_info=True)
         return {**job.summary(), 'note': 'cancelling' if job.state == 'running' else 'cancelled before it started'}
 
     def list(self) -> list:

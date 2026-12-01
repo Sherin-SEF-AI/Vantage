@@ -10,6 +10,11 @@ principal point r (pixels at the sensor's full resolution), sampled over the ima
 symmetric projection Vantage models (rectilinear, equidistant, equisolid, stereographic, orthographic, Kannala-Brandt)
 is such a table, so one form serves them all; a stream at another resolution is scaled to it. Linear interpolation
 between 256 samples of a smooth r(theta) is exact to well under 0.01 px.
+
+A rectilinear lens with OpenCV's radial terms (k1, k2, k3) is still such a table (its r(theta) includes them). Its
+tangential terms (p1, p2) are not a function of theta: the table then carries them as 'tangential': [p1, p2], and
+they are added after the radial table (project) or removed before it by fixed-point iteration (unproject). A lens
+without them has no such key, and its file reads as it always did.
 """
 from __future__ import annotations
 
@@ -80,6 +85,16 @@ class RadialLens:
         self.theta, self.r = th, r
         self.max_theta = float(d.get('max_theta', th[-1]))
         self.f_px = float(d.get('f_px', r[1] / th[1] if th[1] > 0 else 1.0))
+        tg = d.get('tangential') or (0.0, 0.0)
+        self.tangential = (float(tg[0]), float(tg[1])) if len(tg) >= 2 and (tg[0] or tg[1]) else None
+
+    def _tangential_px(self, xn, yn):
+        """The decentring shift in pixels (before the aspect) at ideal pinhole coordinates xn = X/Z, yn = Y/Z:
+        OpenCV's 2·p1·x·y + p2·(r² + 2x²) and p1·(r² + 2y²) + 2·p2·x·y, times the focal length."""
+        p1, p2 = self.tangential
+        r2 = xn * xn + yn * yn
+        return (self.f_px * (2 * p1 * xn * yn + p2 * (r2 + 2 * xn * xn)),
+                self.f_px * (p1 * (r2 + 2 * yn * yn) + 2 * p2 * xn * yn))
 
     @staticmethod
     def from_intrinsics(intr, samples: int = 256) -> dict:
@@ -89,18 +104,27 @@ class RadialLens:
         if intr.projection == 'rectilinear':
             top = min(top, math.radians(85.0))
         th = np.linspace(0.0, top, samples)
-        r = np.asarray(r_of_theta(th, intr.f_mm, intr.projection, intr.kb), float) / intr.pixel_mm
+        # (radial: a rectilinear lens's k1, k2, k3 where it has them; None otherwise, the table it always was)
+        radial = getattr(intr, 'radial', None)
+        r = np.asarray(r_of_theta(th, intr.f_mm, intr.projection, intr.kb, radial), float) / intr.pixel_mm
         keep = np.concatenate([[True], np.diff(r) > 1e-9])             # a lens whose r(theta) folds back is cut there
         bad = np.where(~keep)[0]
         n = int(bad[0]) if len(bad) else samples
-        return {'width': int(intr.width), 'height': int(intr.height), 'cx': float(intr.cx), 'cy': float(intr.cy),
-                'aspect': float(intr.aspect), 'f_px': float(intr.f_px), 'projection': intr.projection,
-                'max_theta': float(min(intr.max_theta, th[n - 1])),
-                'theta': [round(float(x), 7) for x in th[:n]], 'r_px': [round(float(x), 5) for x in r[:n]]}
+        doc = {'width': int(intr.width), 'height': int(intr.height), 'cx': float(intr.cx), 'cy': float(intr.cy),
+               'aspect': float(intr.aspect), 'f_px': float(intr.f_px), 'projection': intr.projection,
+               'max_theta': float(min(intr.max_theta, th[n - 1])),
+               'theta': [round(float(x), 7) for x in th[:n]], 'r_px': [round(float(x), 5) for x in r[:n]]}
+        rt = tuple(getattr(intr, 'radtan', ()) or ())
+        if getattr(intr, 'distorted', False) and len(rt) >= 4 and (rt[2] or rt[3]):
+            doc['tangential'] = [float(rt[2]), float(rt[3])]          # p1, p2: not a function of theta
+        return doc
 
     def to_dict(self) -> dict:
-        return {'width': self.width, 'height': self.height, 'cx': self.cx, 'cy': self.cy, 'aspect': self.aspect,
-                'f_px': self.f_px, 'max_theta': self.max_theta, 'theta': self.theta.tolist(), 'r_px': self.r.tolist()}
+        d = {'width': self.width, 'height': self.height, 'cx': self.cx, 'cy': self.cy, 'aspect': self.aspect,
+             'f_px': self.f_px, 'max_theta': self.max_theta, 'theta': self.theta.tolist(), 'r_px': self.r.tolist()}
+        if self.tangential:
+            d['tangential'] = list(self.tangential)
+        return d
 
     def scale(self, w: int, h: int) -> tuple:
         """(sx, sy): stream pixels per sensor pixel for a w x h stream."""
@@ -112,6 +136,17 @@ class RadialLens:
         sx, sy = self.scale(w or self.width, h or self.height)
         x = (np.asarray(u, float) + 0.5) / sx - self.cx
         y = ((np.asarray(v, float) + 0.5) / sy - self.cy) / self.aspect
+        if self.tangential:
+            # take the decentring shift off first: it depends on the ray, so iterate from the radial inverse (the
+            # shift is a few pixels at most, and each pass shrinks the error by about its relative size)
+            x0, y0 = x, y
+            for _ in range(12):
+                rr = np.hypot(x, y)
+                tn = np.tan(np.minimum(np.nan_to_num(np.interp(rr, self.r, self.theta, right=np.nan),
+                                                     nan=self.theta[-1]), math.radians(89.0)))
+                k = np.where(rr > 1e-12, tn / np.where(rr > 1e-12, rr, 1.0), 0.0)
+                dx, dy = self._tangential_px(x * k, y * k)
+                x, y = x0 - dx, y0 - dy
         rr = np.hypot(x, y)
         th = np.interp(rr, self.r, self.theta, right=np.nan)
         s = np.where(rr > 1e-12, np.sin(np.nan_to_num(th)) / np.where(rr > 1e-12, rr, 1.0), 0.0)
@@ -127,8 +162,14 @@ class RadialLens:
         th = np.arctan2(rho, d[..., 2])
         rr = np.interp(th, self.theta, self.r, right=np.nan)
         s = np.where(rho > 1e-12, rr / np.where(rho > 1e-12, rho, 1.0), 0.0)
-        u = (self.cx + d[..., 0] * s) * sx - 0.5
-        v = (self.cy + d[..., 1] * s * self.aspect) * sy - 0.5
+        xp, yp = d[..., 0] * s, d[..., 1] * s
+        if self.tangential:
+            front = d[..., 2] > 1e-9
+            zs = np.where(front, d[..., 2], 1.0)
+            dx, dy = self._tangential_px(np.where(front, d[..., 0] / zs, 0.0), np.where(front, d[..., 1] / zs, 0.0))
+            xp, yp = xp + dx, yp + dy
+        u = (self.cx + xp) * sx - 0.5
+        v = (self.cy + yp * self.aspect) * sy - 0.5
         W, H = (w or self.width), (h or self.height)
         ok = np.isfinite(rr) & (th <= self.max_theta) & (u >= -0.5) & (u <= W - 0.5) & (v >= -0.5) & (v <= H - 0.5)
         return u, v, ok

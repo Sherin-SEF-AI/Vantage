@@ -67,6 +67,7 @@ def test_unit_lens_scales_a_lower_resolution_calibration():
     assert any('focal length' in m for m in calib.problems(other, MOD, WIDE))
 
 
+@pytest.mark.slow
 def test_calibration_recovers_the_unit(unit):
     truth, views, r = unit
     assert r.ok, r.message
@@ -87,6 +88,7 @@ def test_calibration_recovers_the_unit(unit):
     assert [x[0] for x in rows[:4]] == ['fx px', 'fy px', 'cx px', 'cy px'] and len(rows) == 8
 
 
+@pytest.mark.slow
 def test_calibration_needs_enough_views(unit):
     _, views, _ = unit
     r = calib.calibrate(views[:3], (9, 6), 60.0, MOD, WIDE)
@@ -121,6 +123,7 @@ def _write(path, text):
     return str(path)
 
 
+@pytest.mark.slow
 def test_read_calibration_files(tmp_path, unit):
     _, _, r = unit
     rec = r.record
@@ -169,6 +172,7 @@ def test_match_records_to_cameras(sample):
     assert list(out) == [q[1].uid]
 
 
+@pytest.mark.slow
 def test_unit_calibration_is_saved_and_exported(sample, tmp_path, unit):
     p0, _ = sample
     p = copy.deepcopy(p0)

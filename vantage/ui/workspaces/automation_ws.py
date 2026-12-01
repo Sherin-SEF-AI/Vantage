@@ -9,6 +9,13 @@ duration and changed files, and the history of runs.
 A project file can never make Vantage run a command: the command is read only from CommandStore (QSettings, keyed by
 the project file's path), set on this page, shown in full and approved by the user before its first run; changing it
 withdraws the approval.
+
+Not a ui.pagebase.PageBase: the runs belong to AutomationController, which lives for the whole session (the triggers
+work before the page opens), keeps its history per project file on this computer and runs on a Qt thread of its own
+(the PDFs it writes need a thread with an event dispatcher, which a JobManager worker is not), so there is no result
+"of the design" to mark out of date. The page keeps the base's size rules (honest_size: the runs pane scrolls in a
+small window) and stores its settings as the study's own section (store.edit_study): the coverage analysis does not
+run again for them.
 """
 from __future__ import annotations
 
@@ -18,7 +25,7 @@ import time
 import traceback
 import weakref
 
-from PyQt6.QtCore import QCoreApplication, QObject, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QCoreApplication, QObject, QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QTextCursor
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
                              QHeaderView, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
@@ -26,6 +33,8 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialo
 
 from ...core import automation as AU
 from ..dialogs.base import VDialog
+from ..pagebase import scrolling
+from ..store import Section as S, is_study
 from ..theme import STATUS, THEME, mono
 from ..widgets import (fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label)
 from .recording_ws import Tile
@@ -79,7 +88,7 @@ class AutomationController(QObject):
         self._queued: str | None = None
         self.timer = QTimer(self)               # the quiet period after changes
         self.timer.setSingleShot(True)
-        self.timer.timeout.connect(lambda: self._auto('change'))
+        self.timer.timeout.connect(self._quiet_over)
         self._saved = self._saved_key()
         self._design = self._design_key()
         b = self._bridge = _Bridge()
@@ -143,9 +152,14 @@ class AutomationController(QObject):
         if clean:
             self.on_saved()
 
+    def _quiet_over(self):
+        self._auto('change')
+
     def _on_changed(self, sections):
         key = self._design_key()
-        if set(sections) <= {'analysis'} and key == self._design:
+        # the automation's own settings arrive as their study section (the page) or as the whole analysis section
+        # (the assistant, a script): either way the design key, which leaves them out, has not moved
+        if all(n == S.ANALYSIS or is_study(n) for n in map(str, sections or ())) and key == self._design:
             return                              # only the automation settings changed
         self._design = key
         st = self.settings
@@ -252,7 +266,10 @@ class AutomationController(QObject):
     def stop(self):
         """Stop the run in progress (the command and everything it started) and drop a queued one."""
         self._queued = None
-        self.timer.stop()
+        try:
+            self.timer.stop()
+        except RuntimeError:                    # the app is going: Qt has deleted the timer already
+            pass
         if self._cancel is not None:
             self._cancel.set()
 
@@ -260,8 +277,11 @@ class AutomationController(QObject):
         """Stop and wait for the run to end (the app is closing: never leave the command running)."""
         self.stop()
         th = self._thread
-        if th is not None and th.isRunning():
-            th.wait(int(wait * 1000))
+        try:
+            if th is not None and th.isRunning():
+                th.wait(int(wait * 1000))
+        except RuntimeError:                    # the thread object went with the app
+            pass
 
     # ------------------------------------------------------------------ the command
     def set_command(self, command: str, timeout_min: float | None = None) -> AU.CommandConfig | None:
@@ -376,6 +396,9 @@ FILE_COLS = ('File', 'Change', 'By')
 
 
 class AutomationPage(QWidget):
+    honest_size = True          # the main window leaves its size policy and minimum alone: the runs pane scrolls
+    SETTINGS = 'automation'     # project.analysis.automation, edited as its own study section
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -389,12 +412,16 @@ class AutomationPage(QWidget):
         self._folder_editing = False                    # the folder field holds text not yet taken
         self._dialog = None                             # the approval dialog while it is open
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
+        split = self.split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
+        self.side_scroll = self._left()
+        split.addWidget(self.side_scroll)
+        self.main = self._right()
+        split.addWidget(scrolling(self.main))   # a small window scrolls the runs, never squeezes them
+        split.setStretchFactor(1, 1)
         split.setSizes([360, 1240])
         lay.addWidget(split)
         ctx.store.changed.connect(self._on_change)
@@ -506,7 +533,9 @@ class AutomationPage(QWidget):
         self.formats = QScrollArea()
         self.formats.setWidgetResizable(True)
         self.formats.setWidget(host)
-        fit_width(self.formats)
+        # narrower than the panel's own cap: the few long format names scroll inside the list, and the panel around
+        # it then fits without a scroll bar of its own (it showed one, and cut the heading and Choose… off)
+        fit_width(self.formats, cap=380)
         self.formats.setFixedHeight(250)
         self.formats.setToolTip('The export formats to regenerate (images of the window cannot be made in the '
                                 'background)')
@@ -665,6 +694,7 @@ class AutomationPage(QWidget):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.history.itemSelectionChanged.connect(self._history_picked)
+        self.history.setMinimumSize(300, ROW_H * 6)     # honest minimums: a smaller window scrolls the pane
         hl.addWidget(self.history, 1)
         split.addWidget(hw)
         right = QSplitter(Qt.Orientation.Vertical)
@@ -680,6 +710,7 @@ class AutomationPage(QWidget):
         self.out.setMaximumBlockCount(20000)
         self.out.setFont(mono(11))
         self.out.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.out.setMinimumSize(260, 120)
         ol.addWidget(self.out, 1)
         right.addWidget(ow)
         fw = QWidget()
@@ -694,6 +725,7 @@ class AutomationPage(QWidget):
         fh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         fh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         fh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.files.setMinimumSize(260, ROW_H * 4)
         fl.addWidget(self.files, 1)
         self.notes = QWidget()
         self.notes_lay = QVBoxLayout(self.notes)
@@ -725,7 +757,7 @@ class AutomationPage(QWidget):
 
         def fn(p):
             p.analysis.automation = new
-        self.ctx.store.edit('analysis', fn, f'Automation · {text}')
+        self.ctx.store.edit_study(self.SETTINGS, fn, f'Automation · {text}')      # no coverage analysis for it
         return True
 
     def _folder_typed(self):
@@ -786,7 +818,7 @@ class AutomationPage(QWidget):
         if self.ctx.store.project.analysis.automation:
             def fn(p):
                 p.analysis.automation = {}
-            self.ctx.store.edit('analysis', fn, 'Automation · defaults')
+            self.ctx.store.edit_study(self.SETTINGS, fn, 'Automation · defaults')
 
     # ------------------------------------------------------------------ the command
     def save_command(self) -> bool:
@@ -926,6 +958,10 @@ class AutomationPage(QWidget):
         self.cmd.setPlainText('')
         self._cmd_for = None
         self._on_change()
+
+    def sizeHint(self):
+        # modest, as ui.pagebase's: the window's layout must not follow the widest hidden page
+        return QSize(960, 600)
 
     def showEvent(self, e):
         super().showEvent(e)

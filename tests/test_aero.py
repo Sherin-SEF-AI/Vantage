@@ -150,6 +150,7 @@ def test_wind_response_linear_and_zero():
     assert abs(da['move_mm'][1]) >= 10.0 / k * 1000 * 0.999
 
 
+@pytest.mark.slow
 def test_shedding_beam_and_fe_modes(res):
     p, r = res
     assert 'thermo_vib' in r.modes_source
@@ -204,6 +205,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page(app, win, tmp_path):
     from vantage.core.rig import apply_fit, fit_plan
     from vantage.ui.workspaces.aero_ws import AeroPage

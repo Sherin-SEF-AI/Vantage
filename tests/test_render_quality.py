@@ -31,6 +31,7 @@ def gl(tmp_path_factory):
     return doc
 
 
+@pytest.mark.subprocess
 def test_every_shader_compiles_and_links(gl):
     assert gl['init'], gl['error']
     assert {'mesh', 'ground', 'flat', 'bowl', 'depth', 'point', 'outline', 'probe', 'contact'} <= set(gl['programs'])
@@ -38,6 +39,7 @@ def test_every_shader_compiles_and_links(gl):
     assert gl['pixel_store'] == [4, 4]
 
 
+@pytest.mark.subprocess
 def test_tone_curve_keeps_mid_grey_and_matches_the_reference(gl):
     assert gl['tone_mid_grey'] in (127, 128, 129)            # sRGB 0.5 in, 0.5 out
     assert gl['tone_identity_err'] <= 1                      # nothing changes below the knee
@@ -46,6 +48,7 @@ def test_tone_curve_keeps_mid_grey_and_matches_the_reference(gl):
     assert gl['tone_hue_kept']                               # a bright orange stays orange
 
 
+@pytest.mark.subprocess
 def test_floor_grid_and_axes_from_the_ground_shader(gl):
     """The grid lies on the 0.5 m and 1 m marks counted from the display origin (major lines brighter), the floor in
     between is untouched, the axes are red (x) and green (y), and with the grid off nothing changes."""
@@ -64,6 +67,7 @@ def test_tone_reference_shoulder():
     assert abs(float(to_srgb(to_linear(0.3))) - 0.3) < 1e-9
 
 
+@pytest.mark.subprocess
 def test_data_colours_on_the_ground_stay_exact(gl):
     """Coverage-like ground texture and the plane colour are not tone-mapped or tinted (shadows and sky occlusion on,
     the car in the scene)."""
@@ -71,11 +75,13 @@ def test_data_colours_on_the_ground_stay_exact(gl):
     assert all(abs(v - 128) <= 1 for v in gl['plane_mid_grey'])
 
 
+@pytest.mark.subprocess
 def test_camera_light_colours_are_the_legend_formula(gl):
     assert gl['camlight_colour_n'] > 100
     assert gl['camlight_colour_err'] <= 3
 
 
+@pytest.mark.subprocess
 def test_camera_light_fades_outside_the_roi(gl):
     """Inside the analysis ROI the camera light is exactly the legend colour; well beyond ROI_FADE_M outside it, only
     a trace (ROI_FLOOR_K) is left, where without an ROI it would be nearly full strength there."""
@@ -85,6 +91,7 @@ def test_camera_light_fades_outside_the_roi(gl):
     assert gl['roi_off_far_strength'] > 0.8
 
 
+@pytest.mark.subprocess
 def test_first_frame_equals_the_second(gl):
     """A single render (Render image, a still) is already right: no texture built during the frame unbinds a map."""
     assert gl['first_frame_diff'] <= 2
@@ -103,12 +110,14 @@ def test_roi_fade_map_is_one_inside_and_zero_beyond_the_reach():
     assert roi_fade_map(np.zeros((5, 5), bool), 0, 0, 0.05) is None
 
 
+@pytest.mark.subprocess
 def test_sky_occlusion_darkens_a_crevice_not_an_open_panel(gl):
     assert gl['ao_crevice_ratio'] < 0.93                     # slab next to the wall darker than the open slab
     assert gl['noao_crevice_ratio'] > 0.97                   # ... only because of the occlusion
     assert gl['ao_open_kept'] > 0.95                         # the open slab keeps its brightness
 
 
+@pytest.mark.subprocess
 def test_point_sprites_are_depth_tested_round_and_soft(gl):
     assert gl['point_front_green']
     assert gl['point_behind_hidden']                         # behind the body: not drawn
@@ -117,12 +126,14 @@ def test_point_sprites_are_depth_tested_round_and_soft(gl):
     assert gl['point_soft_edge'] > 0                         # anti-aliased rim
 
 
+@pytest.mark.subprocess
 def test_point_sprites_off_screen_are_premultiplied(gl):
     """Stills and clips composite the off-screen layer over the page: soft rims must not overflow into odd colours."""
     assert gl['point_premultiplied_excess'] <= 1
     assert gl['point_light_bg_hue_kept']
 
 
+@pytest.mark.subprocess
 def test_outline_around_a_selected_tri_draw(gl):
     for tag in ('stencil', 'nostencil'):
         assert gl[f'outline_{tag}_rim'], tag
@@ -131,23 +142,27 @@ def test_outline_around_a_selected_tri_draw(gl):
     assert gl['stencil_left_clear']
 
 
+@pytest.mark.subprocess
 def test_fixed_function_path_draws_points_and_outlines(gl):
     if 'legacy_outline' not in gl:
         pytest.skip('no QOpenGLWidget')
     assert gl['legacy_outline'] and gl['legacy_point']
 
 
+@pytest.mark.subprocess
 def test_glass_is_dark_and_a_little_see_through(gl):
     assert gl['glass_red_through'] > 8                       # the red behind shows through the glass
     assert gl['paint_red_through'] < 4                       # not through paint
     assert gl['glass_dark'] < 110
 
 
+@pytest.mark.subprocess
 def test_sky_maps_of_huge_meshes_build_over_frames(gl):
     assert gl['sky_progressive_first_pending']
     assert gl['sky_progressive_frames'] <= 26
 
 
+@pytest.mark.subprocess
 def test_frame_time_at_1600x900(gl):
     print(f"\nframe {gl['frame_ms']} ms, first (maps built) {gl['frame_first_ms']} ms on {gl['renderer']}")
     assert gl['frame_ms'] < 120 and gl['frame_first_ms'] < 2000
@@ -240,6 +255,7 @@ def _at(img, vp, X, rad=1):
     return img[y - rad:y + rad + 1, x - rad:x + rad + 1, :3].reshape(-1, 3).mean(axis=0)
 
 
+@pytest.mark.gui
 def test_software_points_drawn_and_hidden_behind_the_body(qapp):
     from vantage.ui.viewport3d import PointDraw
     front, behind, through = [1.6, 0.0, 0.5], [-0.6, 0.0, 0.5], [-0.6, 0.25, 0.65]
@@ -253,6 +269,7 @@ def test_software_points_drawn_and_hidden_behind_the_body(qapp):
     assert t[0] - t[1] > 80 and t[2] - t[1] > 80             # depth=False: on top
 
 
+@pytest.mark.gui
 def test_software_points_are_capped(qapp):
     from vantage.ui import viewport3d as V3
     n = V3.SOFT_POINT_CAP * 3
@@ -266,6 +283,7 @@ def test_software_points_are_capped(qapp):
     _grab(vp)                                                # and it paints
 
 
+@pytest.mark.gui
 def test_software_outline_around_the_silhouette(qapp):
     from vantage.ui.viewport3d import TriDraw
     T, N = _box([2.0, -0.5, 0.0], [3.0, 0.5, 1.0])
@@ -279,6 +297,7 @@ def test_software_outline_around_the_silhouette(qapp):
     assert not yel(img[ey, ex - 8, :3].astype(int)) and not yel(img[ey, ex + 8, :3].astype(int))
 
 
+@pytest.mark.gui
 def test_backdrop_horizon_gradient_and_dither():
     from vantage.ui.viewport3d import backdrop_image, backdrop_colors
     z, hz, fl = backdrop_colors((0.10, 0.10, 0.10), (0.18, 0.18, 0.17))
@@ -300,6 +319,7 @@ def test_backdrop_horizon_gradient_and_dither():
     assert np.abs(f.mean(axis=(0, 1)) - fl).max() < 0.01
 
 
+@pytest.mark.gui
 def test_backdrop_only_behind_perspective_views_with_a_ground_plane(qapp):
     from PyQt6.QtGui import QImage
     from vantage.ui.render_gl import Style

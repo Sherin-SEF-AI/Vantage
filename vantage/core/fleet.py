@@ -46,7 +46,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from . import rules as R
-from .mathutil import BODY_TO_OPTICAL, euler_zyx, rot_zyx, wrap180
+from .mathutil import BODY_TO_OPTICAL, euler_zyx, rot_zyx, rot_zyx_deg, wrap180
 
 SCHEMA = 'vantage.fleet/1'
 POSE_KEYS = ('x', 'y', 'z', 'yaw', 'pitch', 'roll')
@@ -452,15 +452,8 @@ def import_report(rec: dict, project, st: FleetSettings | None = None) -> dict:
 # =========================================================================== geometry
 def _rots(ypr) -> np.ndarray:
     """rot_zyx for an (N, 3) array of yaw, pitch, roll in degrees: (N, 3, 3)."""
-    a = np.radians(np.atleast_2d(np.asarray(ypr, float)))
-    cy, sy = np.cos(a[:, 0]), np.sin(a[:, 0])
-    cp, sp = np.cos(a[:, 1]), np.sin(a[:, 1])
-    cr, sr = np.cos(a[:, 2]), np.sin(a[:, 2])
-    Rm = np.empty((len(a), 3, 3))
-    Rm[:, 0, 0], Rm[:, 0, 1], Rm[:, 0, 2] = cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr
-    Rm[:, 1, 0], Rm[:, 1, 1], Rm[:, 1, 2] = sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr
-    Rm[:, 2, 0], Rm[:, 2, 1], Rm[:, 2, 2] = -sp, cp * sr, cp * cr
-    return Rm
+    a = np.atleast_2d(np.asarray(ypr, float))
+    return rot_zyx_deg(a[:, 0], a[:, 1], a[:, 2])
 
 
 def _angle_between(Ra, Rb) -> np.ndarray:

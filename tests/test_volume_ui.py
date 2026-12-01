@@ -5,6 +5,8 @@ from PyQt6.QtTest import QTest
 
 from test_gui import app, win, pump, settle, vp_of, _wait     # noqa: F401  (fixtures)
 
+pytestmark = pytest.mark.gui
+
 
 def _open(app, win):
     win.actions_by_id['blind_volume'].trigger()
@@ -44,6 +46,7 @@ def test_page_runs_and_shows_the_result(app, win, tmp_path):
     assert all((tmp_path / n).exists() for n in ('blind_volume.json', 'blind_volume.obj')) and len(paths) == 2
 
 
+@pytest.mark.slow
 def test_settings_are_undoable_and_rerun_by_themselves(app, win):
     pg = _open(app, win)
     ctl = win.ctx.volume
@@ -69,6 +72,7 @@ def test_settings_are_undoable_and_rerun_by_themselves(app, win):
     assert not ctl.stale
 
 
+@pytest.mark.slow
 def test_overlay_in_the_main_3d_view_and_a_new_project(app, win):
     ctl = win.ctx.volume
     vp = vp_of(win)

@@ -1,20 +1,26 @@
 """Analysis ▸ Cable harness: every camera's and sensor's cable routed along the body to an entry point and inside to
 the compute box (core.harness), drawn on the body from above, from the side or in 3D; each run's length against what
 its link allows, the GNSS cables' RF margin and the power pairs' drop; the entry points (grommets, door seals) to
-edit; the harness sheet as JSON, CSV and PNG. Worked out on a thread after every edit while the page shows."""
+edit; the harness sheet as JSON, CSV and PNG. Worked out on a thread after every edit while the page shows.
+
+Not a ui.pagebase.PageBase: the routing, its result and its out-of-date state are ui.harnessview's HarnessController,
+which the main views' Cable harness overlay shares; this page shows that controller and edits its settings and the
+entry points. It keeps the base's size rules (honest_size: its main panes scroll in a small window)."""
 from __future__ import annotations
 
 import re
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                             QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                             QWidget)
 
 from ...core import harness as HN
 from ...core.mathutil import parse_number
 from .. import icons
 from ..harnessview import HarnessView, controller, run_qcolor
+from ..pagebase import Section as S, scrolling, study
 from ..theme import THEME, STATUS, mono, sans
 from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
 from .recording_ws import SEV_WORD, Tile, _table
@@ -90,6 +96,11 @@ def _parse(text):
 
 
 class HarnessPage(QWidget):
+    honest_size = True          # the main window leaves its size policy and minimum alone: the panes scroll
+    # the sections the fields show: the harness settings (an edit of the whole analysis section, or of the study's
+    # own once the controller stores them so) and the compute box
+    FIELD_SECTIONS = frozenset(str(x) for x in (S.ANALYSIS, study('harness'), S.ECU))
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -97,6 +108,7 @@ class HarnessPage(QWidget):
         self._busy = False                     # filling the tables: their edits are not the user's
         self.selected = ''                     # run id
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -121,6 +133,7 @@ class HarnessPage(QWidget):
                                              'length limit, a GNSS cable\'s RF budget'),
                 ('entries', 'Entry points', 'Entry points the routes use, of those switched on')):
             t = self.tiles[key] = Tile(caption, tip)
+            t.setMinimumWidth(150)             # "Tightest run" beside its status word
             tiles.addWidget(t, 1)
         tl.addLayout(tiles)
         vh = QHBoxLayout()
@@ -132,6 +145,7 @@ class HarnessPage(QWidget):
         vh.addWidget(self.mode)
         tl.addLayout(vh)
         self.view = HarnessView()
+        self.view.setMinimumSize(360, 280)     # the drawing stays readable: a smaller window scrolls the pane
         self.view.run_clicked.connect(self.select_run)
         self.view.entry_clicked.connect(self._select_entry)
         tl.addWidget(self.view, 1)
@@ -153,6 +167,7 @@ class HarnessPage(QWidget):
                               'route extra, or a sensor\'s); select a run to see it on the body')
         self.table.itemChanged.connect(self._run_edited)
         self.table.itemSelectionChanged.connect(self._row_selected)
+        self.table.setMinimumSize(360, ROW_H * 6)
         hh = self.table.horizontalHeader()
         for c in range(len(RUN_COLS)):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
@@ -173,18 +188,22 @@ class HarnessPage(QWidget):
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
+        sc.setMinimumSize(200, ROW_H * 4)
         fl.addWidget(sc, 1)
         self.findings: list[StatusLine] = []
         low.addWidget(fw)
         low.setSizes([820, 440])
         right.addWidget(low)
         right.setSizes([560, 380])
-        split.addWidget(right)
+        self.main = right
+        split.addWidget(scrolling(right))       # a small window scrolls the drawing and the tables, never squeezes
+        split.setStretchFactor(1, 1)
         split.setSizes([470, 1130])
+        self.split = split
         lay.addWidget(split)
         self.ctl.changed.connect(self._on_result)
         ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._on_store)
+        ctx.store.project_replaced.connect(self._on_replaced)
         THEME.changed.connect(self._on_theme)
         self._sync_fields()
         self._on_result()
@@ -772,9 +791,18 @@ class HarnessPage(QWidget):
         if self.isVisible():
             self._on_result()
 
-    def _on_store(self, *_):
-        if self.isVisible():
+    def _on_store(self, sections=None):
+        # the fields follow the settings they show; any other edit (a camera moved, a rig part) reaches the page
+        # through the controller's result
+        if self.isVisible() and (not sections or self.FIELD_SECTIONS & {str(x) for x in sections}):
             self._sync_fields()
+
+    def _on_replaced(self):
+        self._on_store()
+
+    def sizeHint(self):
+        # modest, as ui.pagebase's: the window's layout must not follow the widest hidden page
+        return QSize(960, 600)
 
     def showEvent(self, e):
         super().showEvent(e)

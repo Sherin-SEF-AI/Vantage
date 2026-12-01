@@ -251,6 +251,7 @@ EXPORT_IDS = ['extrinsics_json', 'jetson_json', 'nuscenes_calib', 'kitti_calib',
               'sync_plan', 'sensor_coverage', 'guidelines', 'gnss_imu']
 
 
+@pytest.mark.slow
 def test_every_exported_json_object_carries_its_provenance(proj, tmp_path, monkeypatch):
     monkeypatch.setattr(ex, '_now', lambda: FIXED_NOW)
     p = Project.load(proj)
@@ -330,6 +331,7 @@ def test_stamped_files_still_read_back(proj, tmp_path):
 
 
 # ============================================================================ batch outputs
+@pytest.mark.slow
 def test_batch_outputs_carry_the_command_with_file_names_only(proj, tmp_path):
     home = os.path.expanduser('~')
     work = tmp_path / 'deep' / 'run'
@@ -408,6 +410,7 @@ def _reproduce(*argv):
     return _main(*argv)
 
 
+@pytest.mark.slow
 def test_reproduce_a_batch_output_exactly(proj, tmp_path):
     out = tmp_path / 'r'
     assert _main(proj, '--perception-range', out / 'p.json', '--sensor-coverage', out / 's.json') == 0
@@ -442,6 +445,7 @@ def test_reproduce_a_batch_output_exactly(proj, tmp_path):
     assert r['verdict'] == 'cannot_reproduce' and 'rig.vantage' in r['message']
 
 
+@pytest.mark.slow
 def test_reproduce_reports_every_number_that_differs_and_why(proj, tmp_path):
     out = tmp_path / 'r'
     assert _main(proj, '--recording-budget', out / 'b.json') == 0
@@ -507,6 +511,7 @@ def test_reproduce_reports_every_number_that_differs_and_why(proj, tmp_path):
     assert 'live streams' in _load(out / 'rep7.json')['message']
 
 
+@pytest.mark.slow
 def test_reproduce_folder_outputs_exports_and_inputs(proj, tmp_path):
     out = tmp_path / 'r'
     p = Project.load(proj)
@@ -552,6 +557,7 @@ def test_reproduce_folder_outputs_exports_and_inputs(proj, tmp_path):
     assert 'suspension.json' in _load(out / 'rep.json')['message']
 
 
+@pytest.mark.slow
 def test_reproduce_an_export_made_in_the_app(proj, tmp_path, monkeypatch):
     p = Project.load(proj)
     p.active_uid = p.variants[1].uid                                        # not the variant the file opens with
@@ -623,11 +629,14 @@ SCIPY_SEEDED = {'differential_evolution', 'dual_annealing', 'basinhopping', 'Sob
                 'PoissonDisk', 'MultivariateNormalQMC', 'bootstrap', 'permutation_test', 'monte_carlo_test', 'rvs',
                 'shgo'}
 IDENTITIES = {('core/project.py', 'uuid4'), ('core/automation.py', 'token_hex'),        # identities, never numbers
-              ('assistant/copilot.py', 'uuid4'),                                     # (a Copilot plan's id)
-              ('assistant/memory.py', 'uuid4'),                                      # (a design-log entry's id)
+              ('assistant/copilot_plan.py', 'uuid4'),                                # (a Copilot plan's id)
+              ('core/design_log.py', 'uuid4'),                                       # (a design-log entry's id;
+              #                                                              the entries moved from assistant/memory.py)
               ('assistant/chats.py', 'uuid4'),                                       # (a kept conversation's id)
-              ('ui/mcp_bridge.py', 'token_hex')}                                     # (the MCP bridge's secret: must
-#                                                                                       be unpredictable, never seeded)
+              ('ui/mcp_bridge.py', 'token_hex'),                                     # (the MCP bridge's secret: must
+              #                                                                         be unpredictable, never seeded)
+              ('assistant/copilot.py', 'token_hex')}                                 # (this machine's key that signs
+#                                                                                       plan approvals: a secret too)
 # calls whose result is thrown away may be listed here; none are now (the SB detector's warm-up and the self-test's
 # check seed OpenCV's generator like every real call)
 CV_DISCARDED: set = set()
@@ -703,6 +712,7 @@ def test_the_audit_finds_unseeded_generators():
     assert any('qmc.Sobol without' in x for x in found) and any('urandom' in x for x in found)
 
 
+@pytest.mark.slow
 def test_no_unseeded_random_numbers_in_vantage():
     problems, seeded = [], 0
     for root, dirs, files in os.walk(PKG):
@@ -718,6 +728,7 @@ def test_no_unseeded_random_numbers_in_vantage():
     assert seeded >= 25                                     # the audit read the code that draws random numbers
 
 
+@pytest.mark.slow
 def test_seeded_studies_are_bit_for_bit_the_same(proj, tmp_path):
     from vantage.core import asbuilt as ABL
     from vantage.core import calib
@@ -784,6 +795,7 @@ def test_the_tolerance_study_does_not_depend_on_the_uids():
     assert np.array_equal(a.blind, b.blind) and np.array_equal(a.min_density, b.min_density)
 
 
+@pytest.mark.slow
 def test_the_joint_solve_does_not_depend_on_the_uids():
     from vantage.core.install import InstallSettings, check_all
     from vantage.core.synth import render_capture
@@ -800,6 +812,7 @@ def test_the_joint_solve_does_not_depend_on_the_uids():
     assert np.array_equal(poses[0], poses[1])
 
 
+@pytest.mark.subprocess
 def test_two_processes_compute_the_same_numbers(proj, tmp_path):
     """The same project in two fresh processes with different string-hash seeds: every result identical (the result
     hashes agree, and so does every number and text but the time stamps)."""
@@ -917,6 +930,7 @@ def _full_project():
     cam.calib = calib.clean_record(calib.simulated_unit(p.module_for(cam), p.nominal_lens_for(cam), seed=1,
                                                         serial='SN-1'))
     p.streams = {cam.tag: 'rtsp://10.0.0.5/stream'}
+    v.cameras[-1].mode_id, v.cameras[-1].mode_y0_px = '1080', 200   # a camera in a sensor mode (round 19)
     p.fleet = {'vehicles': [{'id': 'v1', 'name': 'V1', 'vin': '', 'note': '', 'records': [{'id': 'r1',
                                                                                             'date': '2026-10-01'}]}]}
     p.roi.mode, p.roi.polygon = 'polygon', [(-2.0, -2.0), (6.0, -2.0), (6.0, 2.0)]
@@ -926,6 +940,7 @@ def _full_project():
     return p
 
 
+@pytest.mark.slow
 def test_the_schema_describes_every_project_vantage_writes(tmp_path):
     schema = json.load(open(SCHEMA_PATH, encoding='utf-8'))
     docs = {'sample': _project_json(samples.tigor_sample_project(), tmp_path, 'sample'),
@@ -967,6 +982,7 @@ def test_the_schema_describes_every_project_vantage_writes(tmp_path):
     assert all(bad), bad
 
 
+@pytest.mark.release
 def test_the_format_page_names_every_field():
     import dataclasses
     from vantage.core import lens, sensors
@@ -982,6 +998,7 @@ def test_the_format_page_names_every_field():
     assert set(schema['$defs']['analysis']['properties']) == set(P.AnalysisSettings().to_dict())
 
 
+@pytest.mark.release
 def test_the_citation_file():
     cff = yaml.safe_load(open(os.path.join(ROOT, 'CITATION.cff'), encoding='utf-8'))
     assert cff['cff-version'] == '1.2.0' and cff['type'] == 'software'

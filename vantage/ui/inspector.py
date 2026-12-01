@@ -186,6 +186,17 @@ class CameraPage(Page):
         self.proj.activated.connect(self._projection)
         self.s_opt.row('Module', self.module)
         self.s_opt.row('Lens', self.lens)
+        # the sensor mode it records in (core.sensor_modes): the full frame or a crop, and the crop window's first row
+        self.mode = QComboBox()
+        self.mode.setToolTip('The sensor mode the camera records in: a crop records part of the full frame, so its '
+                             'field of view and coverage shrink')
+        self.mode.activated.connect(lambda i: self._set('mode_id', self.mode.itemData(i) or ''))
+        self.mode_row = ScrubSpinBox('', 'plain', 0, 'row', step=1)
+        self.mode_row.setFixedWidth(90)
+        self.mode_row.setToolTip('The crop window\'s first row on the full frame (the camera decides it; the library '
+                                 'assumes a centred window)')
+        self.mode_row.committed.connect(lambda v: self._set('mode_y0_px', max(0, int(round(v)))))
+        self.s_opt.row('Sensor mode', self.mode, self.mode_row)
         self.s_opt.row('Projection', self.proj)
         self.focal_v = ValueLabel()
         self.s_opt.row('Focal · aperture', self.focal_v)
@@ -492,6 +503,17 @@ class CameraPage(Page):
             if not l.module_id or l.module_id == c.module_id:
                 self.lens.addItem(f'{l.name} · {l.label}' if l.label else l.name, lid)
         self.lens.setCurrentIndex(max(0, self.lens.findData(c.lens_id)))
+        from ..core import sensor_modes as SM
+        lib = SM.library_module(p, c)
+        self.mode.clear()
+        for md in SM.modes_of(lib):
+            self.mode.addItem(f'{md.label or md.id} · {md.width_px} × {md.height_px}', md.id)
+            self.mode.setItemData(self.mode.count() - 1, md.source, Qt.ItemDataRole.ToolTipRole)
+        cur = SM.mode_for(p, c)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(cur.id)))
+        self.mode.setEnabled(self.mode.count() > 1)
+        self.mode_row.setEnabled(cur.id != SM.FULL)
+        self.mode_row.set_value(float(mod.window[3]) if mod.window else 0.0)
         self.proj.setCurrentIndex(max(0, self.proj.findData(lens.projection)))
         self.proj.setEnabled(not c.calib)
         if c.calib:
@@ -525,7 +547,7 @@ class CameraPage(Page):
         # link
         self.port.clear()
         used = {x.port: x.tag for x in p.variant.cameras if x.uid != c.uid and x.port}
-        for k in range(1, p.ecu.ports + 1):
+        for k in range(1, p.ecu.total_ports() + 1):
             self.port.addItem(f'{k}' + (f' · {used[k]} (swap)' if k in used else ''), k)
         if c.port:
             self.port.setCurrentIndex(c.port - 1)
@@ -994,9 +1016,15 @@ class EcuPage(Page):
         s.row('Routing slack', self.factor, self.loop)
         self.lay.addWidget(s)
         self.lay.addWidget(hline())
-        sp = Section('GMSL ports · Jetson AGX Orin')
+        sp = self.s_ports = Section('GMSL ports · Jetson AGX Orin')
         self.t = _table(['Port', 'Cam', 'Deser.', 'Routed m', 'Gbps'], 2)
         sp.add(self.t)
+        # the platform of each unit is chosen on its own page (Analysis ▸ Compute and links), with every figure's basis
+        self.b_platform = button('Choose the platform…', 'ghost', 'ecu',
+                                 'Analysis ▸ Compute and links: each unit\'s platform, units added or removed, every '
+                                 'deserializer\'s load and where each figure comes from')
+        self.b_platform.clicked.connect(self._open_compute)
+        sp.add(self.b_platform)
         self.lay.addWidget(sp)
         self.lay.addWidget(hline())
         sb = Section('Link budget')
@@ -1022,6 +1050,11 @@ class EcuPage(Page):
             return                         # focus left a field without a change: no undo step
         self.ctx.store.edit('ecu', lambda p: setattr(p.ecu, k, v), f'ECU {k}')
 
+    def _open_compute(self, *_):
+        win = getattr(self.ctx, 'window', None)
+        if win is not None and hasattr(win, 'set_page'):
+            win.set_page('compute_links')
+
     def refresh(self):
         p = self.project
         e = p.ecu
@@ -1033,8 +1066,12 @@ class EcuPage(Page):
         self.ez.set_value(e.z - o[2])
         self.factor.set_value(e.route_factor)
         self.loop.set_value(e.service_loop_m)
-        self.t.setRowCount(e.ports)
-        for k in range(1, e.ports + 1):
+        from ..core import platforms
+        lay = platforms.layout(p)                      # every unit's deserializers and ports
+        self.s_ports.header.title.setText(f'{lay.family} ports · ' + ' + '.join(u.name for u in lay.units))
+        self.t.setRowCount(lay.total_ports)
+        for k in range(1, lay.total_ports + 1):
+            b = lay.board_of(k)
             cam = next((c for c in p.variant.cameras if c.port == k), None)
             self.t.setItem(k - 1, 0, _cell(str(k), True))
             if cam:
@@ -1046,15 +1083,15 @@ class EcuPage(Page):
                 self.t.setItem(k - 1, 3, r)
                 g = camera_gbps(p, cam)
                 gi = _cell(f'{g:.2f}', True, True)
-                if g > e.link_gbps:
+                if g > b.link_gbps:
                     gi.setForeground(THEME.color('serious'))
                 self.t.setItem(k - 1, 4, gi)
             else:
                 self.t.setItem(k - 1, 1, _cell('—', muted=True))
                 self.t.setItem(k - 1, 3, _cell('—', True, True, True))
                 self.t.setItem(k - 1, 4, _cell('—', True, True, True))
-            dz = _cell(f"{'A' if k <= 4 else 'B'} · link {(k - 1) % 4 + 1}", muted=True)
-            dz.setToolTip(e.deserializer(k))
+            dz = _cell(f'{b.name} · link {k - b.first + 1}', muted=True)
+            dz.setToolTip(f'{e.deserializer(k)} · {b.link} {b.link_gbps:g} Gbit/s')
             self.t.setItem(k - 1, 2, dz)
         _fit_table(self.t)
         self.link.set_value(e.link_gbps)

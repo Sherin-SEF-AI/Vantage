@@ -60,6 +60,8 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
+
 SCHEMA = 'vantage.harness/1'
 FRAME = 'vehicle (ISO 8855, rear axle)'
 MAX_EDGE_M = 0.10                # triangles are split until no edge of the routing surface is longer than this
@@ -681,9 +683,8 @@ class RouteGraph:
         return int((np.einsum('ij,ij->i', self.solid.normals[f[hit]], d[hit]) > 0).sum()) >= 5
 
 
-_lock = threading.RLock()
-_GRAPHS: OrderedDict = OrderedDict()
-_ROUTES: OrderedDict = OrderedDict()
+_GRAPHS = ResultCache(3, 'harness routing surfaces')
+_ROUTES = ResultCache(8, 'harness runs')
 
 
 def graph_key(project, st: HarnessSettings) -> tuple | None:
@@ -704,11 +705,9 @@ def route_graph(project, st: HarnessSettings | None = None) -> RouteGraph | None
     key = graph_key(project, st)
     if key is None:
         return None
-    with _lock:
-        g = _GRAPHS.get(key)
-        if g is not None:
-            _GRAPHS.move_to_end(key)
-            return g
+    g = _GRAPHS.get(key)
+    if g is not None:
+        return g
     t0 = time.perf_counter()
     from .mesh import ROLE_GLASS, ROLE_MOUNTABLE, ROLE_WHEELS
     from .rig import merge, rig_mesh
@@ -733,18 +732,14 @@ def route_graph(project, st: HarnessSettings | None = None) -> RouteGraph | None
     g = RouteGraph(key, V, F, fk, solid, (st.glass_cost, st.moving_cost, st.free_cost),
                    {'simplified': bool(simplified), 'seconds': 0.0})
     g.stats['seconds'] = time.perf_counter() - t0
-    with _lock:
-        _GRAPHS[key] = g
-        while len(_GRAPHS) > 3:
-            _GRAPHS.popitem(last=False)
+    _GRAPHS.put(key, g)
     return g
 
 
 def clear_cache():
-    with _lock:
-        _GRAPHS.clear()
-        _ROUTES.clear()
-        _ONE.clear()
+    _GRAPHS.clear()
+    _ROUTES.clear()
+    _ONE.clear()
 
 
 # =========================================================================== entry points
@@ -957,6 +952,31 @@ def _devices(project, var, st):
     return out, skipped
 
 
+def _further_units(project) -> tuple:
+    """(layout, {unit index: {'index', 'name', 'location', 'pos'}}) of the compute units after the first
+    (core.platforms: ecu.units), or (None, {}) for a project with one unit: every cable then ends at the ECU record's
+    position, as it always did."""
+    if not getattr(project.ecu, 'units', None):
+        return None, {}
+    from . import platforms
+    lay = platforms.layout(project)
+    out = {}
+    for u in lay.units[1:]:
+        pos = np.array(u.pos, float)
+        if _finite(*pos):
+            out[u.index] = {'index': u.index, 'name': u.name, 'location': u.location, 'pos': pos}
+    return lay, out
+
+
+def _unit_for(project, lay, far: dict, dev: dict):
+    """The further unit a device is cabled to (a camera by its port, a lidar or radar by its port text), or None: the
+    first unit. A GNSS antenna and an IMU go to the first unit's receiver."""
+    if not far or dev['kind'] not in ('camera', 'lidar', 'radar'):
+        return None
+    from . import platforms
+    return far.get(platforms.device_unit(project, dev['obj'], lay).index)
+
+
 def _endpoint(g: RouteGraph | None, pos, inside=None) -> dict:
     """Where a cable end meets the routing: inside the body, or its attach vertex and the drop to it."""
     pos = np.asarray(pos, float)
@@ -1059,6 +1079,12 @@ def run(project, engine=None, settings: HarnessSettings | None = None, variant=N
     ecu_end = _endpoint(g, ecu_pos, ecu_in)
     compute = {'name': e.name, 'location': e.location, 'pos': ecu_pos, 'inside': ecu_end['inside'],
                'how': 'from the body' if st.compute == 'auto' else 'set'}
+    lay, far = _further_units(project)
+    for u in far.values():              # each further unit is an end of its own (inside or outside as the first's rule)
+        u['end'] = _endpoint(g, u['pos'], ecu_in)
+        u['inside'] = u['end']['inside']
+    if far:
+        compute['units'] = [far[k] for k in sorted(far)]
     devices, skipped = _devices(project, var, st)
     ins_units = [d for d in devices if d['kind'] == 'imu' and getattr(d.get('smodel'), 'antennas', 0) >= 1]
     ends = {}
@@ -1078,9 +1104,13 @@ def run(project, engine=None, settings: HarnessSettings | None = None, variant=N
                 b = ends[unit['uid']] = _endpoint(g, unit['pos'])
             dest = {'name': f'{unit["tag"]} (GNSS/INS)', 'uid': unit['uid'], 'pos': unit['pos']}
         else:
-            b = ecu_end
-            dest = {'name': (f'{e.name}' + (' · GNSS receiver' if dev['kind'] == 'gnss' else '')), 'uid': '',
-                    'pos': ecu_pos}
+            fu = _unit_for(project, lay, far, dev)
+            if fu is not None:          # cabled to a further compute unit: to that unit's position
+                b, dest = fu['end'], {'name': fu['name'], 'uid': '', 'pos': fu['pos']}
+            else:
+                b = ecu_end
+                dest = {'name': (f'{e.name}' + (' · GNSS receiver' if dev['kind'] == 'gnss' else '')), 'uid': '',
+                        'pos': ecu_pos}
         rt = _route(g, a, b, entries, rf, st.assign.get(dev['uid']))
         base = _assemble(g, dev, a, b, rt, st, rf, loop, dest)
         runs.append(_check_data(project, dev, base, st))
@@ -1407,20 +1437,15 @@ def cached(project, variant=None, settings: HarnessSettings | None = None, route
     var = _variant(project, variant)
     routed = routed and project.vehicle.mesh is not None
     key = _inputs_key(project, var, st, routed)
-    with _lock:
-        hit = _ROUTES.get(key)
-        if hit is not None:
-            _ROUTES.move_to_end(key)
-            return hit
+    hit = _ROUTES.get(key)
+    if hit is not None:
+        return hit
     res = run(project, settings=st, variant=var, routed=routed)
-    with _lock:
-        _ROUTES[key] = res
-        while len(_ROUTES) > 8:
-            _ROUTES.popitem(last=False)
+    _ROUTES.put(key, res)
     return res
 
 
-_ONE: OrderedDict = OrderedDict()
+_ONE = ResultCache(512, 'harness single routes')
 
 
 def _entries_snapped(project, st, g) -> list:
@@ -1472,14 +1497,15 @@ def _route_one(project, obj, variant):
     e = project.ecu
     ins = [x for x in devs if x['kind'] == 'imu' and getattr(x.get('smodel'), 'antennas', 0) >= 1] \
         if dev['kind'] == 'gnss' else []
+    lay, far = _further_units(project)
+    fu = _unit_for(project, lay, far, dev) if not ins else None
     key = json.dumps([str(graph_key(project, st)), st.to_dict(), [e.x, e.y, e.z, e.route_factor, e.service_loop_m],
                       dev['pos'].tolist(), dev['kind'], dev['extra'], [x['pos'].tolist() for x in ins],
-                      project.vehicle.wheel_centres], sort_keys=True, default=str)
-    with _lock:
-        hit = _ONE.get(key)
-        if hit is not None:
-            _ONE.move_to_end(key)
-            return hit
+                      project.vehicle.wheel_centres] + ([[fu['name'], fu['pos'].tolist()]] if fu is not None else []),
+                     sort_keys=True, default=str)
+    hit = _ONE.get(key)
+    if hit is not None:
+        return hit
     g = route_graph(project, st)
     if g is None:
         return None
@@ -1491,6 +1517,9 @@ def _route_one(project, obj, variant):
         unit = min(ins, key=lambda u: float(np.linalg.norm(u['pos'] - dev['pos'])))
         b, dest = _endpoint(g, unit['pos']), {'name': f'{unit["tag"]} (GNSS/INS)', 'uid': unit['uid'],
                                               'pos': unit['pos']}
+    elif fu is not None:                # cabled to a further compute unit (as run() routes it)
+        b = _endpoint(g, fu['pos'], None if st.compute == 'auto' else st.compute == 'inside')
+        dest = {'name': fu['name'], 'uid': '', 'pos': fu['pos']}
     else:
         b = _endpoint(g, ecu_pos, None if st.compute == 'auto' else st.compute == 'inside')
         dest = {'name': e.name + (' · GNSS receiver' if dev['kind'] == 'gnss' else ''), 'uid': '', 'pos': ecu_pos}
@@ -1499,10 +1528,7 @@ def _route_one(project, obj, variant):
                 st.assign.get(uid))
     r = _assemble(g, dev, a, b, rt, st, rf, loop, dest)
     one = (float(r['length_m']), r['entry_name'], r['to'])
-    with _lock:
-        _ONE[key] = one
-        while len(_ONE) > 512:
-            _ONE.popitem(last=False)
+    _ONE.put(key, one)
     return one
 
 
@@ -1606,6 +1632,10 @@ def to_doc(res: HarnessResult, project=None) -> dict:
                         for k, c in CABLES.items() if k in t['by_cable']},
         'compute_box': {'name': res.compute['name'], 'location': res.compute['location'],
                         'position': _pts([res.compute['pos']])[0], 'inside': res.compute['inside']},
+        # (the units after the first, only where the project has any: each run's `to` names the unit it ends at)
+        **({'further_compute_units': [{'unit': u['index'], 'name': u['name'], 'location': u['location'],
+                                       'position': _pts([u['pos']])[0], 'inside': u['inside']}
+                                      for u in res.compute['units']]} if res.compute.get('units') else {}),
         'entry_points': [{'uid': e['uid'], 'name': e['name'], 'kind': e['kind'], 'enabled': e['enabled'],
                           'position': _pts([e['pos']])[0], 'asked': _pts([e['asked']])[0], 'snap_m': _r(e['snap_m']),
                           'capacity': e['capacity'] or None, 'cables': len(e['cables'])} for e in res.entries],
@@ -1679,7 +1709,8 @@ def png(res: HarnessResult, project, width=1400) -> bytes:
         keep = np.array([p.role != ROLE_IGNORED for p in src.parts] or [True])[src.face_part]
         tri = src.tri[keep]
         gl = (_face_kinds(src)[keep] & GLASS) > 0
-    P = [r['path'] for r in res.runs if r['what'] != 'power'] + [np.array([res.compute['pos']])]
+    boxes = [res.compute] + list(res.compute.get('units') or [])        # the compute box and any further units
+    P = [r['path'] for r in res.runs if r['what'] != 'power'] + [np.array([b['pos']]) for b in boxes]
     P += [np.array([e['pos']]) for e in res.entries]
     allp = np.vstack([np.asarray(q, float) for q in P if len(q)] + ([tri.reshape(-1, 3)] if tri is not None else []))
     lo, hi = allp.min(axis=0) - 0.3, allp.max(axis=0) + 0.3
@@ -1747,11 +1778,12 @@ def png(res: HarnessResult, project, width=1400) -> bytes:
             cv2.circle(img, (int(q[0]), int(q[1])), 6, col, 2, cv2.LINE_AA)
         q = to_top(e['pos'])
         text(e['name'], q[0] + 8, q[1] + 14, col, 0.38)
-    for view in (to_top, to_side):
-        q = view(res.compute['pos'])
-        cv2.rectangle(img, (int(q[0]) - 7, int(q[1]) - 7), (int(q[0]) + 7, int(q[1]) + 7), ink, 2, cv2.LINE_AA)
-    q = to_top(res.compute['pos'])
-    text(res.compute['name'], q[0] + 10, q[1] - 8, ink, 0.4)
+    for box in boxes:
+        for view in (to_top, to_side):
+            q = view(box['pos'])
+            cv2.rectangle(img, (int(q[0]) - 7, int(q[1]) - 7), (int(q[0]) + 7, int(q[1]) + 7), ink, 2, cv2.LINE_AA)
+        q = to_top(box['pos'])
+        text(box['name'], q[0] + 10, q[1] - 8, ink, 0.4)
     text('Solid: along the body · dashed: inside (Manhattan path) · circles: entry points · square: compute box',
          pad, H - 12, muted, 0.4)
     ok, buf = cv2.imencode('.png', img)

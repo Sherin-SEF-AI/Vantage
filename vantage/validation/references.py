@@ -127,6 +127,42 @@ REFERENCES.update({
                    '13(3), 1994.',
 })
 
+# the public real rigs (checks_public_rigs; public_data/*.json holds each figure's place in these)
+REFERENCES.update({
+    'kitti_calib': 'KITTI raw data, calibration of 2011-09-26 (calib_cam_to_cam.txt, calib_velo_to_cam.txt), '
+                   'https://www.cvlibs.net/datasets/kitti/raw_data.php; the raw data development kit\'s readme for '
+                   'the files\' layout.',
+    'kitti_setup': 'The KITTI Vision Benchmark Suite, Sensor Setup (the equipment list: four 4–8 mm varifocal '
+                   'lenses), https://www.cvlibs.net/datasets/kitti/setup.php.',
+    'nuscenes_calib': 'nuScenes v1.0-mini, calibrated_sensor.json and sensor.json (the first calibration set), and '
+                      'the nuScenes website\'s data-collection page (car set-up, sensor list), '
+                      'https://www.nuscenes.org/nuscenes.',
+    'fong2025': 'W. K. Fong et al., "nuScenes Revisited", arXiv:2512.02448 (the 5.5 mm lens of the front and side '
+                'cameras).',
+    'goodman2005': 'J. W. Goodman, Introduction to Fourier Optics, 3rd ed., Roberts & Company, 2005, ch. 6 (the '
+                   'optical transfer function of a diffraction-limited system; a circular pupil\'s is its '
+                   'autocorrelation).',
+    'boreman2001': 'G. D. Boreman, Modulation Transfer Function in Optical and Electro-Optical Systems, SPIE Press, '
+                   '2001 (the detector footprint, motion and defocus terms of a system MTF).',
+    'brown1971': 'D. C. Brown, "Close-range camera calibration", Photogrammetric Engineering 37(8), 855–866, 1971 '
+                 '(radial and decentring distortion: the model OpenCV and ROS call plumb bob or radtan).',
+})
+
+# motion and shutter, lidar scan patterns (checks_motion, checks_lidar_patterns)
+REFERENCES.update({
+    'longuet1980': 'H. C. Longuet-Higgins and K. Prazdny, "The interpretation of a moving retinal image", '
+                   'Proceedings of the Royal Society of London B 208, 385–397, 1980 (the motion field of a moving '
+                   'camera: a translational part that falls with depth and a rotational part that does not).',
+    'marshall1999': 'G. F. Marshall, "Risley prism scan patterns", Proc. SPIE 3787, Optical Scanning: Design and '
+                    'Application, 74–86, 1999 (two rotating wedge prisms: to first order the deflections add as '
+                    'vectors, giving rosettes and spirals by the ratio of the rates). Cited from memory: check the '
+                    'details before quoting.',
+    'liu2021': 'Z. Liu, F. Zhang and X. Hong, "Low-cost retina-like robotic lidars based on incommensurable '
+               'scanning", IEEE/ASME Trans. Mechatronics 27(1), 58–68, 2022 (arXiv:2006.11034): non-repetitive '
+               'two-prism scanning and its coverage against integration time. Cited from memory: check the '
+               'details before quoting.',
+})
+
 
 def cite(keys) -> list:
     """[(key, text)] for the keys known (unknown ones are left out)."""

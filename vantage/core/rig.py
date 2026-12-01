@@ -10,6 +10,7 @@ import math
 
 import numpy as np
 
+from .mathutil import rot_z_deg
 from .mesh import Mesh, Part, ROLE_GLASS, ROLE_IGNORED, ROLE_MOUNTABLE
 from .project import RigPart
 
@@ -25,8 +26,8 @@ def role(p: RigPart) -> str:
 
 
 def _rot(yaw):
-    c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
-    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    """Rotation about z by yaw degrees (the shared helper; this module's own copy computed the same matrix)."""
+    return rot_z_deg(yaw)
 
 
 def _prism(ring, h):

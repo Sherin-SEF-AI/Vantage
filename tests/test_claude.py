@@ -194,6 +194,7 @@ def test_stop_reasons_are_checked_before_any_tool_runs(srv, sample):
     assert not done.data['ok'] and 'schema' in done.data['result']
 
 
+@pytest.mark.slow
 def test_typed_errors_and_retries(srv, sample):
     s = CL.ClaudeSession('sk-ant-wrong', A.Settings('claude-opus-5-5'))
     ev = _run(s, _tc(sample))
@@ -298,6 +299,7 @@ def test_nothing_private_reaches_anthropic(srv, sample, tmp_path, monkeypatch):
 from test_gui import app, win, pump, _wait  # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.gui
 def test_the_panel_on_claude_and_switching_back_to_groq(app, win, srv):
     from fake_groq import FakeGroq
     st = win.ctx.settings

@@ -39,13 +39,12 @@ import json
 import math
 import os
 import re
-import threading
 import time
-from collections import OrderedDict
 from dataclasses import asdict, dataclass
 
 import numpy as np
 
+from .cache import ResultCache
 from . import rules
 from . import sensors as S
 
@@ -400,9 +399,8 @@ def _part_idents(project, mesh) -> list:
     return out
 
 
-_OCC = OrderedDict()            # occluder key -> (triangles (M, 3, 3), part index (M,), identities)
-_SKY = OrderedDict()            # sky view key -> SkyView
-_lock = threading.Lock()
+_OCC = ResultCache(3, 'gnss occluders')     # occluder key -> (triangles (M, 3, 3), part index (M,), identities)
+_SKY = ResultCache(48, 'gnss sky views')    # sky view key -> SkyView
 
 
 def _occ_key(project, vg):
@@ -414,17 +412,13 @@ def _occ_key(project, vg):
 def _occluder(project, vg):
     """(triangles (M, 3, 3), part index (M,), part identities) of the body and rig faces that block the sky."""
     key = _occ_key(project, vg)
-    with _lock:
-        if key in _OCC:
-            _OCC.move_to_end(key)
-            return _OCC[key]
+    hit = _OCC.get(key)
+    if hit is not None:
+        return hit
     mesh = vg.mesh if vg.mesh.n_tris <= FULL_MESH_MAX else vg.occ_mesh
     faces = mesh.occluder_faces()
     out = (np.ascontiguousarray(mesh.tri[faces]), np.asarray(mesh.face_part[faces]), _part_idents(project, mesh))
-    with _lock:
-        _OCC[key] = out
-        while len(_OCC) > 3:
-            _OCC.popitem(last=False)
+    _OCC.put(key, out)
     return out
 
 
@@ -473,23 +467,17 @@ def sky_view(project, vg, sensor, settings: GnssSettings | None = None, variant=
     st = settings or GnssSettings.from_dict(getattr(project.analysis, 'gnss', None))
     v = variant or project.variant
     key = _sky_key(project, vg, sensor, st, v)
-    with _lock:
-        hit = _SKY.get(key)
-        if hit is not None:
-            _SKY.move_to_end(key)
-            return hit
+    hit = _SKY.get(key)
+    if hit is not None:
+        return hit
     sv = _compute_sky(project, vg, sensor, st, v)
-    with _lock:
-        _SKY[key] = sv
-        while len(_SKY) > 48:
-            _SKY.popitem(last=False)
+    _SKY.put(key, sv)
     return sv
 
 
 def clear_cache():
-    with _lock:
-        _SKY.clear()
-        _OCC.clear()
+    _SKY.clear()
+    _OCC.clear()
 
 
 def _arc(cols, A, step):

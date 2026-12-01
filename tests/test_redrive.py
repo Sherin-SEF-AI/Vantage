@@ -117,6 +117,7 @@ def _cam_model(w=64, h=48):
     return SP.CamModel(w, h, 40.0, 40.0, w // 2 + 0.5, h // 2 + 0.5, 'equidistant', (0, 0, 0, 0), math.radians(80))
 
 
+@pytest.mark.slow
 def test_confidence_is_monotone_in_novelty_with_the_known_angle():
     """A wall 10 m ahead recorded by one camera at the origin; a camera moved d to the side sees the point its centre
     ray hits (10, d, 0) at atan(d / 10) from the recorded ray, d from the recorded centre. The expected error of a
@@ -189,6 +190,7 @@ def drive(tmp_path_factory):
             'root': str(tmp_path_factory.mktemp('exports'))}
 
 
+@pytest.mark.slow
 def test_report_shares_sum_and_verdicts(drive):
     res = drive['res']
     rep = res.report
@@ -222,6 +224,7 @@ def test_report_shares_sum_and_verdicts(drive):
     assert RD.summary(res)['rig_verdict'] == rep['rig']['verdict']
 
 
+@pytest.mark.slow
 def test_export_round_trip(drive):
     from vantage.core import detection_eval as DE
     from vantage.core import drivelog as DL
@@ -299,6 +302,7 @@ def test_export_round_trip(drive):
     assert 'cameras' in sc
 
 
+@pytest.mark.slow
 def test_cancel_mid_export_leaves_nothing_complete(drive):
     p, b, res = drive['p'], drive['b'], drive['res']
     out = os.path.join(drive['root'], 'cancelled')
@@ -319,6 +323,7 @@ def test_cancel_mid_export_leaves_nothing_complete(drive):
     assert os.listdir(other) == ['notes.txt']
 
 
+@pytest.mark.slow
 def test_nudge_renders_and_reports(drive):
     p, b, res = drive['p'], drive['b'], drive['res']
     c = b.by_tag('F')
@@ -336,6 +341,8 @@ def test_no_unseeded_randomness():
 
 
 # ----------------------------------------------------------------------------- the page
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_redrive_nudge_apply_undo_and_reshoot(app, win, drive, tmp_path):
     from vantage.ui.workspaces.splat_ws import SplatPage
     p = win.store.project

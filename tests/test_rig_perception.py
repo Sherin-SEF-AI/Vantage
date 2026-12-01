@@ -541,6 +541,7 @@ json.dump({'meta': {'use_camera': True}, 'results': res}, open(args['--out'], 'w
 '''
 
 
+@pytest.mark.subprocess
 def test_external_backend_with_a_fake_detector(recs, tmp_path):
     script = tmp_path / 'fake_det.py'
     script.write_text(FAKE_EXTERNAL)
@@ -629,6 +630,7 @@ def test_scene_set_plan_and_settings():
     assert cs.base['town'] == 'Town03' and cs.base['walkers'] == 40 and cs.evaluators == ['detection']
 
 
+@pytest.mark.slow
 def test_scene_set_drives_through_simcampaign_fake_carla(tmp_path):
     sys.path.insert(0, HERE)
     from test_simcampaign import Runner, _project, BASE
@@ -688,6 +690,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_like_a_user(app, win, recs, tmp_path):
     from vantage.ui.workspaces.rig_perception_ws import RigPerceptionPage
     pg = _open(win, 'rig_perception', RigPerceptionPage)

@@ -79,7 +79,7 @@ class PerceptionController(QObject):
 
         def fn(p):
             p.analysis.perception = new
-        self.ctx.store.edit('analysis', fn, text)
+        self.ctx.store.edit_study('perception', fn, text)       # its own section: no coverage analysis for it
         return True
 
     def set_classes(self, classes, text='Perception range · object classes'):
@@ -105,7 +105,15 @@ class PerceptionController(QObject):
 
     # ---- state
     def _quick(self):
-        return self.result is None or self.result.metrics.get('seconds', 99) < AUTO_MAX_S
+        """A run may start by itself. The last run's time says so only for the weather condition it was worked out
+        under (night and fog cost several times the clear run): after another condition was picked, the run is tried,
+        or the page would stay on the old condition's figures until Run."""
+        if self.result is None:
+            return True
+        was = (self._for[3] if self._for is not None else {}).get('condition')
+        if was != W.settings_of(self.ctx.store.project).condition:
+            return True
+        return self.result.metrics.get('seconds', 99) < AUTO_MAX_S
 
     def _mark_stale(self):
         if self.result is not None and not self.stale:

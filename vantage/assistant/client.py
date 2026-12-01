@@ -131,7 +131,7 @@ def _ssl_context():
     try:                            # bundles do not always find the system certificates; certifi does
         import certifi
         ctx.load_verify_locations(certifi.where())
-    except Exception:
+    except (ImportError, OSError):  # no certifi, or its file cannot be read: the system's certificates alone
         pass
     return ctx
 

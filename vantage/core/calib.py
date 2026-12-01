@@ -20,18 +20,21 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from .cache import ResultCache
 from .lens import Intrinsics, Lens, Module, resolve
 
 SCHEMA = 'vantage.unit_calib/1'
 KEYS = ('width', 'height', 'fx', 'fy', 'cx', 'cy', 'k')
-_cache: dict = {}
+_cache = ResultCache(256, 'unit lenses')
 
 
 # ---------------------------------------------------------------- records
 def make_record(width, height, fx, fy, cx, cy, k, rms_px=0.0, serial='', source='', views=0, date=None,
-                temp_c=None) -> dict:
+                temp_c=None, unit_id=None) -> dict:
     """temp_c: the camera's temperature while the calibration images were taken (°C), stored only when given (the
-    thermal curves, core.thermal_intrinsics, fit records taken at several temperatures)."""
+    thermal curves, core.thermal_intrinsics, fit records taken at several temperatures). unit_id: the unit id on the
+    camera's printed label (core.camera_labels; every STURDeCAM31 reports the same placeholder serial, so the label
+    ties a calibration to a unit), stored only when given."""
     k = [float(x) for x in list(k)[:4]]
     rec = {'model': 'kannala_brandt', 'width': int(width), 'height': int(height), 'fx': float(fx), 'fy': float(fy),
            'cx': float(cx), 'cy': float(cy), 'k': k + [0.0] * (4 - len(k)), 'rms_px': float(rms_px),
@@ -40,7 +43,21 @@ def make_record(width, height, fx, fy, cx, cy, k, rms_px=0.0, serial='', source=
     t = _temp(temp_c)
     if t is not None:
         rec['temp_c'] = t
+    u = clean_unit_id(unit_id)
+    if u:
+        rec['unit_id'] = u
     return rec
+
+
+UNIT_ID_MAX = 24
+
+
+def clean_unit_id(v) -> str:
+    """A label's unit id as stored: printable, no spaces at the ends, at most UNIT_ID_MAX characters ('' for none)."""
+    if v is None:
+        return ''
+    s = ''.join(ch for ch in str(v) if ch.isprintable()).strip()
+    return s[:UNIT_ID_MAX]
 
 
 # a calibration file's temperature field, by the names calibration tools and camera metadata use
@@ -72,29 +89,28 @@ def clean_record(rec: dict) -> dict:
     """A record with only the stored keys (drops import hints such as 'hint' and 'file'). 'temp_c' and a fitted
     'thermal' curve (core.thermal_intrinsics) are kept when present."""
     keep = ('model', 'width', 'height', 'fx', 'fy', 'cx', 'cy', 'k', 'rms_px', 'serial', 'source', 'views', 'date',
-            'temp_c', 'thermal')
+            'temp_c', 'thermal', 'unit_id')
     return {k: rec[k] for k in keep if k in rec}
 
 
 def unit_lens(base: Lens, module: Module, rec: dict) -> Lens:
     """The library lens with a unit calibration applied, at the module's full resolution."""
     key = (base.id, base.name, base.focal_mm, base.max_half_deg, tuple(base.sheet_fov), base.f_number, base.focus_near_m,
-           base.focus_far_m, module.width_px, module.height_px, module.pixel_um, json.dumps(rec, sort_keys=True))
+           base.focus_far_m, module.width_px, module.height_px, module.pixel_um, tuple(getattr(module, 'window', ())),
+           json.dumps(rec, sort_keys=True))
     hit = _cache.get(key)
     if hit is not None:
         return hit
-    sx = module.width_px / float(rec['width'])
-    sy = module.height_px / float(rec['height'])
-    fx, fy = float(rec['fx']) * sx, float(rec['fy']) * sy
-    cx, cy = (float(rec['cx']) + 0.5) * sx, (float(rec['cy']) + 0.5) * sy
-    pm = module.pixel_um * 1e-3
+    from .sensor_modes import RecordSizeError, record_on_full_frame
+    try:            # on the full frame (a record made in the camera's crop mode goes through its window)
+        fx, fy, cx, cy, W, H, pm = record_on_full_frame(rec, module)
+    except RecordSizeError:
+        return base                                   # fits neither the mode nor the full frame: sensor_modes.issues
     tag = rec.get('serial') or 'unit'
     lens = replace(base, name=f'{base.name} · {tag}', label='unit', focal_mm=fx * pm, projection='kannala_brandt',
-                   kb=tuple(float(x) for x in rec['k'][:4]), pp_offset_px=(cx - module.width_px / 2, cy - module.height_px / 2),
+                   kb=tuple(float(x) for x in rec['k'][:4]), pp_offset_px=(cx - W / 2, cy - H / 2),
                    aspect=fy / fx, measured=[], fit_rms_px=float(rec.get('rms_px', 0.0)), builtin=False)
-    if len(_cache) > 256:
-        _cache.clear()
-    _cache[key] = lens
+    _cache.put(key, lens)
     return lens
 
 
@@ -116,6 +132,12 @@ def problems(rec: dict, module: Module, base: Lens | None = None) -> list[str]:
     w, h = float(rec['width']), float(rec['height'])
     if w <= 0 or h <= 0 or rec['fx'] <= 0 or rec['fy'] <= 0:
         return ['resolution and focal length must be positive']
+    from . import sensor_modes as SM
+    why = SM.fit_message(rec, module)                 # a crop mode: the record must fit it or the full frame
+    if why:
+        return [why]
+    rec = SM.recast(rec, module)
+    w, h = float(rec['width']), float(rec['height'])
     if abs(w / h - module.width_px / module.height_px) > 0.005 * module.width_px / module.height_px:
         out.append(f'{int(w)} × {int(h)} does not have the {module.width_px} × {module.height_px} sensor\'s aspect '
                    '(a cropped or binned mode?)')
@@ -135,7 +157,8 @@ def problems(rec: dict, module: Module, base: Lens | None = None) -> list[str]:
 
 def fatal_problems(rec: dict, module: Module) -> list[str]:
     """The problems that make a record unusable for this camera (as opposed to ones worth a look)."""
-    out = [m for m in problems(rec, module) if m.startswith(('missing', 'resolution and')) or 'aspect' in m]
+    out = [m for m in problems(rec, module) if m.startswith(('missing', 'resolution and')) or 'aspect' in m
+           or 'fits neither' in m]
     return out
 
 
@@ -164,6 +187,8 @@ def model_difference(a: Intrinsics, b: Intrinsics, n: int = 48, max_theta: float
 def compare_rows(module: Module, base: Lens, rec: dict) -> list[tuple]:
     """[(parameter, nominal, unit, difference text)] for display."""
     nom = nominal_record(module, base)
+    from .sensor_modes import recast
+    rec = recast(rec, module)                         # (a crop mode's camera: the record in its own image)
     s = module.width_px / rec['width']
     u = dict(rec, fx=rec['fx'] * s, fy=rec['fy'] * module.height_px / rec['height'],
              cx=(rec['cx'] + 0.5) * s - 0.5, cy=(rec['cy'] + 0.5) * module.height_px / rec['height'] - 0.5)
@@ -430,6 +455,383 @@ def find_board(img, pattern, intr: Intrinsics | None = None) -> np.ndarray | Non
     return None
 
 
+# ---------------------------------------------------------------- ChArUco boards
+# A ChArUco board is a chessboard with an ArUco marker in each white square: every inner corner carries its own id, so
+# a board cut off by the image border still gives its corners (and their place on the board). That is what reaches the
+# image corners of a fisheye, where the distortion is strongest and a whole chessboard never fits. The dictionary and
+# the layout are fixed (recorded in the spec): OpenCV's DICT_5X5_1000 and its current (not legacy) layout, the square at
+# the board's top-left corner black. Corner id i sits at column i % (squares_x − 1), row i // (squares_x − 1) of the
+# inner corners, (column + 1, row + 1) squares from the board's top-left edge (board frame: x right, y down, metres).
+CHARUCO_DICT = 'DICT_5X5_1000'
+CHARUCO_MARKER_RATIO = 0.75            # marker side over square side (room for the white border around the marker)
+CHARUCO_MIN_CORNERS = 8                # a view with fewer corners (or all on one line) is not used
+CHARUCO_REFINE = 0.11                  # corner refinement half-window over the square (inside the markers' border)
+
+
+@dataclass(frozen=True)
+class CharucoSpec:
+    """A ChArUco board: squares across and down, the square and marker sides in mm, the ArUco dictionary."""
+    squares_x: int
+    squares_y: int
+    square_mm: float
+    marker_mm: float = 0.0             # 0: CHARUCO_MARKER_RATIO of the square
+    dictionary: str = CHARUCO_DICT
+    legacy: bool = False               # OpenCV's pre-4.6 layout (boards with an even number of rows differ)
+
+    def __post_init__(self):
+        if self.squares_x < 3 or self.squares_y < 3:
+            raise ValueError('a ChArUco board needs at least 3 × 3 squares')
+        if not (self.square_mm > 0 and math.isfinite(self.square_mm)):
+            raise ValueError('the square size must be a positive number of mm')
+        if self.marker_mm <= 0:
+            object.__setattr__(self, 'marker_mm', CHARUCO_MARKER_RATIO * float(self.square_mm))
+        if self.marker_mm >= self.square_mm:
+            raise ValueError('the marker must be smaller than the square')
+        if self.dictionary not in _ARUCO_DICTS:
+            raise ValueError(f'unknown ArUco dictionary {self.dictionary!r}: {", ".join(_ARUCO_DICTS)}')
+        n = (self.squares_x * self.squares_y) // 2
+        if n > _ARUCO_DICTS[self.dictionary]:
+            raise ValueError(f'{self.squares_x} × {self.squares_y} squares need {n} markers; {self.dictionary} has '
+                             f'{_ARUCO_DICTS[self.dictionary]}')
+
+    @property
+    def inner(self) -> tuple:
+        """(columns, rows) of inner corners."""
+        return self.squares_x - 1, self.squares_y - 1
+
+    @property
+    def n_corners(self) -> int:
+        return (self.squares_x - 1) * (self.squares_y - 1)
+
+    def object_points(self, ids=None) -> np.ndarray:
+        """(n, 3) board-frame coordinates (metres) of the inner corners with these ids (all, in id order, by default)."""
+        cols = self.squares_x - 1
+        ids = np.arange(self.n_corners) if ids is None else np.asarray(ids, int).ravel()
+        sq = self.square_mm / 1000.0
+        return np.stack([(ids % cols + 1) * sq, (ids // cols + 1) * sq, np.zeros(len(ids))], 1)
+
+    def size_mm(self) -> tuple:
+        return self.squares_x * self.square_mm, self.squares_y * self.square_mm
+
+    def to_dict(self) -> dict:
+        return {'type': 'charuco', 'squares_x': int(self.squares_x), 'squares_y': int(self.squares_y),
+                'square_mm': float(self.square_mm), 'marker_mm': float(self.marker_mm), 'dictionary': self.dictionary,
+                'legacy': bool(self.legacy)}
+
+    @staticmethod
+    def from_dict(d: dict) -> 'CharucoSpec':
+        """A spec from to_dict's mapping (ValueError on a bad one: a file a user gives is untrusted)."""
+        if not isinstance(d, dict):
+            raise ValueError('a ChArUco spec is a mapping')
+        try:
+            return CharucoSpec(int(d['squares_x']), int(d['squares_y']), float(d['square_mm']),
+                               float(d.get('marker_mm', 0.0) or 0.0), str(d.get('dictionary', CHARUCO_DICT)),
+                               bool(d.get('legacy', False)))
+        except (KeyError, TypeError) as e:
+            raise ValueError(f'ChArUco spec: {e}') from None
+
+    def text(self) -> str:
+        return (f'ChArUco {self.squares_x} × {self.squares_y} squares of {self.square_mm:.3f} mm, markers '
+                f'{self.marker_mm:.3f} mm, {self.dictionary}')
+
+    def board(self):
+        """The OpenCV CharucoBoard (sides in metres)."""
+        import cv2
+        d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, self.dictionary))
+        b = cv2.aruco.CharucoBoard((int(self.squares_x), int(self.squares_y)), self.square_mm / 1000.0,
+                                   self.marker_mm / 1000.0, d)
+        b.setLegacyPattern(bool(self.legacy))
+        return b
+
+    def image(self, square_px: int, margin_px: int = 0) -> np.ndarray:
+        """The board as a grey uint8 image, every square exactly square_px pixels (whole pixels: the edges of the
+        squares fall between pixels), with a white margin of margin_px."""
+        sq = int(square_px)
+        if sq < 1:
+            raise ValueError('square_px must be at least 1')
+        w, h = self.squares_x * sq, self.squares_y * sq
+        if w * h > 80_000_000:
+            raise ValueError(f'a {w} × {h} board image is too large')
+        img = self.board().generateImage((w, h), marginSize=0, borderBits=1)
+        if margin_px:
+            img = np.pad(img, int(margin_px), constant_values=255)
+        return img
+
+
+# the dictionaries a spec may name, with their marker counts
+_ARUCO_DICTS = {'DICT_4X4_250': 250, 'DICT_4X4_1000': 1000, 'DICT_5X5_250': 250, 'DICT_5X5_1000': 1000,
+                'DICT_6X6_250': 250, 'DICT_6X6_1000': 1000, 'DICT_APRILTAG_36h11': 587}
+
+
+def is_charuco(pattern) -> bool:
+    return isinstance(pattern, CharucoSpec)
+
+
+def parse_board(text: str, square_mm: float, marker_mm: float = 0.0):
+    """A board from its short text: 'COLSxROWS' (a chessboard's inner corners) -> (cols, rows); 'charuco:SXxSY'
+    (squares across and down) or 'charuco:SXxSY:DICT' -> CharucoSpec with the square (and marker) side in mm.
+    ValueError with the accepted forms otherwise."""
+    t = str(text or '').strip().lower()
+    try:
+        if t.startswith('charuco:'):
+            parts = t.split(':')
+            sx, sy = (int(x) for x in parts[1].split('x'))
+            d = parts[2].upper() if len(parts) > 2 and parts[2] else CHARUCO_DICT
+            d = next((k for k in _ARUCO_DICTS if k.upper() == d or k.upper() == f'DICT_{d}'), d)
+            return CharucoSpec(sx, sy, float(square_mm), float(marker_mm or 0.0), d)
+        cols, rows = (int(x) for x in t.split('x'))
+        if cols < 3 or rows < 3:
+            raise ValueError
+        return cols, rows
+    except (ValueError, IndexError):
+        raise ValueError(f'board {text!r}: give a chessboard\'s inner corners as COLSxROWS (e.g. 9x6) or a ChArUco '
+                         f'board\'s squares as charuco:SXxSY (e.g. charuco:12x9, dictionary {CHARUCO_DICT})') from None
+
+
+def board_to_dict(pattern, square_mm: float) -> dict:
+    """A board (chessboard pattern or CharucoSpec) as JSON."""
+    if is_charuco(pattern):
+        return pattern.to_dict()
+    return {'type': 'chessboard', 'inner_corners': [int(pattern[0]), int(pattern[1])], 'square_mm': float(square_mm)}
+
+
+def _charuco_detector(spec: CharucoSpec):
+    import cv2
+    cp = cv2.aruco.CharucoParameters()
+    cp.tryRefineMarkers = True
+    dp = cv2.aruco.DetectorParameters()
+    dp.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE    # the ChArUco corners get their own sub-pixel step
+    return cv2.aruco.CharucoDetector(spec.board(), cp, dp)
+
+
+def _charuco_raw(gray, spec: CharucoSpec):
+    det = _charuco_detector(spec)
+    cc, ci, _, _ = det.detectBoard(gray)
+    if ci is None or cc is None or not len(ci):
+        return np.zeros((0, 2)), np.zeros(0, int)
+    c, ids = _refine_saddles(gray, cc.reshape(-1, 2).astype(np.float64), ci.ravel().astype(int))
+    return c, ids
+
+
+def _refine_saddles(gray, corners, ids):
+    """The corners refined on the image's own saddle points (cv2.cornerSubPix, OpenCV pixel coordinates), each with a
+    half-window of CHARUCO_REFINE of its distance to the nearest other corner (about a square). OpenCV 4.13's ChArUco
+    detector returns its corners half a pixel off (+0.5 in x and y, measured on sharp and blurred rendered boards; cornerSubPix on the same
+    images agrees with the true corner to 0.01 px), so its own refinement is not used as it stands. The window stays
+    inside the white border round the markers (an eighth of the square at CHARUCO_MARKER_RATIO), so a marker's edges
+    do not pull the corner. A corner the refinement moves by more than half its window is dropped (no saddle there:
+    glare, a marker edge)."""
+    import cv2
+    if len(corners) < 2:
+        return corners, ids
+    d = np.linalg.norm(corners[:, None] - corners[None], axis=-1)
+    np.fill_diagonal(d, np.inf)
+    half = np.clip(np.round(d.min(1) * CHARUCO_REFINE), 2, 10).astype(int)
+    out = corners.copy()
+    keep = np.ones(len(corners), bool)
+    crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 60, 1e-3)
+    g = gray if gray.dtype == np.uint8 else np.clip(gray, 0, 255).astype(np.uint8)
+    for hw in np.unique(half):
+        sel = np.nonzero(half == hw)[0]
+        pts = corners[sel].astype(np.float32).reshape(-1, 1, 2)
+        ref = cv2.cornerSubPix(g, pts.copy(), (int(hw), int(hw)), (-1, -1), crit).reshape(-1, 2)
+        out[sel] = ref
+        keep[sel] = np.linalg.norm(ref - corners[sel], axis=1) <= 0.5 * hw + 0.6
+    return out[keep], ids[keep]
+
+
+def _spread_ok(corners, ids, spec: CharucoSpec, min_corners) -> bool:
+    """At least min_corners corners, not all on one row or one column of the board."""
+    if len(ids) < min_corners:
+        return False
+    cols = spec.squares_x - 1
+    return len(np.unique(ids % cols)) >= 2 and len(np.unique(ids // cols)) >= 2
+
+
+def find_charuco(img, spec: CharucoSpec, intr: Intrinsics | None = None,
+                 min_corners: int = CHARUCO_MIN_CORNERS) -> tuple | None:
+    """The inner corners of a ChArUco board in a camera image, whole or partly outside the image: (corners (n, 2) in
+    OpenCV pixel coordinates of that image, ids (n,) ascending), or None when fewer than min_corners (or only one
+    row or column of them) are found. Works on raw fisheye images (each marker is small enough to look square); with
+    the lens model (intr) given, rectified pinhole views through it add corners the raw search missed where the
+    distortion is strongest, mapped back exactly."""
+    g = np.ascontiguousarray(_gray(img))
+    corners, ids = _charuco_raw(g, spec)
+    if intr is not None and len(ids) < spec.n_corners:
+        corners, ids = _charuco_rectified(g, spec, intr, corners, ids)
+    if not _spread_ok(corners, ids, spec, min_corners):
+        return None
+    o = np.argsort(ids)
+    return corners[o], ids[o]
+
+
+def _charuco_rectified(g, spec, intr, corners, ids):
+    """Add corners found in rectified views towards the image's edges and corners (where the raw search loses markers)
+    to those of the raw image; a corner found in both keeps the raw image's position."""
+    import cv2
+    from .install import _virtual_basis
+    h, w = g.shape
+    sx, sy = w / intr.width, h / intr.height
+    n = 900
+    half = math.radians(40)
+    f = (n / 2) / math.tan(half)
+    have = {int(i): c for c, i in zip(corners, ids)}
+    xs = (np.arange(n) + 0.5 - n / 2) / f
+    X, Y = np.meshgrid(xs, xs)
+    rv0 = np.stack([X, Y, np.ones_like(X)], -1).reshape(-1, 3)
+    lim = intr.max_theta
+    for off, az in _view_dirs()[1:]:
+        if math.radians(off) > lim:
+            continue
+        t, a = math.radians(off), math.radians(az)
+        z = np.array([math.sin(t) * math.cos(a), math.sin(t) * math.sin(a), math.cos(t)])
+        Rv = _virtual_basis(z)
+        u, v, _, ok = intr.project_dirs(rv0 @ Rv.T)
+        mx = np.where(ok, u * sx - 0.5, -1).reshape(n, n).astype(np.float32)
+        my = np.where(ok, v * sy - 0.5, -1).reshape(n, n).astype(np.float32)
+        patch = cv2.remap(g, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        pc, pi = _charuco_raw(patch, spec)
+        new = [k for k, i in enumerate(pi) if int(i) not in have]
+        if not new:
+            continue
+        rv = np.c_[(pc[new] - n / 2 + 0.5) / f, np.ones(len(new))]
+        u, v, _, okd = intr.project_dirs(rv @ Rv.T)
+        for k, uu, vv, o in zip(new, u, v, okd):
+            if o:
+                have[int(pi[k])] = np.array([uu * sx - 0.5, vv * sy - 0.5])
+    if not have:
+        return corners, ids
+    keys = sorted(have)
+    return np.array([have[k] for k in keys], float), np.array(keys, int)
+
+
+def detect_board(img, pattern, intr: Intrinsics | None = None) -> tuple | None:
+    """One detector for both boards: (corners (n, 2) OpenCV pixels of img, ids (n,)) or None. A chessboard's ids are
+    0..n−1 in board_points' order (the whole board or nothing); a ChArUco board's the corners found."""
+    if is_charuco(pattern):
+        return find_charuco(img, pattern, intr)
+    c = find_board(img, pattern, intr)
+    return None if c is None else (c, np.arange(len(c)))
+
+
+def frames_from_video(path: str, every_s: float = 1.0, max_frames: int = 120, start_s: float = 0.0) -> list:
+    """[(name, RGB frame)] from a video file: one frame every every_s seconds (at the file's own frame rate; every
+    30th frame when it states none), at most max_frames. Names carry the time ('t0012.0s'). ValueError when the file
+    does not open."""
+    import cv2
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        raise ValueError(f'cannot open the video {os.path.basename(path)}')
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        fps = fps if fps and 1 <= fps <= 1000 else 30.0
+        step = max(1, int(round(every_s * fps)))
+        first = int(round(max(0.0, start_s) * fps))
+        out, i = [], 0
+        while len(out) < max_frames:
+            ok = cap.grab()
+            if not ok:
+                break
+            if i >= first and (i - first) % step == 0:
+                ok, f = cap.retrieve()
+                if ok and f is not None:
+                    if f.ndim == 3:
+                        f = cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
+                    out.append((f't{i / fps:07.1f}s', f))
+            i += 1
+        return out
+    finally:
+        cap.release()
+
+
+# ---------------------------------------------------------------- corner coverage (where corners are still missing)
+COVER_GRID = (10, 8)                   # (columns, rows) of the coverage grid over the image
+_REGIONS = (('top-left corner', 0, 0), ('top-right corner', 0, 1), ('bottom-left corner', 1, 0),
+            ('bottom-right corner', 1, 1))
+
+
+def corner_coverage(corner_sets, intr: Intrinsics, w: int, h: int, grid=COVER_GRID) -> dict:
+    """Where the views' corners fall on a w × h image of this lens: {'counts' (rows, cols), 'inside' (rows, cols):
+    the cells inside the lens's image circle, 'frac': the share of those with a corner, 'missing': the regions with
+    none, image corners first ('top-left corner' …, then 'top edge' …, 'centre'), 'text': one line for the user}."""
+    gx, gy = grid
+    pts = [np.asarray(c, float).reshape(-1, 2) for c in corner_sets if c is not None and len(c)]
+    pts = np.concatenate(pts) if pts else np.zeros((0, 2))
+    cov, _, _ = np.histogram2d(pts[:, 1], pts[:, 0], bins=(gy, gx), range=((0, h), (0, w)))
+    cu = (np.arange(gx) + 0.5) / gx * intr.width
+    cv_ = (np.arange(gy) + 0.5) / gy * intr.height
+    CU, CV = np.meshgrid(cu, cv_)
+    _, th = intr.unproject(CU.ravel(), CV.ravel())
+    inside = (th <= intr.max_theta * 0.95).reshape(gy, gx)
+    frac = float(((cov > 0) & inside).sum() / max(1, inside.sum()))
+    has = (cov > 0) | ~inside
+    missing = []
+    k = 2                                  # a corner region: the 2 × 2 cells at that corner of the image
+    for name, r, c in _REGIONS:
+        blk = has[(slice(0, k) if r == 0 else slice(gy - k, gy)), (slice(0, k) if c == 0 else slice(gx - k, gx))]
+        if not blk.any():
+            missing.append(name)
+    edges = (('top edge', has[0, k:gx - k]), ('bottom edge', has[gy - 1, k:gx - k]), ('left edge', has[k:gy - k, 0]),
+             ('right edge', has[k:gy - k, gx - 1]), ('centre', has[gy // 2 - 1:gy // 2 + 1, gx // 2 - 1:gx // 2 + 1]))
+    for name, cells in edges:
+        if cells.size and not cells.all():
+            missing.append(name)
+    if not len(pts):
+        text = 'No corners yet: show the board in the middle of the image first.'
+    elif not missing:
+        text = f'Corners cover {100 * frac:.0f} % of the image, every corner and edge included.'
+    else:
+        text = f'Corners cover {100 * frac:.0f} % of the image; still missing: {", ".join(missing)}.'
+    return {'counts': cov, 'inside': inside, 'frac': frac, 'missing': missing, 'text': text}
+
+
+def coach_status(views, board, intr: Intrinsics, w: int, h: int, sigma_px: float = 0.3, need_deg: float = 0.1,
+                 grid=COVER_GRID, square_mm: float = 60.0) -> dict:
+    """How firmly the views pin the lens, by the live calibration coach's model (core.calib_coach: the Fisher
+    information of each view's corners through the Kannala–Brandt model, the board's pose marginalised per view),
+    here for views of any board, whole or partial. views: [(corners (n, 2) OpenCV pixels of the w × h image, ids)]
+    as detect_board gives them; board: a CharucoSpec, or a chessboard's (columns, rows) with its square_mm. Returns
+    corner_coverage's keys plus 'ray_deg' (rows, cols): the 1σ ray-angle error left in each cell, 'worst_deg',
+    'need_deg', 'locked' (worst ≤ need) and 'views' (the views with a pose)."""
+    import cv2
+    from . import calib_coach as CC
+    cov = corner_coverage([c for c, _ in views], intr, w, h, grid)
+    p = CC.lens_params(intr)                    # sensor resolution, OpenCV pixel coordinates
+    s = np.array([intr.width / w, intr.height / h])
+    K = np.array([[p[0], 0, p[2]], [0, p[1], p[3]], [0, 0, 1.0]])
+    D = p[4:].reshape(4, 1)
+    info = np.zeros((8, 8))
+    used = 0
+    for corners, ids in views:
+        if corners is None or len(corners) < 6:
+            continue
+        obj = board.object_points(ids) if is_charuco(board) else board_points(board, square_mm)[np.asarray(ids, int)]
+        uv = (np.asarray(corners, float) + 0.5) * s - 0.5
+        und = cv2.fisheye.undistortPoints(uv.reshape(-1, 1, 2), K, D).reshape(-1, 2)
+        ok, rvec, tvec = cv2.solvePnP(obj.astype(np.float64), und, np.eye(3), None, flags=cv2.SOLVEPNP_ITERATIVE)
+        if not ok:
+            continue
+        R, _ = cv2.Rodrigues(rvec)
+        I, _ = CC.lens_view_info(p, obj, R[None], tvec.reshape(1, 3), sigma_px)
+        if np.all(np.isfinite(I)):
+            info += I[0]
+            used += 1
+    gx, gy = grid
+    U, V = np.meshgrid((np.arange(gx) + 0.5) / gx * intr.width - 0.5, (np.arange(gy) + 0.5) / gy * intr.height - 0.5)
+    Dj = CC.ray_jacobian(p, U.ravel(), V.ravel())
+    eff = np.maximum(np.linalg.norm(Dj, axis=1).max(0), 1e-12)
+    Sigma = np.linalg.inv(info + np.diag((eff / CC.PRIOR_RAD) ** 2))
+    a = np.einsum('gi,ij,gj->g', Dj[:, 0], Sigma, Dj[:, 0])
+    b = np.einsum('gi,ij,gj->g', Dj[:, 0], Sigma, Dj[:, 1])
+    c = np.einsum('gi,ij,gj->g', Dj[:, 1], Sigma, Dj[:, 1])
+    lam = (a + c) / 2 + np.sqrt(np.maximum(((a - c) / 2) ** 2 + b * b, 0.0))
+    ray = np.degrees(np.sqrt(np.maximum(lam, 0))).reshape(gy, gx)
+    ray = np.where(cov['inside'], ray, np.nan)
+    worst = float(np.nanmax(ray)) if np.isfinite(ray).any() else math.inf
+    return dict(cov, ray_deg=ray, worst_deg=worst, need_deg=float(need_deg), locked=bool(worst <= need_deg),
+                views=used)
+
+
 # ---------------------------------------------------------------- calibration
 @dataclass
 class CalibView:
@@ -439,13 +841,14 @@ class CalibView:
     rms: float = float('nan')
     used: bool = False
     note: str = ''
+    ids: np.ndarray | None = None     # the corners' ids on the board (a ChArUco board's; a chessboard's 0..n−1)
 
 
 @dataclass
 class CalibResult:
     record: dict | None
     views: list
-    pattern: tuple
+    pattern: tuple                    # a chessboard's (columns, rows) of inner corners, or a CharucoSpec
     square_mm: float
     width: int = 0
     height: int = 0
@@ -482,15 +885,23 @@ def _fisheye(obj, pts, size, K0, D0):
     return K, D, errs
 
 
-def calibrate(images, pattern, square_mm, module: Module, lens: Lens, progress=None, serial='', source='') -> CalibResult:
-    """Unit calibration from checkerboard images. images: [(name, uint8 image)], all the same size.
-    pattern = (columns, rows) of inner corners. lens: the nominal lens (initial guess and rectified search)."""
-    res = CalibResult(None, [], tuple(pattern), float(square_mm))
+def calibrate(images, pattern, square_mm, module: Module, lens: Lens, progress=None, serial='', source='',
+              unit_id='') -> CalibResult:
+    """Unit calibration from board images. images: [(name, uint8 image)], all the same size. pattern = (columns,
+    rows) of a chessboard's inner corners (the whole board in every view), or a CharucoSpec (any part of the board in
+    a view: each view's object points are the corners it shows; square_mm is then the spec's). lens: the nominal lens
+    (initial guess and rectified search). unit_id: the camera label's unit id, stored in the record when given."""
+    charuco = is_charuco(pattern)
+    if charuco:
+        square_mm = pattern.square_mm
+    res = CalibResult(None, [], pattern if charuco else tuple(pattern), float(square_mm))
     if not images:
         res.message = 'No images.'
         return res
     h, w = images[0][1].shape[:2]
     res.width, res.height = w, h
+    from .sensor_modes import module_for_images
+    module = module_for_images(module, w, h)          # full-frame images of a crop-mode camera: calibrate the frame
     sensor = module.width_px / module.height_px
     if abs(w / h - sensor) > 0.005 * sensor:
         res.message = (f'The images are {w} × {h}, not the {module.width_px} × {module.height_px} sensor\'s aspect: a crop '
@@ -498,7 +909,7 @@ def calibrate(images, pattern, square_mm, module: Module, lens: Lens, progress=N
                        'Capture at the full field (any resolution with the sensor\'s aspect).')
         return res
     intr = resolve(module, lens)
-    obj = board_points(pattern, square_mm)
+    obj = None if charuco else board_points(pattern, square_mm)
     found = []
     for i, (name, img) in enumerate(images):
         v = CalibView(name, (img.shape[1], img.shape[0]))
@@ -507,7 +918,12 @@ def calibrate(images, pattern, square_mm, module: Module, lens: Lens, progress=N
             v.note = f'{img.shape[1]} × {img.shape[0]}, not {w} × {h}'
         else:
             try:
-                v.corners = find_board(img, pattern, intr)
+                if charuco:
+                    det = find_charuco(img, pattern, intr)
+                    v.corners, v.ids = det if det is not None else (None, None)
+                else:
+                    v.corners = find_board(img, pattern, intr)
+                    v.ids = None if v.corners is None else np.arange(len(v.corners))
             except Exception as e:      # unreadable image
                 v.note = str(e)
             if v.corners is None and not v.note:
@@ -522,9 +938,12 @@ def calibrate(images, pattern, square_mm, module: Module, lens: Lens, progress=N
     K0, D0 = _initial(intr, w, h)
     use = list(found)
     K = D = None
+
+    def obj_of(v):                      # a view's object points: the whole chessboard, or the ChArUco corners it shows
+        return pattern.object_points(v.ids) if charuco else obj
     for attempt in range(5):
         try:
-            K, D, errs = _fisheye([obj] * len(use), [v.corners for v in use], (w, h), K0, D0)
+            K, D, errs = _fisheye([obj_of(v) for v in use], [v.corners for v in use], (w, h), K0, D0)
         except Exception as e:
             # an ill-conditioned view (board nearly edge-on or tiny) stops cv::fisheye; drop the worst by spread
             spread = [np.ptp(v.corners, axis=0).prod() for v in use]
@@ -549,9 +968,10 @@ def calibrate(images, pattern, square_mm, module: Module, lens: Lens, progress=N
         return res
     for v in use:
         v.used = True
-    allerr = np.concatenate([np.linalg.norm(_reproject(v, obj, K, D) - v.corners, axis=1) for v in use])
+    allerr = np.concatenate([np.linalg.norm(_reproject(v, obj_of(v), K, D) - v.corners, axis=1) for v in use])
     res.rms = float(np.sqrt(np.mean(allerr ** 2)))
-    res.record = make_record(w, h, K[0, 0], K[1, 1], K[0, 2], K[1, 2], D.ravel(), res.rms, serial, source, len(use))
+    res.record = make_record(w, h, K[0, 0], K[1, 1], K[0, 2], K[1, 2], D.ravel(), res.rms, serial, source, len(use),
+                             unit_id=unit_id)
     pts = np.concatenate([v.corners for v in use])
     gy, gx = 8, 10
     cov, _, _ = np.histogram2d(pts[:, 1], pts[:, 0], bins=(gy, gx), range=((0, h), (0, w)))
@@ -712,12 +1132,118 @@ def board_views(module: Module, lens: Lens, rec: dict | None, pattern=(9, 6), sq
     return out
 
 
+def charuco_poses(intr: Intrinsics, spec: CharucoSpec, n: int, rng, partial: float = 0.4) -> list:
+    """Board poses [(Rb board -> optical, centre C in metres)] over the whole image: the first in the middle, then a
+    share `partial` cut off by the image border at its corners and edges (the views only a ChArUco board can use),
+    the rest whole and spread over the image. The board faces the camera (its printed side towards the lens, so the
+    markers are not mirrored), tilted and spun."""
+    from .mathutil import rot_x, rot_y, rot_z
+    bw, bh = (x / 1000.0 for x in spec.size_mm())
+    obj = spec.object_points() - np.array([bw / 2, bh / 2, 0])
+    lim = intr.max_theta - math.radians(1.0)
+    m = 0.01 * intr.width
+    out = []
+    tries = 0
+    while len(out) < n and tries < n * 800:
+        tries += 1
+        cut = bool(out) and rng.uniform() < partial
+        if not out:
+            u, v = intr.width / 2, intr.height / 2
+        elif cut:
+            e = rng.uniform(-0.02, 0.10)
+            if rng.uniform() < 0.6:                       # an image corner
+                cu, cv = rng.integers(2), rng.integers(2)
+                u = (e if cu == 0 else 1 - e) * intr.width
+                v = (e if cv == 0 else 1 - e) * intr.height
+            else:                                         # an edge
+                side, t = rng.integers(4), rng.uniform(0.15, 0.85)
+                u, v = [(e * intr.width, t * intr.height), ((1 - e) * intr.width, t * intr.height),
+                        (t * intr.width, e * intr.height), (t * intr.width, (1 - e) * intr.height)][side]
+        else:
+            u, v = rng.uniform(0.12, 0.88) * intr.width, rng.uniform(0.12, 0.88) * intr.height
+        d, th = intr.unproject(np.array([u]), np.array([v]))
+        d = d[0]
+        if th[0] > lim or not np.all(np.isfinite(d)):
+            continue
+        half = math.radians(rng.uniform(12, 26))         # angular half-width of the board
+        C = d * (bw / 2) / math.tan(half)
+        xb = np.cross([0, 1.0, 0], d)
+        if np.linalg.norm(xb) < 1e-6:
+            xb = np.array([1.0, 0, 0])
+        xb /= np.linalg.norm(xb)
+        Rb = np.stack([xb, np.cross(d, xb), d], 1) @ rot_z(rng.uniform(-math.pi, math.pi)) @ \
+            rot_x(rng.uniform(-0.6, 0.6)) @ rot_y(rng.uniform(-0.6, 0.6))
+        if float(Rb[:, 2] @ d) < math.cos(math.radians(60)):   # facing away from the lens, at most 60° off
+            continue
+        P = obj @ Rb.T + C
+        if (P[:, 2] <= 0.05).any():
+            continue
+        pu, pv, pth, ok = intr.project_dirs(P / np.linalg.norm(P, axis=1, keepdims=True))
+        inside = ok & (pth <= lim) & (pu >= m) & (pu <= intr.width - m) & (pv >= m) & (pv <= intr.height - m)
+        share = inside.mean()
+        if (cut and not (inside.sum() >= 15 and share <= 0.85)) or (not cut and share < 1.0):
+            continue
+        out.append((Rb, C))
+    return out
+
+
+def render_charuco(intr: Intrinsics, Rb, C, spec: CharucoSpec, w, h, seed=0, noise=2.0, supersample=2) -> np.ndarray:
+    """Grey image (h, w) of a ChArUco board (board -> optical rotation Rb, board centre C in metres) seen through intr:
+    each pixel's ray (supersample² rays a pixel) meets the board's plane and samples the board's own image."""
+    import cv2
+    from .synth import pixel_rays
+    ss = max(1, int(supersample))
+    W, H = w * ss, h * ss
+    d, th = pixel_rays(intr, W, H)
+    ppsq = 64                                            # board texture pixels per square
+    tex = spec.image(ppsq).astype(np.float32)
+    bw, bh = (x / 1000.0 for x in spec.size_mm())
+    nrm = Rb[:, 2]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = (C @ nrm) / (d @ nrm)
+    hit = (th <= intr.max_theta) & (t > 0) & np.isfinite(t)
+    P = d * np.where(hit, t, 0)[:, None] - C
+    x = P @ Rb[:, 0] + bw / 2
+    y = P @ Rb[:, 1] + bh / 2
+    k = ppsq / (spec.square_mm / 1000.0)
+    mx = np.where(hit, x * k - 0.5, -10).astype(np.float32).reshape(H, W)
+    my = np.where(hit, y * k - 0.5, -10).astype(np.float32).reshape(H, W)
+    board = cv2.remap(tex, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
+    az = np.arctan2(d[:, 1], d[:, 0]).reshape(H, W)
+    room = (120 + 18 * np.sin(az * 3) * np.cos(th.reshape(H, W) * 5)).astype(np.float32)
+    room[(th > intr.max_theta).reshape(H, W)] = 40.0
+    on = board >= 0
+    img = np.where(on, 25 + 210 * board / 255.0, room)
+    if ss > 1:
+        img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+    if noise:
+        img = img + np.random.default_rng(seed).normal(0, noise, img.shape)
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+def charuco_views(module: Module, lens: Lens, rec: dict | None, spec: CharucoSpec, n=16, seed=0, scale=0.5,
+                  noise=2.0, partial=0.4, progress=None) -> list:
+    """Synthetic ChArUco calibration set: [(name, image)] of a board (a screen) held over the image of a camera whose
+    true intrinsics are rec (the library lens when None), a share `partial` of the views cut off at the image's
+    corners and edges."""
+    truth = unit_lens(lens, module, rec) if rec else lens
+    intr = resolve(module, truth)
+    w, h = int(round(intr.width * scale)), int(round(intr.height * scale))
+    poses = charuco_poses(intr, spec, n, np.random.default_rng(seed), partial)
+    out = []
+    for i, (Rb, C) in enumerate(poses):
+        out.append((f'charuco_{i + 1:02d}', render_charuco(intr, Rb, C, spec, w, h, seed=seed * 101 + i, noise=noise)))
+        if progress:
+            progress((i + 1) / len(poses), f'Rendered view {i + 1} of {len(poses)}')
+    return out
+
+
 # ---------------------------------------------------------------- files
 def _kb_model(model: str) -> bool:
     return (model or '').lower().replace('-', '_') in ('fisheye', 'kannala_brandt', 'equidistant', 'kb4', 'kb', '')
 
 
-def _rec_from(K, D, w, h, model='', hint='', serial='', path='', temp_c=None, thermal=None) -> dict:
+def _rec_from(K, D, w, h, model='', hint='', serial='', path='', temp_c=None, thermal=None, unit_id=None) -> dict:
     K = np.asarray(K, float).reshape(3, 3)
     D = [] if D is None else np.asarray(D, float).ravel().tolist()
     if not _kb_model(model):
@@ -731,7 +1257,7 @@ def _rec_from(K, D, w, h, model='', hint='', serial='', path='', temp_c=None, th
     if not (w and h):
         raise ValueError('image size missing')
     r = make_record(w, h, K[0, 0], K[1, 1], K[0, 2], K[1, 2], D[:4], serial=serial,
-                    source=os.path.basename(path) if path else 'import', temp_c=temp_c)
+                    source=os.path.basename(path) if path else 'import', temp_c=temp_c, unit_id=unit_id)
     if isinstance(thermal, dict) and thermal:
         r['thermal'] = thermal
     r['hint'] = str(hint or '')
@@ -783,8 +1309,10 @@ def _opencv_storage(path) -> list:
         sn = node('serial', 'serial_number')
         tn = node(*TEMP_KEYS)
         temp = _temp(tn.real() if tn.isReal() or tn.isInt() else tn.string()) if tn is not None else None
+        un = node('unit_id')
         return [_rec_from(K, D, w, h, model, name.string() if name is not None else '',
-                          sn.string() if sn is not None else '', path, temp, _thermal_from_storage(fs))]
+                          sn.string() if sn is not None else '', path, temp, _thermal_from_storage(fs),
+                          un.string() if un is not None and un.isString() else None)]
     finally:
         fs.release()
 
@@ -805,6 +1333,8 @@ def _from_mapping(d: dict, path: str, hint='') -> list:
             r = dict(make_record(**{k: c['calib'][k] for k in ('width', 'height', 'fx', 'fy', 'cx', 'cy', 'k')},
                                  temp_c=temperature_of(c['calib'])),
                      **{k: c['calib'][k] for k in ('rms_px', 'serial', 'source', 'views', 'date') if k in c['calib']})
+            if clean_unit_id(c['calib'].get('unit_id')):
+                r['unit_id'] = clean_unit_id(c['calib']['unit_id'])
             if isinstance(c['calib'].get('thermal'), dict):
                 r['thermal'] = c['calib']['thermal']
             r['hint'] = c.get('tag', '')
@@ -831,13 +1361,13 @@ def _from_mapping(d: dict, path: str, hint='') -> list:
         if (not w or not h) and isinstance(d.get('resolution'), (list, tuple)):
             w, h = d['resolution'][:2]
         return [_rec_from(K, D, w, h, d.get('distortion_model', ''), d.get('camera_name', d.get('tag', hint)),
-                          d.get('serial', ''), path, temperature_of(d), d.get('thermal'))]
+                          d.get('serial', ''), path, temperature_of(d), d.get('thermal'), d.get('unit_id'))]
     if all(k in d for k in ('fx', 'fy', 'cx', 'cy')) and ('width' in d or 'image_width' in d):
         D = d.get('k') if isinstance(d.get('k'), list) else [d.get(f'k{i}', 0.0) for i in range(1, 5)]
         K = [[d['fx'], 0, d['cx']], [0, d['fy'], d['cy']], [0, 0, 1]]
         return [_rec_from(K, D, d.get('width', d.get('image_width')), d.get('height', d.get('image_height')),
                           d.get('model', d.get('distortion_model', '')), d.get('tag', d.get('camera', hint)),
-                          d.get('serial', ''), path, temperature_of(d), d.get('thermal'))]
+                          d.get('serial', ''), path, temperature_of(d), d.get('thermal'), d.get('unit_id'))]
     out = []
     for key in ('cameras', 'camera'):                           # Vantage exports and similar lists
         v = d.get(key)
@@ -855,11 +1385,16 @@ def _from_mapping(d: dict, path: str, hint='') -> list:
 
 
 def read_file(path: str) -> list:
-    """Unit calibrations in a file: [record + 'hint' (camera tag, name or topic) + 'file']."""
+    """Unit calibrations in a file: [record + 'hint' (camera tag, name or topic) + 'file']. A Hugin .pto or PTGui
+    .pts project gives one per image (core.stitcher_lens: each image's lens converted to the KB model)."""
     ext = os.path.splitext(path)[1].lower()
     with open(path, 'rb') as fh:
         head = fh.read(64)
-    if ext == '.xml' or head.lstrip().startswith(b'%YAML:1.0') or head.lstrip().startswith(b'%YAML 1.0'):
+    if ext in ('.pto', '.pts'):
+        from . import stitcher_lens
+        recs = [{k: v for k, v in r.items() if k not in ('fit', 'index')} for r in
+                stitcher_lens.records(stitcher_lens.read(path))]
+    elif ext == '.xml' or head.lstrip().startswith(b'%YAML:1.0') or head.lstrip().startswith(b'%YAML 1.0'):
         recs = _opencv_storage(path)
     elif ext == '.json':
         with open(path, encoding='utf-8') as fh:
@@ -883,7 +1418,7 @@ def _tokens(s: str) -> list:
 
 
 def match(records: list, cams: list) -> tuple[dict, list]:
-    """Assign records to cameras by tag, then by serial. Returns ({uid: record}, unmatched records)."""
+    """Assign records to cameras by tag, then by serial or label unit id. Returns ({uid: record}, unmatched records)."""
     def contains(src, tag):
         a, b = _tokens(src), _tokens(tag)
         return bool(b) and any(a[k:k + len(b)] == b for k in range(len(a) - len(b) + 1))
@@ -900,6 +1435,8 @@ def match(records: list, cams: list) -> tuple[dict, list]:
                     s = max(s, 10 * w + len(_tokens(tag)))      # 'FL_1' beats 'FL' in 'calib_FL_1'
             if r.get('serial') and c.calib and c.calib.get('serial') == r['serial']:
                 s = max(s, 70)
+            if r.get('unit_id') and c.calib and c.calib.get('unit_id') == r['unit_id']:
+                s = max(s, 80)                                  # the camera's label names the same unit
             if s:
                 scores.append((s, i, c.uid))
     scores.sort(key=lambda t: -t[0])
@@ -937,6 +1474,7 @@ def to_opencv_yaml(rec: dict, tag: str = '') -> str:
             f'distortion_coefficients: {mat(1, 4, rec["k"])}\n'
             f'rms_px: {float(rec.get("rms_px", 0))!r}\n'
             f'calibration_date: "{q(rec.get("date", ""))}"\n'
+            + (f'unit_id: "{q(clean_unit_id(rec["unit_id"]))}"\n' if clean_unit_id(rec.get('unit_id')) else '')
             + (f'temperature_c: {float(rec["temp_c"])!r}\n' if _temp(rec.get('temp_c')) is not None else '')
             + _thermal_yaml(rec.get('thermal'), mat))
 

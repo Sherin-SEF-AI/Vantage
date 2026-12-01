@@ -76,12 +76,12 @@ import os
 import threading
 import time
 import warnings
-from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import requirements as RQ
 
 SCHEMA = 'vantage.experiments/1'
@@ -174,7 +174,7 @@ def _version() -> str:
     try:
         from .. import __version__
         return __version__
-    except Exception:
+    except ImportError:                 # (run outside the package: no version to record)
         return ''
 
 
@@ -1108,28 +1108,23 @@ def evaluate(project, engine, responses, pose=None, rq_settings=None, cancel=Non
 
 
 # =========================================================================== keys, cache and journal
-_MESH_KEYS: OrderedDict = OrderedDict()
-_MESH_LOCK = threading.Lock()
+_MESH_KEYS = ResultCache(4, 'mesh content keys')        # id(mesh) -> (the mesh, its key): the id alone can be reused
 
 
 def _mesh_key(m) -> str:
     """A hash of the vehicle mesh's contents (stable across sessions, unlike its id)."""
     if m is None:
         return ''
-    with _MESH_LOCK:
-        hit = _MESH_KEYS.get(id(m))
-        if hit is not None and hit[0] is m:
-            return hit[1]
+    hit = _MESH_KEYS.get(id(m), touch=False)
+    if hit is not None and hit[0] is m:
+        return hit[1]
     h = hashlib.sha1()
     for a in (m.vertices, m.faces, m.face_part, m.face_zone):
         h.update(np.ascontiguousarray(a).tobytes())
     h.update(json.dumps([[p.name, p.role, getattr(p, 'material', '')] for p in m.parts], default=str).encode())
     h.update(json.dumps([z.to_dict() for z in getattr(m, 'zones', [])], default=str).encode())
     key = h.hexdigest()[:16]
-    with _MESH_LOCK:
-        _MESH_KEYS[id(m)] = (m, key)
-        while len(_MESH_KEYS) > 4:
-            _MESH_KEYS.popitem(last=False)
+    _MESH_KEYS.put(id(m), (m, key))
     return key
 
 
@@ -1239,25 +1234,16 @@ class PointCache:
             self._fh = None
 
 
-_SESSION: OrderedDict = OrderedDict()
-_SESSION_LOCK = threading.Lock()
+_SESSION = ResultCache(4, 'experiment session caches')
 
 
 def session_cache(bkey) -> PointCache:
     """This session's cache for the inputs bkey (a run cancelled and started again resumes from it)."""
-    with _SESSION_LOCK:
-        c = _SESSION.pop(bkey, None)
-        if c is None:                     # (an empty cache is falsy: it has a length)
-            c = PointCache()
-        _SESSION[bkey] = c
-        while len(_SESSION) > 4:
-            _SESSION.popitem(last=False)
-        return c
+    return _SESSION.get_or_compute(bkey, PointCache)     # (one PointCache per key, whoever asks first)
 
 
 def clear_session_cache():
-    with _SESSION_LOCK:
-        _SESSION.clear()
+    _SESSION.clear()
 
 
 # =========================================================================== validation

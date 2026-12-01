@@ -39,7 +39,9 @@ Sources read 2026-11-04:
 """
 from __future__ import annotations
 
+import json
 import math
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -246,7 +248,7 @@ def _kitti() -> ReferenceRig:
                                     'roll': 'estimated', 'model': 'stated'},
                               note='lateral spacing measured (calib_cam_to_cam T_0i), height stated (1.65 m), fore-aft '
                                    'estimated from Fig. 3; "opening angle ~90°" and the ROI\'s ~35° vertical are the '
-                                   'paper\'s (a diagonal-ish figure for a 4 mm lens on the 1/2" ICX267); facing '
+                                   'paper\'s (the horizontal field: the calibration gives 82.6° to 91.2°); facing '
                                    'forward, level (the calibration rotations are within 1°)'))
     lid = [RefSensor('Velodyne', 'lidar', 'roof 360°', vfov_deg=26.8, range_m=120.0,
                      position_m=(vx, 0.0, KITTI_VELO_H), yaw=0.0, pitch=0.0, roll=0.0, model='Velodyne HDL-64E',
@@ -378,7 +380,7 @@ def _lens_candidates(project):
             continue
         try:
             h = float(model_fov(m, ln, circle=True)[0])
-        except Exception:
+        except (ValueError, ArithmeticError, TypeError, IndexError):   # a lens without a usable model: not a candidate
             continue
         out.append((m, ln, h, m.width_px))
     return out
@@ -432,10 +434,35 @@ def _placements(mesh, vehicle_id):
             'rear': ((xr, 0.0, spec.plate_rear_z + 0.08), (-1.0, 0.0, 0.0))}
 
 
+SKIN_STANDOFF_M = 0.012        # a camera's optical centre above the body skin it is mounted on (as samples' mounts)
+UNDER_SKIN_REACH_M = 0.05      # a published camera this close under the template's roof skin is taken as on it
+
+
+def lift_out_of_roof(mesh, pos, standoff_m=SKIN_STANDOFF_M, reach_m=UNDER_SKIN_REACH_M):
+    """A published camera position against the template body: (position, metres raised). A camera that sits just
+    under the body's skin (the skin, facing up, at most reach_m above it) is raised straight up to standoff_m above
+    that skin; any other position is returned as it is, raised 0.
+
+    Why: a dataset's calibration is measured on the real car and its roof rack; the template body is a model of the
+    car's shape, a centimetre or two off in places. nuScenes' CAM_FRONT (z 1.511 m) lands a few millimetres under
+    the ZOE template's roof there, where every ray starts inside the body and the body-aware studies give the camera
+    no view. The roof's height is read from the body at the camera's own x and y, not from a constant."""
+    p = np.asarray(pos, float)
+    if mesh is None:
+        return (float(p[0]), float(p[1]), float(p[2])), 0.0
+    t, f = mesh.raycast(p[None], np.array([[0.0, 0.0, 1.0]]), faces_mask=mesh.occluder_faces())
+    if f[0] < 0 or not np.isfinite(t[0]) or t[0] > reach_m or mesh.normals[f[0]][2] <= 0.0:
+        return (float(p[0]), float(p[1]), float(p[2])), 0.0
+    lift = float(t[0]) + standoff_m
+    return (float(p[0]), float(p[1]), float(p[2]) + lift), lift
+
+
 def to_variant(project, rig: ReferenceRig, name=None):
     """A Vantage Variant of a placed reference rig: each camera the closest library module and lens (closest_camera),
     each lidar and radar its library model; measured and stated poses kept exact, estimated ones snapped onto the
-    project's body. Raises ValueError for a rig whose layout was never published."""
+    project's body. One exception, said in the variant's note: a published camera position that falls just under the
+    project body's roof skin is raised onto it (lift_out_of_roof). Raises ValueError for a rig whose layout was never
+    published."""
     from .project import Camera, Sensor, Variant
     from .samples import snap_point, link_pairs  # noqa: F401
     if rig.layout == 'none':
@@ -450,10 +477,13 @@ def to_variant(project, rig: ReferenceRig, name=None):
     for i, c in enumerate(rig.cameras):
         mid, lid, h, why = closest_camera(project, c)
         pos = c.position_m
+        lifted = 0.0
         if isinstance(pos, str):
             hint, d = places[pos]
-            p, _n = snap_point(mesh, hint, d, 0.012)
+            p, _n = snap_point(mesh, hint, d, SKIN_STANDOFF_M)
             pos = (float(p[0]), float(p[1]), float(p[2]))
+        else:
+            pos, lifted = lift_out_of_roof(mesh, pos)
         cam = Camera(tag=f'C{i + 1}', name=c.name, location=c.role, slot=i % 8, x=round(pos[0], 4),
                      y=round(pos[1], 4), z=round(pos[2], 4), yaw=float(c.yaw or 0.0), pitch=float(c.pitch or 0.0),
                      roll=float(c.roll or 0.0), module_id=mid, lens_id=lid, port=i + 1 if i < 8 else 0,
@@ -461,7 +491,9 @@ def to_variant(project, rig: ReferenceRig, name=None):
         v.cameras.append(cam)
         prov = ', '.join(f'{k} {p}' for k, p in sorted(c.prov.items()))
         lines.append(f'{cam.tag} {c.name}: {why}; {prov}' + (f'; unknown: {", ".join(c.missing())}'
-                                                              if c.missing() else ''))
+                                                              if c.missing() else '')
+                     + (f'; raised {lifted * 1000:.0f} mm from the published z {c.position_m[2]:.3f} m, which lies '
+                        f'under this body\'s roof skin, to {SKIN_STANDOFF_M * 1000:.0f} mm above it' if lifted else ''))
     k_l = k_r = 0
     for s in rig.lidars + rig.radars:
         if s.library_model:
@@ -515,3 +547,351 @@ def summary_table() -> list[dict]:
                     'radars': r.counts.get('radars'), 'layout': r.layout, 'provenance': r.provenance_mix(),
                     'library_vehicle': r.library_vehicle_id, 'sources': [u for _, u in r.sources]})
     return out
+
+
+# --------------------------------------------------------------------------------------------------- calibration files
+# Readers of the two public calibration layouts, and a Vantage project from each: for a user who has a dataset's own
+# files (a vehicle's or a day's calibration), where the library above holds one published set. Written from the
+# formats' documentation: the KITTI raw data development kit's readme (calib_cam_to_cam.txt, calib_velo_to_cam.txt)
+# and the nuScenes devkit's schema (calibrated_sensor.json, sensor.json).
+class CalibFileError(ValueError):
+    """A calibration file that does not hold what its documented layout says."""
+
+
+def _kitti_lines(path) -> dict:
+    """'key: numbers' lines of a KITTI calibration file; a value that is not all numbers is kept as text."""
+    out = {}
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            for ln in fh:
+                if ':' not in ln:
+                    continue
+                k, v = ln.split(':', 1)
+                try:
+                    out[k.strip()] = np.array([float(t) for t in v.split()], float)
+                except ValueError:
+                    out[k.strip()] = v.strip()
+    except OSError as e:
+        raise CalibFileError(f'{path} cannot be read: {e.strerror or e}') from None
+    return out
+
+
+def _shaped(d, key, shape, path, needed=True):
+    """d[key] as an array of that shape; None when absent and not needed."""
+    v = d.get(key)
+    if v is None and not needed:
+        return None
+    n = int(np.prod(shape))
+    if not isinstance(v, np.ndarray) or v.size != n or not np.all(np.isfinite(v)):
+        raise CalibFileError(f'{os.path.basename(path)}: {key} should be {n} finite numbers')
+    return v.reshape(shape)
+
+
+def read_kitti_calib(path, velo_path=None) -> dict:
+    """A KITTI raw-data calibration: path is calib_cam_to_cam.txt or its folder (calib_velo_to_cam.txt beside it, or
+    velo_path). Returns {'source', 'calib_time', 'cameras': {'00': {'S', 'K', 'D', 'R', 'T', 'S_rect', 'R_rect',
+    'P_rect'}, ...}, 'velo': {'R', 'T'} or None}, each an array in the file's own shape (K, R, R_rect 3 × 3, P_rect
+    3 × 4), as the devkit's readme defines them: X_xx = R_xx X_00 + T_xx takes camera 00 coordinates into camera xx
+    (before rectification), P_rect_xx R_rect_00 projects camera 00 coordinates into the rectified image xx, and
+    X_00 = R X_velo + T. A camera needs its raw set (S, K, R, T) or its rectified set (S_rect, P_rect); D is zero when
+    absent."""
+    folder = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
+    cam_path = os.path.join(path, 'calib_cam_to_cam.txt') if os.path.isdir(path) else path
+    d = _kitti_lines(cam_path)
+    ids = sorted({k.rsplit('_', 1)[1] for k in d if k.startswith(('K_', 'P_rect_')) and k.rsplit('_', 1)[1].isdigit()})
+    if not ids:
+        raise CalibFileError(f'{os.path.basename(cam_path)} holds no K_xx or P_rect_xx line: not a KITTI '
+                             'calib_cam_to_cam.txt')
+    cams = {}
+    for n in ids:
+        raw = f'K_{n}' in d
+        rect = f'P_rect_{n}' in d
+        c = {'S': _shaped(d, f'S_{n}', (2,), cam_path, raw), 'K': _shaped(d, f'K_{n}', (3, 3), cam_path, raw),
+             'R': _shaped(d, f'R_{n}', (3, 3), cam_path, raw), 'T': _shaped(d, f'T_{n}', (3,), cam_path, raw),
+             'S_rect': _shaped(d, f'S_rect_{n}', (2,), cam_path, rect),
+             'R_rect': _shaped(d, f'R_rect_{n}', (3, 3), cam_path, False),
+             'P_rect': _shaped(d, f'P_rect_{n}', (3, 4), cam_path, rect)}
+        D = d.get(f'D_{n}')
+        c['D'] = (np.zeros(5) if not isinstance(D, np.ndarray) or not np.all(np.isfinite(D))
+                  else np.r_[D.ravel(), np.zeros(5)][:5])
+        c['model'] = str(d.get(f'DISTORTION_MODEL_{n}', '') or 'plumb_bob')
+        cams[n] = c
+    vp = velo_path or os.path.join(folder, 'calib_velo_to_cam.txt')
+    velo = None
+    if velo_path or os.path.isfile(vp):
+        v = _kitti_lines(vp)
+        velo = {'R': _shaped(v, 'R', (3, 3), vp), 'T': _shaped(v, 'T', (3,), vp)}
+    names = d.get('camera_names')
+    return {'source': folder, 'calib_time': str(d.get('calib_time', '')), 'cameras': cams, 'velo': velo,
+            'names': names.split() if isinstance(names, str) else []}
+
+
+def kitti_camera_pose(calib, n, image='rect'):
+    """(R, t, K) with X_camera = R X_velo + t and pixels = K X_camera for camera n of a read_kitti_calib result,
+    optical axes (x right, y down, z forward). 'raw': the camera before rectification, R_xx (R X + T) + T_xx with
+    K_xx. 'rect': the rectified image, whose P_rect_xx projects rectified camera 00 coordinates R_rect_00 (R X + T):
+    P_rect_xx = K [Rr | tr] is split into its K and pose (KITTI's own files have Rr = I, every rectified camera
+    parallel to camera 00; Vantage's export writes each camera's own rotation there). Without a
+    calib_velo_to_cam.txt the Velodyne's frame stands for camera 00's own, turned to x forward, y left, z up."""
+    c = calib['cameras'][n]
+    v = calib.get('velo')
+    from .mathutil import BODY_TO_OPTICAL
+    Rv, Tv = (v['R'], v['T']) if v else (BODY_TO_OPTICAL, np.zeros(3))
+    if image == 'rect':
+        if c['P_rect'] is None:
+            raise CalibFileError(f'camera {n} has no P_rect_{n}: no rectified image')
+        from scipy.linalg import rq
+        first = calib['cameras'][sorted(calib['cameras'])[0]]
+        R0 = first['R_rect'] if first['R_rect'] is not None else np.eye(3)
+        P = c['P_rect']
+        K, Rr = rq(P[:, :3])
+        sign = np.diag(np.where(np.diag(K) < 0, -1.0, 1.0))        # RQ leaves the signs free: K's diagonal positive
+        K, Rr = K @ sign, sign @ Rr
+        if abs(K[2, 2]) < 1e-12 or np.linalg.det(Rr) < 0:
+            raise CalibFileError(f'P_rect_{n} is not a projection matrix')
+        return Rr @ R0 @ Rv, Rr @ (R0 @ Tv) + np.linalg.solve(K, P[:, 3]), K / K[2, 2]
+    if c['K'] is None:
+        raise CalibFileError(f'camera {n} has no K_{n}: no raw image')
+    return c['R'] @ Rv, c['R'] @ Tv + c['T'], c['K']
+
+
+def _calibrated_camera(project, variant, k, name, K, size, pixel_um, centre, R_vo, role='', kb=None, note='',
+                       max_half_deg=None, radtan=None):
+    """Add camera k to the variant with its own module and lens from a calibration: K (pixel centres at whole
+    numbers, as OpenCV and both datasets count them), the image size, the centre in the vehicle frame and the
+    optical-to-vehicle rotation. A pinhole (rectilinear) lens unless kb gives Kannala–Brandt terms or radtan a
+    plumb-bob calibration's k1, k2, p1, p2, k3 (the lens then carries them exactly: core.lens.lens_from_plumb_bob);
+    max_half_deg: how far off the axis the Kannala–Brandt terms hold (default: to the image's corner). The pixel pitch
+    only sets the scale between pixels and millimetres (a rectified image has none of its own)."""
+    from dataclasses import replace
+    from .lens import Lens, Module, lens_from_plumb_bob
+    from .mathutil import BODY_TO_OPTICAL, euler_zyx
+    from .project import Camera
+    w, h = int(round(float(size[0]))), int(round(float(size[1])))
+    fx, fy, cx, cy = float(K[0, 0]), float(K[1, 1]), float(K[0, 2]) + 0.5, float(K[1, 2]) + 0.5
+    if not (w > 0 and h > 0 and fx > 0 and fy > 0):
+        raise CalibFileError(f'{name}: the image size and focal lengths must be positive')
+    pm = float(pixel_um) * 1e-3
+    mid = f'calib_{k:02d}_{"".join(ch if ch.isalnum() else "_" for ch in name.lower())}'
+    project.modules[mid] = Module(id=mid, name=f'{name} (calibration)', width_px=w, height_px=h,
+                                  pixel_um=float(pixel_um), interface='', note=note)
+    corner = math.hypot(max(cx, w - cx), max(cy, h - cy) * fx / fy) / fx
+    if kb is None:
+        proj, kbt, half = 'rectilinear', (0.0, 0.0, 0.0, 0.0), min(math.degrees(math.atan(corner)) + 1.0, 89.0)
+    else:
+        from .lens import theta_of_r
+        proj, kbt = 'kannala_brandt', tuple(float(x) for x in kb)
+        half = min(math.degrees(float(theta_of_r(corner, 1.0, proj, kbt))) + 1.0, 100.0)
+    if max_half_deg is not None:
+        half = float(max_half_deg)
+    if radtan is not None and kb is None:
+        project.lenses[mid] = replace(lens_from_plumb_bob(mid, K, radtan, (w, h), pixel_um,
+                                                          name=f'{name} (calibration)', note=note),
+                                      label='unit', module_id=mid)
+    else:
+        project.lenses[mid] = Lens(id=mid, name=f'{name} (calibration)', label='unit', module_id=mid,
+                                   focal_mm=fx * pm, f_number=0.0, focus_near_m=0.0, projection=proj, kb=kbt,
+                                   max_half_deg=half, pp_offset_px=(cx - w / 2, cy - h / 2), aspect=fy / fx, note=note)
+    yaw, pitch, roll = euler_zyx(np.asarray(R_vo, float) @ BODY_TO_OPTICAL)
+    cam = Camera(tag=f'C{k + 1}', name=name, location=role, slot=k % 8, x=float(centre[0]), y=float(centre[1]),
+                 z=float(centre[2]), yaw=float(yaw), pitch=float(pitch), roll=float(roll), module_id=mid, lens_id=mid,
+                 port=k + 1 if k < 8 else 0, snap_normal=False)
+    variant.cameras.append(cam)
+    return cam
+
+
+def _calib_project(vehicle_id, name, variant_name, note):
+    """(project, variant): a bare project (no body) or one on a library vehicle, with a new, active variant."""
+    from .project import Project, Variant
+    if vehicle_id:
+        from . import samples
+        p = samples.template_project(vehicle_id)
+        v = Variant(name=variant_name)
+        p.variants.append(v)
+        p.active_uid = v.uid
+    else:
+        p = Project()
+        v = p.variant
+        v.name = variant_name
+    p.name = name
+    v.note = note
+    return p, v
+
+
+def kitti_project(calib, image='rect', velo_xyz=(KITTI_VELO_X_EST, 0.0, KITTI_VELO_H), pixel_um=4.65,
+                  lidar_model='velodyne_hdl64e_s2', vehicle_id=None, name=''):
+    """A Vantage project from a read_kitti_calib result: every camera with its own calibrated lens, and the Velodyne.
+
+    The vehicle frame is the Velodyne's (x forward, y left, z up: KITTI's own reference) moved to velo_xyz, its place
+    in Vantage's frame (default: Fig. 3's 1.73 m above the road and an estimated 1.64 m ahead of the rear axle); the
+    files do not say how the Velodyne sits on the car, so it is taken level and straight. image 'rect': the rectified
+    images most KITTI tools use (exact pinholes, S_rect and P_rect); 'raw': the images before rectification, each
+    lens rectilinear with the radial and tangential terms of D_xx (k1, k2, p1, p2, k3: the calibration's own model,
+    exact; core.lens.lens_from_plumb_bob). vehicle_id: a library vehicle to draw it on (KITTI's
+    'vw_passat_b6_variant'); None: no body. The project is new; nothing is read but calib."""
+    from .project import Sensor
+    if image not in ('rect', 'raw'):
+        raise ValueError('image: rect or raw')
+    src = os.path.basename(os.path.normpath(calib.get('source', '') or '')) or 'KITTI'
+    note = (f'From KITTI calibration files ({src}, calib_time {calib.get("calib_time") or "not given"}), '
+            f'{"rectified" if image == "rect" else "raw"} images. Vehicle frame: the Velodyne\'s, moved to '
+            f'({velo_xyz[0]:g}, {velo_xyz[1]:g}, {velo_xyz[2]:g}) m; the Velodyne is taken level and straight.')
+    p, v = _calib_project(vehicle_id, name or f'kitti-{src}', f'KITTI {src} ({image})', note)
+    off = np.asarray(velo_xyz, float)
+    for k, n in enumerate(sorted(calib['cameras'])):
+        c = calib['cameras'][n]
+        R, t, K = kitti_camera_pose(calib, n, image)
+        centre = -R.T @ t + off
+        nm = calib['names'][k] if k < len(calib.get('names', [])) else f'cam{n}'
+        if image == 'rect':
+            _calibrated_camera(p, v, k, nm, K, c['S_rect'], pixel_um, centre, R.T,
+                               note=f'P_rect_{n} of {src}: a rectified pinhole image.')
+            continue
+        kb = rt = None
+        if c['model'] == 'equidistant':                          # Vantage's own export: D holds Kannala–Brandt terms
+            kb, how = tuple(c['D'][:4]), f'K_{n} and D_{n} (equidistant) of {src}.'
+        elif np.any(np.abs(c['D'][:5]) > 0):
+            # the calibration's own plumb-bob model, radial and tangential terms alike (until round 18 the radial
+            # curve was followed by a Kannala–Brandt fit to about 0.3 px and the tangential terms were dropped)
+            rt = tuple(float(x) for x in c['D'][:5])
+            how = (f'K_{n} and D_{n} of {src}: rectilinear with the calibration\'s radial and tangential terms '
+                   f'(k1 k2 p1 p2 k3), exact.')
+        else:
+            how = f'K_{n} of {src}: no distortion given.'
+        _calibrated_camera(p, v, k, nm, c['K'], c['S'], pixel_um, centre, R.T, kb=kb, note=how, radtan=rt)
+    if calib.get('velo') is not None:
+        v.sensors.append(Sensor(tag='L1', name='Velodyne', kind='lidar', model_id=lidar_model, x=float(off[0]),
+                                y=float(off[1]), z=float(off[2]), yaw=0.0, pitch=0.0, roll=0.0))
+    p.add_log('import', note)
+    return p
+
+
+def read_nuscenes_calib(path) -> list:
+    """The rows of a nuScenes calibrated_sensor.json joined with sensor.json (path: their folder or either file), in
+    the file's order: [{'channel', 'modality', 'token', 'translation' (3,), 'rotation' (w, x, y, z; unit), 'K' (3 × 3
+    or None), 'distortion' (Vantage's own export's block, else None)}]. As the devkit's schema defines them, the
+    translation (metres) and rotation take the sensor's frame into the ego frame; a camera's frame is its optical one
+    (x right, y down, z forward)."""
+    folder = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
+    tables = {}
+    for nm in ('calibrated_sensor', 'sensor'):
+        f = os.path.join(folder, nm + '.json')
+        try:
+            with open(f, encoding='utf-8') as fh:
+                tables[nm] = json.load(fh)
+        except OSError:
+            raise CalibFileError(f'nuScenes needs calibrated_sensor.json and sensor.json side by side: '
+                                 f'{nm}.json is not in {folder}') from None
+        except ValueError as e:
+            raise CalibFileError(f'{nm}.json is not JSON: {e}') from None
+        if not isinstance(tables[nm], list):
+            raise CalibFileError(f'{nm}.json should be a list of rows')
+    chan = {s.get('token'): (str(s.get('channel', '')), str(s.get('modality', ''))) for s in tables['sensor']
+            if isinstance(s, dict)}
+    rows = []
+    for r in tables['calibrated_sensor']:
+        if not isinstance(r, dict) or r.get('sensor_token') not in chan:
+            continue
+        ch, mod = chan[r['sensor_token']]
+        try:
+            t = np.array([float(x) for x in r['translation']], float)
+            q = np.array([float(x) for x in r['rotation']], float)
+            Kl = r.get('camera_intrinsic') or []
+            K = np.array(Kl, float).reshape(3, 3) if len(Kl) == 3 else None
+        except (KeyError, TypeError, ValueError):
+            raise CalibFileError(f'The pose or intrinsics of {ch} in calibrated_sensor.json are not numbers.') from None
+        nq = float(np.linalg.norm(q)) if q.size == 4 else 0.0
+        if t.size != 3 or not np.all(np.isfinite(t)) or not math.isfinite(nq) or nq < 1e-9:
+            raise CalibFileError(f'{ch}: translation should be 3 numbers and rotation a w-first quaternion')
+        vd = r.get('vantage_distortion')
+        rows.append({'channel': ch, 'modality': mod, 'token': str(r.get('token', '')), 'translation': t,
+                     'rotation': q / nq, 'K': K, 'distortion': vd if isinstance(vd, dict) else None})
+    if not rows:
+        raise CalibFileError('calibrated_sensor.json holds no sensor of sensor.json.')
+    return rows
+
+
+def nuscenes_calibrations(rows) -> int:
+    """How many calibrations the rows hold: the most rows any one channel has (the full dataset has one set per
+    vehicle and recalibration; v1.0-mini several)."""
+    n = {}
+    for r in rows:
+        n[r['channel']] = n.get(r['channel'], 0) + 1
+    return max(n.values(), default=0)
+
+
+def nuscenes_project(rows, calibration=0, image_size=(1600, 900), pixel_um=4.5, lidar_model='velodyne_hdl32e',
+                     radar_model='conti_ars408_21', vehicle_id=None, name=''):
+    """A Vantage project from read_nuscenes_calib rows: the calibration-th row of every channel (0: the first set).
+    The ego frame is the rear-axle midpoint, x forward, y left, z up, as Vantage's; its height above the road is not
+    in the tables and is taken as zero (see the nuScenes rig above). Each camera gets its own pinhole lens from
+    camera_intrinsic over image_size (the tables do not hold the size; the dataset's images are 1600 × 900), a
+    Kannala–Brandt lens for a row of Vantage's own export. Lidars and radars become the given library models.
+    vehicle_id: a library vehicle to draw it on (nuScenes' 'renault_zoe_ph1'); None: no body."""
+    from .project import Sensor
+    seen, pick = {}, []
+    for r in rows:
+        i = seen.get(r['channel'], 0)
+        seen[r['channel']] = i + 1
+        if i == int(calibration):
+            pick.append(r)
+    if not pick:
+        raise CalibFileError(f'no calibration {calibration}: the file holds {nuscenes_calibrations(rows)}')
+    note = (f'From nuScenes calibrated_sensor.json, calibration {int(calibration)} of {nuscenes_calibrations(rows)}. '
+            f'Ego frame: the rear-axle midpoint, taken at road level; images {image_size[0]} × {image_size[1]}.')
+    p, v = _calib_project(vehicle_id, name or 'nuscenes-calibration', f'nuScenes calibration {int(calibration)}', note)
+    k = nl = nr = 0
+    for r in pick:
+        if r['K'] is not None and r['modality'] in ('camera', ''):
+            vd = r['distortion'] or {}
+            kb = vd.get('coefficients') if str(vd.get('model', '')).startswith('kannala') else None
+            _calibrated_camera(p, v, k, r['channel'], r['K'], vd.get('image_size') or image_size, pixel_um,
+                               r['translation'], _q_to_R(r['rotation']), kb=kb or None,
+                               role='rear' if r['channel'] == 'CAM_BACK' else 'surround',
+                               note='camera_intrinsic of calibrated_sensor.json.')
+            k += 1
+        elif r['modality'] in ('lidar', 'radar'):
+            y, pt, ro = sensor_ypr_from_quaternion(r['rotation'])
+            if r['modality'] == 'lidar':
+                nl += 1
+                tag, model = f'L{nl}', lidar_model
+            else:
+                nr += 1
+                tag, model = f'RD{nr}', radar_model
+            x, yy, z = (float(c) for c in r['translation'])
+            v.sensors.append(Sensor(tag=tag, name=r['channel'], kind=r['modality'], model_id=model, x=x, y=yy, z=z,
+                                    yaw=y, pitch=pt, roll=ro))
+    p.add_log('import', note)
+    return p
+
+
+def nuscenes_reference_rows() -> list:
+    """The published nuScenes calibration above (NUSCENES_CAMERAS, NUSCENES_LIDAR, NUSCENES_RADARS) as
+    read_nuscenes_calib rows."""
+    rows = []
+    for ch, t, q, fx, cy, cx in NUSCENES_CAMERAS:
+        rows.append({'channel': ch, 'modality': 'camera', 'token': '', 'translation': np.array(t, float),
+                     'rotation': np.array(q, float) / np.linalg.norm(q),
+                     'K': np.array([[fx, 0.0, cx], [0.0, fx, cy], [0.0, 0.0, 1.0]]), 'distortion': None})
+    for mod, lst in (('lidar', [NUSCENES_LIDAR]), ('radar', NUSCENES_RADARS)):
+        for ch, t, q in lst:
+            rows.append({'channel': ch, 'modality': mod, 'token': '', 'translation': np.array(t, float),
+                         'rotation': np.array(q, float) / np.linalg.norm(q), 'K': None, 'distortion': None})
+    return rows
+
+
+def project_from_calibration(path, **kw):
+    """A project from a public calibration folder: KITTI (calib_cam_to_cam.txt) or nuScenes (calibrated_sensor.json
+    with sensor.json), looked for in path and its 'kitti' and 'nuscenes' folders. Keywords go to kitti_project or
+    nuscenes_project."""
+    for sub in ('', 'kitti', 'nuscenes'):
+        d = os.path.join(path, sub) if sub else path
+        if os.path.isfile(os.path.join(d, 'calib_cam_to_cam.txt')):
+            return kitti_project(read_kitti_calib(d), **kw)
+        if os.path.isfile(os.path.join(d, 'calibrated_sensor.json')):
+            return nuscenes_project(read_nuscenes_calib(d), **kw)
+    if os.path.isfile(path) and os.path.basename(path) == 'calib_cam_to_cam.txt':
+        return kitti_project(read_kitti_calib(path), **kw)
+    if os.path.isfile(path) and os.path.basename(path) in ('calibrated_sensor.json', 'sensor.json'):
+        return nuscenes_project(read_nuscenes_calib(path), **kw)
+    raise CalibFileError(f'no KITTI calib_cam_to_cam.txt or nuScenes calibrated_sensor.json in {path}')

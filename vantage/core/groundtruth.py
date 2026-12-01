@@ -341,10 +341,130 @@ def r_of_theta(theta, f, projection: str, kb=(0.0, 0.0, 0.0, 0.0)):
     raise ValueError(projection)
 
 
+def lens_radtan(lens: dict):
+    """(k1, k2, p1, p2, k3) of a rig camera's 'lens' block when it is a rectilinear lens with radial or tangential
+    terms (core.lens: Lens.radtan), else None: the plain closed-form projection below then holds."""
+    rt = lens.get('radtan')
+    if not rt or lens.get('model') == 'pinhole' or lens.get('projection') != 'rectilinear':
+        return None
+    rt = tuple(float(k) for k in (list(rt) + [0.0] * 5)[:5])
+    return rt if any(rt) else None
+
+
+# ---- OpenCV's radial and tangential terms (k1, k2, p1, p2, k3) of a rectilinear lens: core.lens's radtan_distort,
+# radial_limit and radtan_undistort, copied like r_of_theta above so the bridge needs nothing but numpy (a test checks
+# that they agree with core.lens to the last bit)
+_RADTAN_TAN_MAX = math.tan(math.radians(89.9))
+RADTAN_TOL = 1e-12
+
+
+def radtan_distort(xn, yn, radtan):
+    """Ideal pinhole coordinates (x = X/Z, y = Y/Z) -> distorted ones (core.lens.radtan_distort)."""
+    k1, k2, p1, p2, k3 = radtan
+    r2 = xn * xn + yn * yn
+    rad = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+    return (xn * rad + 2 * p1 * xn * yn + p2 * (r2 + 2 * xn * xn),
+            yn * rad + p1 * (r2 + 2 * yn * yn) + 2 * p2 * xn * yn)
+
+
+def _radtan_jacobian(xn, yn, radtan):
+    k1, k2, p1, p2, k3 = radtan
+    r2 = xn * xn + yn * yn
+    rad = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+    dr = 2 * (k1 + r2 * (2 * k2 + r2 * 3 * k3))
+    cross = xn * yn * dr + 2 * p1 * xn + 2 * p2 * yn
+    return (rad + xn * xn * dr + 2 * p1 * yn + 6 * p2 * xn, cross,
+            cross, rad + yn * yn * dr + 6 * p1 * yn + 2 * p2 * xn)
+
+
+def radtan_limit(radtan) -> float:
+    """tan θ where the radial curve t·(1 + k1t² + k2t⁴ + k3t⁶) stops rising, at most tan 89.9° (core.lens's
+    radial_limit of the three radial terms, with the cap projection and its inverse use)."""
+    k = (float(radtan[0]), float(radtan[1]), float(radtan[4]))
+    if not any(k):
+        return _RADTAN_TAN_MAX
+    roots = np.roots([7 * k[2], 5 * k[1], 3 * k[0], 1.0])           # d/dt = 0 in s = t²
+    pos = [float(r.real) for r in np.atleast_1d(roots) if abs(r.imag) < 1e-9 * max(1.0, abs(r.real)) and r.real > 0]
+    return min(math.sqrt(min(pos)), _RADTAN_TAN_MAX) if pos else _RADTAN_TAN_MAX
+
+
+def _radial_inverse(x, k, top):
+    """t ≥ 0 with t·(1 + k1t² + k2t⁴ + k3t⁶) = x on the rising part of the curve (core.lens._radial_inverse)."""
+    def curve(t):
+        t2 = t * t
+        return t * (1 + t2 * (k[0] + t2 * (k[1] + t2 * k[2])))
+
+    def slope(t):
+        t2 = t * t
+        return 1 + t2 * (3 * k[0] + t2 * (5 * k[1] + t2 * 7 * k[2]))
+    x = np.asarray(x, float)
+    t = np.clip(np.array(x, float, copy=True), 0.0, top)
+    for i in range(40):
+        g = curve(t) - x
+        d = slope(t)
+        t = np.clip(t - g / np.where(np.abs(d) < 1e-9, 1e-9, d), 0.0, top)
+        if i >= 3 and not np.any(np.abs(g) > 1e-15):
+            break
+    bad = np.abs(curve(t) - x) > 1e-12 * (1 + np.abs(x))
+    if np.any(bad):
+        lo, hi = np.zeros_like(t), np.full_like(t, top)
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            below = curve(mid) < x
+            lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
+        t = np.where(bad, 0.5 * (lo + hi), t)
+    return t
+
+
+def radtan_undistort(xd, yd, radtan, tol=RADTAN_TOL, iters=50):
+    """Distorted pinhole coordinates -> (xn, yn, found): core.lens.radtan_undistort (Newton's method on both
+    coordinates from the inverse of the radial curve; found is False where no ray on the rising part of the radial
+    curve gives that point)."""
+    xd, yd = np.asarray(xd, float), np.asarray(yd, float)
+    k = (float(radtan[0]), float(radtan[1]), float(radtan[4]))
+    top = radtan_limit(radtan)
+    rd = np.hypot(xd, yd)
+    r0 = _radial_inverse(rd, k, top) if any(k) else np.minimum(rd, top)
+    s0 = np.where(rd > 1e-300, r0 / np.where(rd > 1e-300, rd, 1.0), 1.0)
+    x, y = xd * s0, yd * s0
+    x0, y0 = x, y
+    for _ in range(iters):
+        fx, fy = radtan_distort(x, y, radtan)
+        ex, ey = fx - xd, fy - yd
+        if not np.any(np.hypot(ex, ey) > tol):
+            break
+        a, b, c, d = _radtan_jacobian(x, y, radtan)
+        det = a * d - b * c
+        det = np.where(np.abs(det) < 1e-12, 1e-12, det)
+        x, y = x - (d * ex - b * ey) / det, y - (a * ey - c * ex) / det
+        r = np.hypot(x, y)                                           # stay on the rising part of the radial curve
+        over = r > top
+        x, y = np.where(over, x * top / np.where(over, r, 1.0), x), np.where(over, y * top / np.where(over, r, 1.0), y)
+    fx, fy = radtan_distort(x, y, radtan)
+    found = (np.hypot(fx - xd, fy - yd) <= tol * 10 * (1 + rd)) & np.isfinite(x) & np.isfinite(y)
+    return np.where(found, x, x0), np.where(found, y, y0), found
+
+
+def _radtan_coords(x, y, z, rt):
+    """Distorted pinhole coordinates of optical-frame points through a rectilinear lens's radial and tangential terms
+    and where the model holds, with a ray past the top of the radial curve held there and marked invalid, as
+    core.lens's Intrinsics.project_dirs does."""
+    front = z > 1e-9
+    zs = np.where(front, z, 1.0)
+    xn, yn = np.where(front, x / zs, 0.0), np.where(front, y / zs, 0.0)
+    top = radtan_limit(rt)
+    rn = np.hypot(xn, yn)
+    over = rn > top
+    k = np.where(over, top / np.where(over, rn, 1.0), 1.0)
+    xd, yd = radtan_distort(xn * k, yn * k, rt)
+    return xd, yd, front & ~over
+
+
 def project(lens: dict, P) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Optical-frame points or directions (K, 3) -> (u, v, theta, ok): u, v in the output image's pixel-edge coordinates
     (pixel (i, j) covers [i, i+1) × [j, j+1)), theta the angle off the axis, ok where the lens model holds (theta
-    within its field; a pinhole: in front). lens: a rig camera's 'lens' block (core.simrig)."""
+    within its field; a pinhole: in front). lens: a rig camera's 'lens' block (core.simrig); a rectilinear lens's
+    'radtan' terms (k1 k2 p1 p2 k3) are applied where the block has them."""
     P = np.asarray(P, float).reshape(-1, 3)
     x, y, z = P[:, 0], P[:, 1], P[:, 2]
     rho = np.hypot(x, y)
@@ -357,6 +477,13 @@ def project(lens: dict, P) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarr
         return K[0, 0] * x / zz + K[0, 2] + 0.5, K[1, 1] * y / zz + K[1, 2] + 0.5, theta, ok
     W, H = lens['sensor_size']
     w, h = lens['image_size']
+    rt = lens_radtan(lens)
+    if rt is not None:
+        f = float(lens['f_px'])
+        xd, yd, inside = _radtan_coords(x, y, z, rt)
+        us = float(lens['cx']) + f * xd
+        vs = float(lens['cy']) + f * float(lens.get('aspect', 1.0)) * yd
+        return us * (w / W), vs * (h / H), theta, inside & (theta <= max_t) & (z > 1e-6)
     r = r_of_theta(theta, float(lens['f_px']), lens['projection'], lens.get('kb', (0, 0, 0, 0)))
     s = np.where(rho > 1e-12, r / np.where(rho > 1e-12, rho, 1.0), 0.0)
     us = float(lens['cx']) + x * s

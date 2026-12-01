@@ -11,9 +11,17 @@ edit) when they still hold the live URLs. Render size, served size and the camer
 GPU), kept in the settings, not in the project.
 
 The panel's own table runs core.rig_health on the same streams while it is shown (the Live rig page runs its own while
-that page is shown), so a fault and the verdict it causes are side by side here."""
+that page is shown), so a fault and the verdict it causes are side by side here.
+
+A live tool, not a ui.pagebase.PageBase: nothing it holds is "of the design". Its two long waits (the start, up to
+the first frames; the tidy-up after Stop live) are jobs of the window's JobManager, so they are in the status bar's
+job list and the start can be cancelled there as well as with Stop live; they are not bound to the project (a live
+server is stopped, never dropped, when another project is opened). What comes back many times a second or lasts a few
+milliseconds (the live server's events, the status poll, a fault's reply, the body masks, the drift step) stays on
+the panel's own signals: as jobs they would push everything else out of the job history."""
 from __future__ import annotations
 
+import logging
 import copy
 import datetime as _dt
 import json
@@ -23,6 +31,7 @@ import subprocess
 import threading
 import time
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout,
@@ -34,6 +43,8 @@ from ...core import simrig as SR
 from ...core import carla_live as CL
 from ...sim import live as LV
 from ...sim import server as SV
+from ..jobs import JobManager
+from ..store import Section as S, study
 from ..theme import STATUS, mono
 from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
 
@@ -56,18 +67,72 @@ COLS = (('Camera', ''),
                   'against the project\'s body when the server has no mask'),
         ('Fault', 'Faults injected on the camera now'))
 HEALTH = {'ok': 'good', 'warning': 'warning', 'fault': 'critical'}
+# the sections the panel follows: "my vehicle's body" is core.ego_composite's setting (its own study section from
+# this panel, the whole analysis section from the main window's Composite my body into a drive…)
+EGO_SECTIONS = frozenset({str(S.ANALYSIS), study('ego_composite')})
+CAM_SECTIONS = frozenset(str(x) for x in (S.VARIANT, S.VARIANTS, S.LIBRARY))
 
 
 class _Sig(QObject):
-    progress = pyqtSignal(int, str)
-    started = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    stopped = pyqtSignal(int, str)
+    """What the live session sends back many times over, from its reader and helper threads (the start and the
+    tidy-up are jobs of the window's JobManager)."""
     event = pyqtSignal(int, object)
     status = pyqtSignal(int, object)
     reply = pyqtSignal(str, object)
     view = pyqtSignal(object)
     body = pyqtSignal(int, str, object)
+
+
+class _Stop:
+    """Stop live (the panel's event) or Cancel in the status bar's job list (the job's), as one thing to ask and to
+    wait on."""
+
+    def __init__(self, event, also):
+        self.event, self.also = event, also
+
+    def is_set(self) -> bool:
+        return self.event.is_set() or bool(self.also())
+
+    def wait(self, timeout) -> bool:
+        if not self.is_set():
+            self.event.wait(timeout)
+        return self.is_set()
+
+
+def _kill(held, wait=10.0):
+    """End the live session `held` describes, whatever state the panel is in (or whether it still exists): a start
+    in progress is told to stop, the live server is asked to stop and tidy CARLA up (signalled when it does not),
+    and a CARLA server the panel started is stopped. held: the panel's own record {'lock', 'cancel', 'proc', 'port',
+    'server'}; nothing of the panel itself is touched."""
+    held['cancel'].set()
+    with held['lock']:
+        proc, port = held['proc'], held['port']
+    if proc is not None and proc.poll() is None:
+        try:
+            if port:
+                LV.LiveClient(port, timeout=1.0).stop()
+            proc.wait(wait)
+        except Exception:                             # noqa: BLE001
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(5.0)
+            except (OSError, subprocess.TimeoutExpired):  # best effort: the server may be gone already, or ignore it
+                logging.getLogger(__name__).warning('the CARLA live server %s did not stop', proc.pid, exc_info=True)
+    srv, held['server'] = held.get('server'), None
+    if srv is not None:
+        srv.stop(wait)
+
+
+def _last_rites(held):
+    """The slot of the panel's destroyed signal: the page (or its window) was deleted while a session was starting
+    or streaming. It holds the record, never the panel, and does not make the deletion wait for CARLA."""
+    def end(*_):
+        with held['lock']:
+            alive = held['proc'] is not None or held.get('server') is not None
+        held['cancel'].set()
+        if alive:
+            threading.Thread(target=_kill, args=(held,), name='carla-live-stop', daemon=True).start()
+    return end
 
 
 def _item(text, tip='', num=False, color=None):
@@ -205,11 +270,10 @@ class SimLivePanel(QWidget):
         self.ctx = ctx
         self.host = host                  # the CARLA page (its installation, server and settings), or None
         self.setObjectName('panel')
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
+        self._start_job = None            # the start, while it waits for the first frames
         self.sig = _Sig()
-        self.sig.progress.connect(self._on_progress)
-        self.sig.started.connect(self._on_started)
-        self.sig.failed.connect(self._on_failed)
-        self.sig.stopped.connect(self._on_stopped)
         self.sig.event.connect(self._on_event)
         self.sig.status.connect(self._on_status)
         self.sig.reply.connect(self._on_reply)
@@ -228,6 +292,11 @@ class SimLivePanel(QWidget):
         self._gen = 0
         self._cancel = threading.Event()
         self._plock = threading.Lock()
+        self._stop_why = ''               # Stop live asked for while starting: why, for when the start completes
+        # the live server's process as the start's worker knows it (before the panel has taken the session over) and
+        # a CARLA server this panel started: what _kill() ends when the panel closes, is deleted or the app quits
+        self._held = {'lock': self._plock, 'cancel': self._cancel, 'proc': None, 'port': None, 'server': None}
+        self.destroyed.connect(_last_rites(self._held))
         self._for_project = None
         self._saved = None                # tag -> the stream it had before (None: none)
         self._urls = {}                   # tag -> the live URL put in its place
@@ -301,7 +370,7 @@ class SimLivePanel(QWidget):
         self.serve = SegmentedControl([('sensor', 'Sensor size'), ('render', 'As rendered')], 'sensor')
         self.serve.setToolTip('Sensor size: frames resized to the module\'s resolution, as rig health expects them. As '
                               'rendered: smaller frames, less to encode and decode')
-        self.serve.changed.connect(lambda k: self.ctx.settings.setValue(KEY_SERVE, k))
+        self.serve.changed.connect(self._serve_changed)
         row.addWidget(self.serve)
         row.addStretch(1)
         lay.addLayout(row)
@@ -311,13 +380,13 @@ class SimLivePanel(QWidget):
                                                               'in '
                                                               'real time, point the cameras\' streams at it (undoable) '
                                                               'and open the Live rig page')
-        self.b_start.clicked.connect(lambda: self.start())
+        self.b_start.clicked.connect(self._start_clicked)
         brow.addWidget(self.b_start)
         self.b_stop = button('Stop live', 'ghost', 'stop', 'Stop streaming, tidy CARLA up and put the streams back')
-        self.b_stop.clicked.connect(lambda: self.stop())
+        self.b_stop.clicked.connect(self._stop_clicked)
         brow.addWidget(self.b_stop)
         self.b_page = button('Live rig page', 'ghost', 'external', 'Open the Live rig page with the fault window')
-        self.b_page.clicked.connect(lambda: self.open_rig_page())
+        self.b_page.clicked.connect(self._page_clicked)
         brow.addWidget(self.b_page)
         self.b_faults = button('Fault window', 'ghost', 'warning', 'The fault controls in a small window that stays up '
                                                                   'on other pages')
@@ -382,6 +451,18 @@ class SimLivePanel(QWidget):
     def scale_value(self) -> float:
         return min(max(self.scale.value() / 100.0, SR.LIMITS['image_scale'][0]), 1.0)
 
+    def _serve_changed(self, k):
+        self.ctx.settings.setValue(KEY_SERVE, k)
+
+    def _start_clicked(self, *_):
+        self.start()
+
+    def _stop_clicked(self, *_):
+        self.stop()
+
+    def _page_clicked(self, *_):
+        self.open_rig_page()
+
     def _scale_changed(self, v):
         self.ctx.settings.setValue(KEY_SCALE, self.scale_value())
         self.scale.set_value(100.0 * self.scale_value())
@@ -423,14 +504,15 @@ class SimLivePanel(QWidget):
 
             def fn(p):
                 p.analysis.ego_composite = d
-            self.ctx.store.edit('analysis', fn, f'Live rig · my vehicle\'s body {"on" if on else "off"}')
+            # the study's own section: the coverage analysis does not read it and does not run again
+            self.ctx.store.edit_study('ego_composite', fn, f'Live rig · my vehicle\'s body {"on" if on else "off"}')
         client = self.client
         if client is not None:
             def push():
                 try:
                     client.ego(bool(on))
-                except Exception:                  # noqa: BLE001 — the next session starts with the setting
-                    pass
+                except (OSError, LV.LiveError):    # the session has ended: the next one starts with the setting
+                    logging.getLogger(__name__).info('the live session did not take the body switch', exc_info=True)
             threading.Thread(target=push, daemon=True).start()
 
     def _cams_changed(self, *_):
@@ -480,7 +562,8 @@ class SimLivePanel(QWidget):
                                 'and start it again with rendering.')
         self._gen += 1
         gen = self._gen
-        self._cancel = threading.Event()
+        self._cancel = self._held['cancel'] = threading.Event()
+        self._stop_why = ''
         self._for_project = p
         self._server_started = False
         self.report = None
@@ -496,10 +579,34 @@ class SimLivePanel(QWidget):
                 '--report', os.path.join(folder, 'live.json')]
         snap = p.snapshot()
         self._set_state('starting', 'Starting…')
-        threading.Thread(target=self._work, name='carla-live-start', daemon=True,
-                         args=(gen, snap, st, tags, self.scale_value(), folder, py, self.extra_pythonpath or
-                               self._hattr('extra_pythonpath', '') or '', args, self._cancel,
-                               self._server_started)).start()
+        scale, extra = self.scale_value(), self.extra_pythonpath or self._hattr('extra_pythonpath', '') or ''
+        stop, waited, panel = self._cancel, self._server_started, self
+
+        def work(progress, cancel):
+            stopper = _Stop(stop, cancel)
+            out = panel._work(gen, snap, st, tags, scale, folder, py, extra, args, stopper, waited, progress)
+            if out[0] == 'started' and stopper.is_set():
+                # Stop live (or Cancel, another project, the window closing) came while the first frames were on
+                # their way: the session is never handed over; the live server is stopped here and now
+                SimLivePanel._end_proc(out[2], out[1].get('port'))
+                return 'stopped', 'cancelled'
+            return out
+
+        def done(out):
+            panel._start_ended(gen, out)
+
+        def failed(msg):                              # _work reports its own failures: this is what it did not catch
+            panel._start_ended(gen, ('failed', msg.splitlines()[0] if msg else 'unknown error'))
+
+        def moved(frac, text=''):
+            panel._on_progress(gen, text)
+        # not bound to the project: when another is opened the session is stopped and tidied up (_on_project_replaced),
+        # never just dropped with its live server left running
+        self._start_job = self.jobs.start('CARLA live · starting', work, done, failed, owner=self, on_progress=moved,
+                                          bound=False)
+        if self._start_job is None:                   # the window is closing
+            self._set_state('off', '')
+            return False
         return True
 
     def _refuse(self, text) -> bool:
@@ -520,10 +627,11 @@ class SimLivePanel(QWidget):
                            'server.log')
         try:
             os.makedirs(os.path.dirname(log), exist_ok=True)
-            self._own_server = SV.Server(root, st.port, st.memory_gb, st.quality, False, log)
-            self._own_server.start()
+            srv = SV.Server(root, st.port, st.memory_gb, st.quality, False, log)
+            self._own_server = self._held['server'] = srv
+            srv.start()
         except Exception as e:                        # noqa: BLE001 (shown)
-            self._own_server = None
+            self._own_server = self._held['server'] = None
             return self._refuse(f'The CARLA server did not start: {e}')
         return True
 
@@ -542,14 +650,11 @@ class SimLivePanel(QWidget):
         srv = self._own_server or self._hattr('server')
         return srv is not None and getattr(srv, 'proc', None) is not None and srv.proc.poll() is not None
 
-    def _work(self, gen, snap, st, tags, scale, folder, py, extra, args, cancel, waited_server):
-        """(a worker thread) The server answering, the live rig, the live server streaming: started(info) or
-        failed(message); stopped('cancelled') when Stop came first."""
+    def _work(self, gen, snap, st, tags, scale, folder, py, extra, args, cancel, waited_server, progress):
+        """(a worker thread) The server answering, the live rig, the live server streaming. What it came to:
+        ('started', info, process), ('failed', message), or ('stopped', 'cancelled') when Stop came first."""
         def prog(text):
-            try:
-                self.sig.progress.emit(gen, text)
-            except RuntimeError:
-                pass
+            progress(0.0, text)                       # no fraction to give: the wait is CARLA's
         proc = None
         port = None
         try:
@@ -580,7 +685,7 @@ class SimLivePanel(QWidget):
                     raise LV.Cancelled()
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL, text=True,
                                         env=env, start_new_session=True, cwd=folder)
-                self.proc = proc
+                self._hold(proc)
             log.close()                               # the child keeps its own descriptor
             events = []
             done = threading.Event()
@@ -610,6 +715,8 @@ class SimLivePanel(QWidget):
                     raise LV.Cancelled()
                 if port is None:
                     port = next((e['port'] for e in events if e.get('event') == 'listening'), None)
+                    if port is not None:
+                        self._hold_port(proc, port)
                 bad = next((e for e in events if e.get('state') == 'failed' or e.get('event') == 'stopped'), None)
                 if bad is not None or done.is_set():
                     raise RuntimeError(self._why(bad, folder))
@@ -623,8 +730,7 @@ class SimLivePanel(QWidget):
                                 'tick_hz': rig.doc['simulation']['tick_hz'],
                                 'schedule': rh.schedule_offsets(rig.doc),
                                 'render_mpx': round(sum(c['render_mpx'] for c in rig.doc['cameras']), 2)}
-                        self.sig.started.emit(gen, info)
-                        return
+                        return 'started', info, proc
                     state = {'connecting': 'Connecting to CARLA', 'warming up': 'Traffic settling',
                              'streaming': 'First frames'}.get(s.get('state'), 'Starting the live server')
                     if state != last:
@@ -635,16 +741,10 @@ class SimLivePanel(QWidget):
                 cancel.wait(0.25)
         except LV.Cancelled:
             self._end_proc(proc, port)
-            try:
-                self.sig.stopped.emit(gen, 'cancelled')
-            except RuntimeError:
-                pass
+            return 'stopped', 'cancelled'
         except Exception as e:                        # noqa: BLE001 (shown)
             self._end_proc(proc, port)
-            try:
-                self.sig.failed.emit(gen, str(e) if isinstance(e, RuntimeError) else f'{type(e).__name__}: {e}')
-            except RuntimeError:
-                pass
+            return 'failed', str(e) if isinstance(e, RuntimeError) else f'{type(e).__name__}: {e}'
 
     @staticmethod
     def _why(ev, folder) -> str:
@@ -658,7 +758,26 @@ class SimLivePanel(QWidget):
         return 'The live server stopped' + (f': {" · ".join(tail)}' if tail else ' without a word') + \
             f' (see {os.path.join(folder, "live.log")}).'
 
-    def _end_proc(self, proc, port):
+    def _hold(self, proc):
+        """(the start's worker, under the process lock) The live server's process, from the moment it exists."""
+        self.proc = self._held['proc'] = proc
+        self._held['port'] = None
+
+    def _hold_port(self, proc, port):
+        """(the start's worker) The port the live server listens on, as soon as it says so: a stop that comes before
+        the panel has taken the session over can still ask it to tidy up."""
+        with self._plock:
+            if self._held['proc'] is proc:
+                self._held['port'] = port
+
+    def _let_go(self):
+        """The live server's process has ended (or is being ended by a job that holds it): nothing left to stop."""
+        with self._plock:
+            self.proc = self._held['proc'] = None
+            self._held['port'] = None
+
+    @staticmethod
+    def _end_proc(proc, port):
         """(a worker thread) Ask the live server to stop and tidy up; signal it, then kill it, when it does not."""
         if proc is None:
             return
@@ -683,8 +802,37 @@ class SimLivePanel(QWidget):
                 continue
 
     # ------------------------------------------------------------------ started, stopped
+    def _start_ended(self, gen, out):
+        """The start's job is over (main thread): streaming, failed, or stopped before the first frames."""
+        self._start_job = None
+        kind = out[0] if isinstance(out, tuple) and out else 'stopped'
+        if kind == 'started':
+            info, proc = out[1], out[2]
+            if sip.isdeleted(self) or gen != self._gen or self.state != 'starting':
+                self._abandon(gen, info, proc)
+            else:
+                self._on_started(gen, info)
+        elif sip.isdeleted(self):
+            return
+        elif kind == 'failed':
+            self._on_failed(gen, out[1])
+        else:
+            self._on_stopped(gen, out[1] if len(out) > 1 else 'cancelled')
+
+    def _abandon(self, gen, info, proc):
+        """The first frames arrived after Stop live was pressed (or another project was opened, or the page went):
+        the session is never taken over. No stream is pointed at it; the live server is told to stop and CARLA is
+        tidied up as after any Stop. (It used to be ignored here, and ran on until the app quit.)"""
+        port = info.get('port')
+        if sip.isdeleted(self) or gen != self._gen or self.state != 'stopping':
+            threading.Thread(target=SimLivePanel._end_proc, args=(proc, port), name='carla-live-stop',
+                             daemon=True).start()
+            return
+        self.port = port
+        self._tidy(gen, proc, port, self._stop_why or 'stopped')
+
     def _on_progress(self, gen, text):
-        if gen == self._gen and self.state == 'starting':
+        if gen == self._gen and self.state == 'starting' and text and not sip.isdeleted(self):
             self.status_line.set(None, f'Starting live · {text}…')
 
     def _on_started(self, gen, info):
@@ -713,8 +861,7 @@ class SimLivePanel(QWidget):
     def _on_failed(self, gen, msg):
         if gen != self._gen:
             return
-        with self._plock:
-            self.proc = None
+        self._let_go()
         self._restore_streams()
         self._stop_server_if_ours()
         self._close_fault_window()
@@ -735,8 +882,7 @@ class SimLivePanel(QWidget):
             self._restore_streams()
             self._stop_server_if_ours()
             self._close_fault_window()
-            with self._plock:
-                self.proc = None
+            self._let_go()
             self._read_report()
             why = self.message or f'exit code {ev.get("code")}'
             self._set_state('failed' if ev.get('code') else 'off', f'The live server stopped: {why}')
@@ -756,24 +902,35 @@ class SimLivePanel(QWidget):
         self._restore_streams()
         self._close_fault_window()
         if was == 'starting':
-            return True                               # the start's worker sees the cancel and reports stopped
+            # the start's worker sees the cancel and reports stopped; when the first frames are already on their
+            # way, the start completes instead and _start_ended tears the session down (_abandon)
+            self._stop_why = why
+            return True
         with self._plock:
             proc, port = self.proc, self.port
-
-        def work():
-            self._end_proc(proc, port)
-            try:
-                self.sig.stopped.emit(gen, why)
-            except RuntimeError:
-                pass
-        threading.Thread(target=work, name='carla-live-stop', daemon=True).start()
+        self._tidy(gen, proc, port, why)
         return True
+
+    def _tidy(self, gen, proc, port, why):
+        """The live server told to stop and CARLA tidied up, as a job of the window; then _on_stopped."""
+        panel = self
+
+        def work(progress, cancel):                   # (it cannot be cancelled: CARLA must be left tidy)
+            SimLivePanel._end_proc(proc, port)
+            return (why,)
+
+        def done(_out):
+            if not sip.isdeleted(panel):
+                panel._on_stopped(gen, why)
+        if self.jobs.start('CARLA live · tidying up', work, done, done, owner=self, bound=False) is None:
+            # the window is closing: the live server is still told to stop
+            threading.Thread(target=SimLivePanel._end_proc, args=(proc, port), name='carla-live-stop',
+                             daemon=True).start()
 
     def _on_stopped(self, gen, why):
         if gen != self._gen:
             return
-        with self._plock:
-            self.proc = None
+        self._let_go()
         self.port = None
         self.client = None
         self._stop_server_if_ours()
@@ -798,30 +955,22 @@ class SimLivePanel(QWidget):
         self._server_started = False
         if self._own_server is not None:
             srv, self._own_server = self._own_server, None
+            self._held['server'] = None
             threading.Thread(target=srv.stop, daemon=True).start()
         elif self.host is not None and hasattr(self.host, 'stop_server'):
             self.host.stop_server()
 
     def shutdown(self):
-        """On quit: the live server and a server this panel started go with the app (it would stop by itself when the
-        app is gone, through --parent-pid)."""
-        self._cancel.set()
-        with self._plock:
-            proc, port = self.proc, self.port
-        if proc is not None and proc.poll() is None:
-            try:
-                if port:
-                    LV.LiveClient(port, timeout=1.0).stop()
-                proc.wait(10.0)
-            except Exception:                         # noqa: BLE001
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    proc.wait(5.0)
-                except Exception:                     # noqa: BLE001
-                    pass
-        if self._own_server is not None:
-            self._own_server.stop(10.0)
-            self._own_server = None
+        """On quit (and when the panel goes): the live server and a server this panel started go with it, in
+        whatever state the session is: starting (the port is known as soon as the live server says it), streaming
+        or stopping. It would also stop by itself once the app is gone, through --parent-pid."""
+        _kill(self._held)
+        self._own_server = None
+
+    def closeEvent(self, e):
+        """The panel closed as a window of its own: its session is stopped, not left streaming behind it."""
+        self.stop('the panel was closed')
+        super().closeEvent(e)
 
     # ------------------------------------------------------------------ the streams
     def _point_streams(self, tags):
@@ -1095,8 +1244,8 @@ class SimLivePanel(QWidget):
             try:
                 v = ev or rh.expected_view(snap, eng, cam)
                 out = (cam.tag, v, rh.alignment(frame, v) if frame is not None else None, frame is not None, key)
-            except Exception:                         # noqa: BLE001 (no indicator for this camera)
-                pass
+            except Exception:                         # noqa: BLE001 — no drift indicator for this camera: logged
+                logging.getLogger(__name__).warning('the drift view of %s failed', cam.tag, exc_info=True)
             try:
                 self.sig.view.emit(out)
             except RuntimeError:
@@ -1179,13 +1328,14 @@ class SimLivePanel(QWidget):
 
     # ------------------------------------------------------------------ the project
     def _on_store_changed(self, sections):
-        if 'analysis' in sections:
+        names = {str(x) for x in sections or ()}
+        if names & EGO_SECTIONS:
             self._sync_ego()
-        if sections & {'variant', 'variants', 'library'} and not self.running:
+        if names & CAM_SECTIONS and not self.running:
             if [c.tag for c in self._cams()] != list(self.cam_boxes):
                 self._rebuild_cams()
                 self._sync()
-        if 'streams' in sections and self.monitor.running:
+        if S.STREAMS in names and self.monitor.running:
             cams = [c for c in self._cams() if c.tag in self._urls]
             self.monitor.update(self.ctx.store.project, cams, self._engine)
 

@@ -210,8 +210,9 @@ class Outliner(QTreeWidget):
         e = p.ecu
         comp = self._item(self, f'Compute — {e.name}', 'group', 'compute', 'ecu')
         used = sum(1 for c in v.cameras if c.port)
-        pr = self._item(comp, f'GMSL ports 1–{e.ports}', 'ecu', 'ports', 'cable', f'{used} / {e.ports}')
-        for port in range(1, e.ports + 1):
+        n_ports = e.total_ports()                       # every compute unit's camera ports (core.platforms)
+        pr = self._item(comp, f'GMSL ports 1–{n_ports}', 'ecu', 'ports', 'cable', f'{used} / {n_ports}')
+        for port in range(1, n_ports + 1):
             cam = next((c for c in v.cameras if c.port == port), None)
             sev = None
             if cam and route_length(p, cam) > cam.cable_m:

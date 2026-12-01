@@ -273,6 +273,7 @@ def fake_drive(tmp_path_factory):
     return r
 
 
+@pytest.mark.slow
 def test_a_recorded_drive_is_composited(fake_drive, tmp_path):
     """The fake drive (CARLA's box car) composited with the Tigor body: the body's pixels are the project's layer,
     the ground truth says ego there (instance EGO_INSTANCE, the body's range), CARLA's car is gone from the labels,
@@ -325,6 +326,7 @@ def test_a_recorded_drive_is_composited(fake_drive, tmp_path):
         EC.composite_drive(p, src, str(other))
 
 
+@pytest.mark.slow
 def test_a_drive_without_ground_truth_is_refused(fake_drive, tmp_path):
     import shutil
     from vantage.core import ego_composite as EC
@@ -334,6 +336,7 @@ def test_a_drive_without_ground_truth_is_refused(fake_drive, tmp_path):
         EC.composite_drive(fake_drive['project'], str(d), str(tmp_path / 'o'))
 
 
+@pytest.mark.slow
 def test_a_turned_drive_records_its_fault_and_the_composite_follows_it(fake_drive, tmp_path):
     """turn_drive turns F by 2° pitch exactly (the rim black), run.json records it, actual_mounts reads it back, and
     the composited body follows the turned mount: its mask is the layer of the turned camera."""
@@ -374,6 +377,7 @@ def test_validation_checks_are_spec_dicts():
         assert {'id', 'title', 'model', 'reference', 'tolerance', 'why'} <= set(c)
 
 
+@pytest.mark.slow
 def test_the_validation_check_runs():
     from vantage.core import ego_composite as EC
     r = EC.check_layer_against_cube()
@@ -432,6 +436,7 @@ def _live(p, tmp, args=()):
     return ctx()
 
 
+@pytest.mark.slow
 def test_live_frames_carry_the_project_body_and_the_toggle(tmp_path):
     """The live server loads sim_ego.npz: frames show the project's (longer) body where CARLA's box car is not,
     /F.body.png is the project's body, /F.carla_body.png CARLA's car; POST /ego off gives CARLA's frames back; a 2°
@@ -512,6 +517,8 @@ def test_the_setting_off_builds_no_layers(tmp_path):
     assert meta['schema'] == 'vantage.ego_layers/1' and set(meta['cameras']) == {'F'}
 
 
+@pytest.mark.slow
+@pytest.mark.subprocess
 def test_the_layer_is_opengls_depth_buffer(tmp_path):
     """The independent reference: OpenGL (EGL, headless) rasterises the same triangles; skipped without EGL."""
     from vantage.core import ego_composite as EC
@@ -523,6 +530,7 @@ def test_the_layer_is_opengls_depth_buffer(tmp_path):
         assert row['coverage_disagree_share'] < 0.01 and row['range_median_mm'] < 1.0
 
 
+@pytest.mark.slow
 def test_the_module_contract_on_a_fake_drive(fake_drive, tmp_path):
     from vantage.core import ego_composite as EC
     p = fake_drive['project']
@@ -539,6 +547,7 @@ def test_the_module_contract_on_a_fake_drive(fake_drive, tmp_path):
     assert EC.run(p, settings=st, cancel=lambda: True) is None
 
 
+@pytest.mark.subprocess
 def test_a_batch_session_with_the_users_body(tmp_path):
     """run_session(ego=True): the batch mode's live session composites the project's body and measures the drift
     against it (the default stays CARLA's car, as before)."""

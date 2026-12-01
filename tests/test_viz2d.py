@@ -200,7 +200,8 @@ def test_below_minimum_and_blind_outlines_enclose_the_right_ground():
     assert maps.below_min_outline(res, 0.5) == []
 
 
-def test_make_keeps_its_interface_on_a_real_result():
+@pytest.mark.perf
+def test_make_keeps_its_interface_on_a_real_result(perf_factor):
     from vantage.core import samples
     from vantage.core.analysis import Engine
     from vantage.ui import maps
@@ -214,7 +215,7 @@ def test_make_keeps_its_interface_on_a_real_result():
     t0 = time.perf_counter()
     for mode in ('density', 'coverage', 'footprints'):
         maps.make(res, mode, k=4)                                  # the 3D ground texture
-    assert (time.perf_counter() - t0) / 3 < 0.25
+    assert (time.perf_counter() - t0) / 3 < 0.25 * perf_factor
     # the redundancy map uses the ordered steps: cells seen by 2 cameras get step 2
     img = maps.make(res, 'redundancy', k=1, shadow=False, blind=False)[::-1]
     two = g.roi & (res.count == 2)
@@ -235,6 +236,8 @@ def _top(app, win, heat):
     return plan
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_plan_legend_present_and_clear_of_the_data(app, win):
     for heat in ('density', 'redundancy', 'coverage'):
         plan = _top(app, win, heat)
@@ -259,6 +262,7 @@ def test_plan_legend_present_and_clear_of_the_data(app, win):
     plan.legend = True
 
 
+@pytest.mark.gui
 def test_plan_iso_lines_at_the_project_thresholds(app, win):
     plan = _top(app, win, 'density')
     a = win.store.project.analysis
@@ -276,6 +280,7 @@ def test_plan_iso_lines_at_the_project_thresholds(app, win):
     settle(app, win)
 
 
+@pytest.mark.gui
 def test_plan_hover_readout_matches_the_analysis(app, win):
     plan = _top(app, win, 'density')
     res = win.ctx.analysis.result
@@ -316,7 +321,9 @@ def test_plan_hover_readout_matches_the_analysis(app, win):
     assert plan.readout() is None
 
 
-def test_plan_hover_stays_fast(app, win):
+@pytest.mark.gui
+@pytest.mark.perf
+def test_plan_hover_stays_fast(app, win, perf_factor):
     plan = _top(app, win, 'density')
     plan.repaint()
     t0 = time.perf_counter()
@@ -324,9 +331,10 @@ def test_plan_hover_stays_fast(app, win):
         _move(plan, plan.w2s(4.0 + k * 0.02, 1.5 + k * 0.01))
         plan.repaint()
     dt = (time.perf_counter() - t0) / 20
-    assert dt < 0.05, dt                     # ~6 ms on the dev machine: the heatmap layers are only blitted
+    assert dt < 0.05 * perf_factor, dt       # ~6 ms on the dev machine: the heatmap layers are only blitted
 
 
+@pytest.mark.gui
 def test_bar_hover_lights_up_the_camera_and_back(app, win):
     from vantage.ui.charts import CAMERA_HOVER
     plan = _top(app, win, 'density')
@@ -358,6 +366,7 @@ def test_bar_hover_lights_up_the_camera_and_back(app, win):
 
 
 # ============================================================================ charts
+@pytest.mark.gui
 def test_nice_ticks():
     from vantage.ui.charts import nice_ticks
     for v in (0.0007, 0.83, 3.5, 7, 10.4, 99, 1234.5):
@@ -369,6 +378,7 @@ def test_nice_ticks():
     assert nice_ticks(0) == [0.0, 1.0] and nice_ticks(float('nan')) == [0.0, 1.0]
 
 
+@pytest.mark.gui
 def test_density_histogram_tooltip_and_markers(app):
     from vantage.core.analysis import HIST_EDGES
     from vantage.ui.charts import DensityHistogram
@@ -397,6 +407,7 @@ def test_density_histogram_tooltip_and_markers(app):
     h.grab()
 
 
+@pytest.mark.gui
 def test_other_charts_tooltips(app):
     from vantage.ui.charts import Histogram, Tornado, Scatter, ProjectionPlot
     hg = Histogram(log=True)
@@ -432,6 +443,7 @@ def test_other_charts_tooltips(app):
     pp.grab()
 
 
+@pytest.mark.gui
 def test_plan_without_cameras_and_theme_switch(app, win):
     from vantage.ui.theme import THEME
     st = win.store

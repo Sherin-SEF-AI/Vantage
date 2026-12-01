@@ -6,18 +6,16 @@ The solve takes seconds to a minute: Run starts it as a background job with prog
 from __future__ import annotations
 
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QImage
-from PyQt6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QProgressBar, QScrollArea, QSplitter, QTabWidget,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QTabWidget, QVBoxLayout, QWidget
 
 from ...core import fea as FE
+from ..pagebase import PageBase, Section as S, study
 from ..theme import THEME
-from ..widgets import ScrubSpinBox, SegmentedControl, ToggleSwitch, button, fit_width, hline, label
+from ..widgets import ScrubSpinBox, SegmentedControl, ToggleSwitch, label
 from .framing_ws import FrameView, fill, findings_box, set_findings, table
 
 FRAMES = 16                    # animation frames per cycle
@@ -34,55 +32,57 @@ FIELDS = (
 _RGB = lambda c: (c.red(), c.green(), c.blue())       # noqa: E731
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
+class FEAPage(PageBase):
+    title = 'Frame modes'
+    blurb = ('Quadratic tetrahedra of the frame, the sensors as rigid masses on their plates, the feet fixed or on '
+             'springs: its lowest modes, and the road through them to each sensor.')
+    # what the key (core.fea.inputs_key: the frame's inputs and three studies' settings) reads
+    depends = {S.VARIANT, S.LIBRARY, S.VEHICLE, S.RIG, study('framing'), study('thermo_vib'),
+               study('suspension')}
+    study_id = 'fea'
+    auto = False                # meshing and solving takes a while: only from its button
+    stale_suffix = 'out of date: Run again'
+    run_tip = 'Mesh the frame and solve its modes (a background job)'
+    export_tip = 'Modes, jitter and wind as JSON and CSV, mode pictures'
+    export_caption = 'Export the frame\'s modes into'
+    exported_text = 'Exported the frame modes to {folder}'
+    side_min_width = 290
+    split_sizes = (300, 640, 660)
 
-
-class FEAPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: FE.FEAResult | None = None
-        self.busy = False
-        self.stale = False
-        self._gen = 0
-        self._for = None
+    def init_state(self):
         self.mode = 0
         self.phase = 0
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+        self.fields = {}
+        self._frames = {}
+        # the mode animation's clock (the base's `timer` is its own: the re-run after an edit)
+        self.anim_timer = QTimer(self)
+        self.anim_timer.setInterval(90)
+        self.anim_timer.timeout.connect(self._tick)
+
+    def build_main(self):
         cw = QWidget()
         cw.setObjectName('panel')
         cl = QVBoxLayout(cw)
         cl.setContentsMargins(8, 6, 8, 8)
         self.view = FrameView(message='Run the modal analysis of the frame (Analysis ▸ Frame builds it from the rig).')
         self.view.render_image = self._render
+        self.view.setMinimumSize(max(self.view.minimumWidth(), 320), max(self.view.minimumHeight(), 240))
         cl.addWidget(self.view, 1)
         row = QHBoxLayout()
         self.t_anim = ToggleSwitch('Animate')
         self.t_anim.setChecked(True)
-        self.t_anim.clicked.connect(lambda on: self._anim(on))
+        self.t_anim.clicked.connect(self._anim)
         row.addWidget(self.t_anim)
         row.addStretch(1)
         self.mode_text = label('', ink2=True)
         row.addWidget(self.mode_text)
         cl.addLayout(row)
-        split.addWidget(cw)
         rw = QWidget()
         rw.setObjectName('panel')
         rl = QVBoxLayout(rw)
         rl.setContentsMargins(8, 6, 8, 8)
         self.tabs = QTabWidget()
+        self.tabs.setMinimumSize(340, 240)
         self.t_modes = table([('Mode', ''), ('Hz', 'Natural frequency'), ('x %', 'Effective mass fore-aft'),
                               ('y %', 'Effective mass side to side'), ('z %', 'Effective mass up and down'),
                               ('Moves most', 'The part with the largest motion'), ('How', '')], 5)
@@ -106,31 +106,14 @@ class FEAPage(QWidget):
         fsc, self.find_lay = findings_box()
         self.tabs.addTab(fsc, 'Findings')
         rl.addWidget(self.tabs, 1)
-        split.addWidget(rw)
-        split.setSizes([300, 640, 660])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setInterval(90)
-        self.timer.timeout.connect(self._tick)
-        self._frames = {}
-        ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._replaced)
-        THEME.changed.connect(lambda *_: (self._frames.clear(), self.view.changed()))
-        self._sync()
-        self.refresh()
+        return [cw, rw]
 
     # ------------------------------------------------------------------ settings panel
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        ll.addWidget(label('Frame modes'))
-        ll.addWidget(hline())
-        ll.addWidget(label('Quadratic tetrahedra of the frame, the sensors as rigid masses on their plates, the feet '
-                           'fixed or on springs: its lowest modes, and the road through them to each sensor.',
-                           muted=True, small=True, wrap=True))
         ll.addSpacing(4)
         ll.addWidget(label('Feet', bold=True))
         self.seg_bc = SegmentedControl([('fixed', 'Fixed'), ('spring', 'Roof springs')], 'fixed')
@@ -138,7 +121,6 @@ class FEAPage(QWidget):
         self.seg_bc.changed.connect(lambda k: self.set_option('bc', k))
         ll.addWidget(self.seg_bc)
         grid = QGridLayout()
-        self.fields = {}
         for i, (key, text, unit, dec, step, tip) in enumerate(FIELDS):
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=100)
             f.setToolTip(tip)
@@ -157,51 +139,25 @@ class FEAPage(QWidget):
         self.sw_wind.setToolTip('Solve the static case of the aerodynamics page\'s highway speed and crosswind')
         self.sw_wind.setChecked(True)
         ll.addWidget(self.sw_wind)
-        ll.addStretch(1)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(4)
-        ll.addWidget(self.bar)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
-        self.b_run = button('Run', 'primary', 'play', 'Mesh the frame and solve its modes (a background job)')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        self.b_cancel = button('Cancel', 'ghost', None, 'Stop the running solve')
-        self.b_cancel.clicked.connect(self.cancel)
-        bl.addWidget(self.b_cancel)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'Modes, jitter and wind as JSON and CSV, mode pictures')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(290)
-        return sc
+        lay.addWidget(w)
 
     @property
     def settings(self) -> FE.FEASettings:
         return FE.settings_of(self.ctx.store.project)
 
     def set_option(self, key, value) -> bool:
+        if self._syncing:
+            return False
         st = self.settings.to_dict()
         d = dict(st, **{key: value})
         new = FE.FEASettings.from_dict(d).to_dict()
         if new == st:
-            self._sync()
+            self._sync()                            # a clamped value: show what is stored
             return False
 
-        def fn(p):
-            p.analysis.fea = new
-        self.ctx.store.edit('analysis', fn, f'Frame modes · {key.replace("_", " ")} {new[key]}')
-        return True
+        return self.edit_settings(new, f'Frame modes · {key.replace("_", " ")} {new[key]}')
 
-    def _sync(self):
+    def sync_settings(self):
         st = self.settings
         for k, f in self.fields.items():
             f.set_value(float(getattr(st, k)))
@@ -210,22 +166,16 @@ class FEAPage(QWidget):
             self.fields[k].setEnabled(st.bc == 'spring')
 
     # ------------------------------------------------------------------ running
-    def _on_store(self, *_):
-        self._sync()
-        if self.result is not None and self._for is not None and \
-                FE.inputs_key(self.ctx.store.project) != self._for[1]:
-            self.stale = True
-            self.refresh_status()
+    def key(self):
+        return FE.inputs_key(self.ctx.store.project)             # the core's own key (its result cache uses it)
 
-    def _replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.stale, self.busy = None, None, False, False
+    def _project_replaced(self, *_):
         self._frames.clear()
-        self._sync()
-        self.refresh()
+        super()._project_replaced(*_)
 
-    def activate(self):
-        self.refresh_status()
+    def _theme_changed(self, *_):
+        self._frames.clear()                        # the pictures were rendered in the old colours
+        super()._theme_changed(*_)
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -233,88 +183,38 @@ class FEAPage(QWidget):
 
     def hideEvent(self, e):
         super().hideEvent(e)
-        self.timer.stop()
+        self.anim_timer.stop()
 
-    def run(self, quiet=False, wait=False) -> bool:
-        """Start the solve in a background thread (a running one is replaced). wait: block until done (tests)."""
-        p = self.ctx.store.project
-        project = p.snapshot()
-        key = (p, FE.inputs_key(p))
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Meshing the frame and solving its modes…'
-        self.bar.setValue(0)
-        self.refresh_status()
-        conv, windc = self.sw_conv.isChecked(), self.sw_wind.isChecked()
+    def shutdown(self):
+        self.anim_timer.stop()
+        super().shutdown()
 
-        def work():
-            try:
-                wind = None
-                if windc:
-                    from ...core import aero as AE
-                    wind = AE.run(project)
-                res = FE.run(project, progress=lambda f, *_: self.sig.progress.emit(gen, f),
-                             cancel=lambda: gen != self._gen, convergence=conv, wind=wind)
-                self.sig.done.emit(gen, (key, res))
-            except RuntimeError:
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        th = threading.Thread(target=work, daemon=True)
-        th.start()
-        if wait:
-            th.join()
-        return True
+    def running_text(self, snapshot):
+        return 'Meshing the frame and solving its modes…'
 
-    def cancel(self):
-        if self.busy:
-            self._gen += 1
-            self.busy = False
-            self.status_text = 'Cancelled'
-            self.refresh_status()
+    def engine_for(self, snapshot):
+        """Not a coverage engine: the two per-run choices, read off their switches on the main thread."""
+        return self.sw_conv.isChecked(), self.sw_wind.isChecked()
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh_status()
-            return
-        self.result, self._for = res, key
-        self.stale = key[1] != FE.inputs_key(self.ctx.store.project)
-        self.status_text = (f'{res.variant}: {len(res.modes)} modes, {res.stats.get("dofs", 0):,} DOFs · '
-                            f'{res.seconds:.1f} s')
-        self.bar.setValue(1000)
-        self.mode = 0
-        self._frames.clear()
-        self.refresh()
+    def compute(self, snapshot, engine, progress, cancel):
+        conv, windc = engine
+        wind = None
+        if windc:
+            from ...core import aero as AE
+            wind = AE.run(snapshot)
+        return FE.run(snapshot, progress=lambda f, *_: progress(f), cancel=cancel, convergence=conv, wind=wind)
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh_status()
+    def describe(self, res):
+        return f'{res.variant}: {len(res.modes)} modes, {res.stats.get("dofs", 0):,} DOFs · {res.seconds:.1f} s'
 
-    def refresh_status(self):
-        txt = getattr(self, 'status_text', '')
-        if self.stale and not self.busy and self.result is not None:
-            txt = (txt + ' · ' if txt else '') + 'out of date: Run again'
-        self.status.setText(txt)
-        self.b_cancel.setEnabled(self.busy)
-        self.b_run.setEnabled(not self.busy)
-        self.b_export.setEnabled(self.result is not None and not self.busy)
+    def _done(self, gen, key, variant, res):
+        if gen == self._gen and res is not None and not self._gone():
+            self.mode = 0                           # a new result: its first mode, pictures rendered afresh
+            self._frames.clear()
+        super()._done(gen, key, variant, res)
 
     # ------------------------------------------------------------------ views
-    def refresh(self):
-        self.refresh_status()
-        res = self.result
+    def show_result(self, res):
         if res is None:
             for t in (self.t_modes, self.t_dev, self.t_jit, self.t_beam, self.t_wind):
                 t.setRowCount(0)
@@ -360,9 +260,9 @@ class FEAPage(QWidget):
 
     def _anim(self, on):
         if on and self.isVisible():
-            self.timer.start()
+            self.anim_timer.start()
         else:
-            self.timer.stop()
+            self.anim_timer.stop()
             self.phase = FRAMES // 4                 # at rest: the largest deflection
             self.view.changed()
 
@@ -392,15 +292,6 @@ class FEAPage(QWidget):
         return img
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the frame\'s modes into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(FE.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the frame modes to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(FE.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

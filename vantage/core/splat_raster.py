@@ -169,19 +169,40 @@ def _r_norm(theta, projection: str, kb):
 class LensProjector:
     """A camera's lens model on its image (pixel-edge coordinates: pixel (i, j) covers [i, i+1) × [j, j+1)):
     optical-frame points (x right, y down, z forward) -> (u, v, ok). fx, fy, cx, cy in image pixels; ok where
-    θ ≤ max_theta (and in front of a rectilinear lens)."""
+    θ ≤ max_theta (and in front of a rectilinear lens). radtan: a rectilinear lens's radial and tangential terms
+    (k1, k2, p1, p2, k3, OpenCV's order; core.lens.radtan_distort in torch); zeros or None: the closed form."""
 
-    def __init__(self, fx, fy, cx, cy, projection, kb=(0.0, 0.0, 0.0, 0.0), max_theta=math.pi):
+    def __init__(self, fx, fy, cx, cy, projection, kb=(0.0, 0.0, 0.0, 0.0), max_theta=math.pi, radtan=None):
         self.fx, self.fy, self.cx, self.cy = float(fx), float(fy), float(cx), float(cy)
         self.projection = str(projection)
         self.kb = tuple(float(k) for k in (list(kb) + [0.0] * 4)[:4])
         self.max_theta = float(max_theta)
+        rt = tuple(float(k) for k in (list(radtan or ()) + [0.0] * 5)[:5])
+        self.radtan = rt if (self.projection == 'rectilinear' and any(rt)) else None
+        self._rt_top = None
+        if self.radtan is not None:     # tan θ where the radial curve stops rising: rays past it are not imaged
+            from .lens import radial_limit, radial_of
+            self._rt_top = min(radial_limit(radial_of(self.radtan)), math.tan(math.radians(89.9)))
 
     def __call__(self, P):
         import torch
         x, y, z = P.unbind(-1)
         rho = torch.sqrt(x * x + y * y + 1e-18)
         th = torch.atan2(rho, z)
+        if self.radtan is not None:
+            k1, k2, p1, p2, k3 = self.radtan
+            front = z > 1e-6
+            zs = torch.where(front, z, torch.ones_like(z))
+            xn, yn = x / zs, y / zs
+            rn = torch.sqrt(xn * xn + yn * yn + 1e-18)
+            over = rn > self._rt_top
+            kk = torch.where(over, self._rt_top / rn, torch.ones_like(rn))
+            xn, yn = xn * kk, yn * kk
+            r2 = xn * xn + yn * yn
+            rad = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+            xd = xn * rad + 2 * p1 * xn * yn + p2 * (r2 + 2 * xn * xn)
+            yd = yn * rad + p1 * (r2 + 2 * yn * yn) + 2 * p2 * xn * yn
+            return self.cx + self.fx * xd, self.cy + self.fy * yd, front & ~over & (th <= self.max_theta)
         s = _r_norm(th, self.projection, self.kb) / rho
         u = self.cx + self.fx * x * s
         v = self.cy + self.fy * y * s
@@ -616,7 +637,8 @@ def ewa_project(P, cov3, proj):
 
 def projector_rays(proj, width: int, height: int, dtype=None, device=None):
     """(H·W, 3) unit rays of the pixel centres (row-major) in the projector's frame, and (H·W,) bool where valid:
-    a LensProjector's by inverting its image height (core.lens.theta_of_r: Kannala-Brandt by Newton's method), a
+    a LensProjector's by inverting its image height (core.lens.theta_of_r: Kannala-Brandt by Newton's method; a
+    rectilinear lens's radial and tangential terms by core.lens.radtan_undistort), a
     SphereProjector's from its azimuth and elevation."""
     import torch
     uu, vv = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
@@ -626,15 +648,23 @@ def projector_rays(proj, width: int, height: int, dtype=None, device=None):
         d = np.stack([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)], -1)
         ok = np.abs(np.degrees(e)) < 85.0
     else:
-        from .lens import theta_of_r
+        from .lens import radtan_undistort, theta_of_r
         x = (uu - proj.cx) / proj.fx
         y = (vv - proj.cy) / proj.fy
-        r = np.hypot(x, y)
-        th = theta_of_r(r, 1.0, proj.projection, proj.kb)
-        s = np.where(r > 1e-12, np.sin(th) / np.where(r > 1e-12, r, 1.0), 0.0)
-        d = np.stack([x * s, y * s, np.cos(th)], -1)
-        d /= np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-12)
-        ok = (th <= proj.max_theta) & np.isfinite(th)
+        if getattr(proj, 'radtan', None) is not None:
+            # a rectilinear lens with radial and tangential terms: the iterative inverse (core.lens)
+            xn, yn, found = radtan_undistort(x, y, proj.radtan)
+            d = np.stack([xn, yn, np.ones_like(xn)], -1)
+            d /= np.linalg.norm(d, axis=-1, keepdims=True)
+            th = np.arctan(np.hypot(xn, yn))
+            ok = found & (th <= proj.max_theta)
+        else:
+            r = np.hypot(x, y)
+            th = theta_of_r(r, 1.0, proj.projection, proj.kb)
+            s = np.where(r > 1e-12, np.sin(th) / np.where(r > 1e-12, r, 1.0), 0.0)
+            d = np.stack([x * s, y * s, np.cos(th)], -1)
+            d /= np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-12)
+            ok = (th <= proj.max_theta) & np.isfinite(th)
     dt = dtype or torch.float32
     return (torch.tensor(d.reshape(-1, 3), dtype=dt, device=device),
             torch.tensor(ok.reshape(-1), dtype=torch.bool, device=device))

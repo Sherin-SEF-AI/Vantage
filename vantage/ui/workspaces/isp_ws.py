@@ -3,24 +3,24 @@ ground, not the body, the rig, the housings, the sky or the dark beyond the lens
 and weighted AE rectangles to load into the ISP, and how far the cameras' exposures drift apart across the
 bird's-eye view's seams over the campaign and in hard scenes, before and after the stitcher's gain balancing.
 The study runs in the background (about 6 s on the sample's data rig at full sensor resolution) when the page shows
-and again after edits; Cancel stops it."""
+and again after edits; Cancel stops it. The shell, the run, the out-of-date mark and the export are
+ui.pagebase.PageBase's."""
 from __future__ import annotations
 
-import json
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import (QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QProgressBar,
-                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView, QScrollArea, QSplitter,
+                             QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import isp_photometrics as I
-from ..charts import ChartBase
+from ..pagebase import PageBase, Section as S, study
+from ..store import _frozen
 from ..theme import SEQ, STATUS, THEME, mono, sans
-from ..widgets import ROW_H, fit_width, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, label
+from .event_ws import RIGHT, LabelledChart, Note, elided
 
 # (group, key, label, unit, decimals, scrub step, scale shown / stored, tooltip)
 FIELDS = (
@@ -59,25 +59,6 @@ CAM_COLS = (('Camera', 'The camera'),
 VIEWS = (('after', 'After balancing'), ('before', 'Before'))
 TINT_BODY = STATUS['serious']
 TINT_SKY = SEQ[4]
-
-
-def inputs_key(project) -> str:
-    """Everything the study reads, as text (the shown scenario aside): a result made from other inputs is stale."""
-    m = project.vehicle.mesh
-    v = project.variant
-    isp = I.settings_of(project).to_dict()            # defaults filled in: a partial dict and its full form agree
-    isp.pop('scenario', None)
-    return json.dumps({'mesh': [id(m), getattr(m, 'n_tris', 0), project.vehicle.occluder_target],
-                       'variant': v.to_dict(), 'rig': [r.to_dict() for r in project.rig], 'isp': isp,
-                       'exposure': project.analysis.exposure, 'weather': project.analysis.weather,
-                       'housings': project.analysis.housings, 'library': project.section('library')},
-                      sort_keys=True, default=str)
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
 
 
 def _num(text, tip='', color=None):
@@ -125,7 +106,7 @@ class MaskGallery(QWidget):
         self.res = None
         self.sel = ''
         self.images = {}
-        self.setMinimumHeight(220)
+        self.setMinimumSize(300, 220)
         THEME.changed.connect(self._retint)
 
     def set_result(self, res, sel=''):
@@ -162,7 +143,8 @@ class MaskGallery(QWidget):
         p.setFont(sans(11))
         p.setPen(THEME.color('muted'))
         p.drawText(QRectF(0, 0, self.width(), 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   'Metering masks: body, rig and housings orange, sky blue, the horizon dashed')
+                   elided(p, 'Metering masks: body, rig and housings orange, sky blue, the horizon dashed',
+                          self.width()))
         if self.res is None:
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, 'Run the study to see the masks')
             return
@@ -187,10 +169,13 @@ class MaskGallery(QWidget):
             p.setFont(mono(11, QFont.Weight.DemiBold))
             p.setPen(THEME.cam(c['slot']))
             p.drawText(QRectF(r.left(), r.top(), r.width(), 15), Qt.AlignmentFlag.AlignLeft, c['tag'])
+            tag_w = p.fontMetrics().horizontalAdvance(c['tag']) + 8
             p.setFont(sans(10))
             p.setPen(THEME.color('ink2'))
-            p.drawText(QRectF(r.left(), r.top(), r.width(), 15), Qt.AlignmentFlag.AlignRight,
-                       f'{100 * c["removed_share"]:.0f} % removed · body {100 * c["body_share_unmasked"]:.0f} %')
+            note = QRectF(r.left() + tag_w, r.top(), r.width() - tag_w, 15)      # right of the tag, never over it
+            p.drawText(note, Qt.AlignmentFlag.AlignRight, elided(
+                p, f'{100 * c["removed_share"]:.0f} % removed · body {100 * c["body_share_unmasked"]:.0f} %',
+                note.width()))
 
     def mousePressEvent(self, e):
         for c, r in self._cells():
@@ -209,8 +194,7 @@ class GridView(QWidget):
         super().__init__(parent)
         self.cam = None
         self.wmax = 15
-        self.setMinimumHeight(160)
-        THEME.changed.connect(lambda *_: self.update())
+        self.setMinimumSize(300, 160)            # the page draws it again when the theme changes
 
     def set_camera(self, cam, wmax):
         self.cam, self.wmax = cam, max(int(wmax), 1)
@@ -256,14 +240,15 @@ class GridView(QWidget):
         cov = c['rect_cover']
         p.setFont(sans(10))
         p.setPen(THEME.color('ink2'))
-        p.drawText(QRectF(0, R.bottom() + 2, self.width(), 16), Qt.AlignmentFlag.AlignLeft,
-                   f'{len(c["rects"])} rectangles hold {100 * cov["metered_inside"]:.0f} % of the metered pixels; '
-                   f'{100 * cov["spill"]:.1f} % of their area is not ground')
+        p.drawText(QRectF(0, R.bottom() + 2, self.width(), 16), Qt.AlignmentFlag.AlignLeft, elided(
+            p, f'{len(c["rects"])} rectangles hold {100 * cov["metered_inside"]:.0f} % of the metered pixels; '
+               f'{100 * cov["spill"]:.1f} % of their area is not ground', self.width()))
 
 
-class SeamChart(ChartBase):
+class SeamChart(LabelledChart):
     """Campaign: the worst seam step over days and headings at each time of day, one line per seam. A scenario: one
-    bar per seam before (hollow) and after (solid) balancing. The dashed line is the limit."""
+    bar per seam before (hollow) and after (solid) balancing. The dashed line is the limit. From the top: the title,
+    the axis' unit, the plot, the ticks, the legend (each label in a row of its own: event_ws.LabelledChart)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -271,7 +256,7 @@ class SeamChart(ChartBase):
         self.scenario = 'campaign'
         self.view = 'after'
         self.title = 'Exposure step across each seam'
-        self.setMinimumHeight(200)
+        self.setMinimumSize(320, 210)
         self._marks = []
 
     def set_data(self, res, scenario, view):
@@ -300,7 +285,7 @@ class SeamChart(ChartBase):
         if self.scenario == 'campaign':
             sub += ' · worst over days and headings, ' + ('after balancing' if self.view == 'after' else 'before')
         self.subtitle = sub
-        self.paint_title(p)
+        self.title_row(p)
         self._marks = []
         ser = self.series()
         if not ser:
@@ -312,12 +297,11 @@ class SeamChart(ChartBase):
         top = max([lim * 1.25] + [v for _, _, pts in ser for _, v in pts]) * 1.1
         step = 0.25 if top <= 1.5 else 0.5 if top <= 3 else 1.0
         top = math.ceil(top / step) * step
-        r = QRectF(44, 26, self.width() - 56, self.height() - 26 - 34)
-        self.paint_grid_y(p, r, [k * step for k in range(int(round(top / step)) + 1)], top,
-                          fmt=lambda v: f'{v:g}')
+        r = QRectF(44, 42, self.width() - 56, max(self.height() - 42 - 38, 10))
         p.setFont(mono(10))
         p.setPen(THEME.color('muted'))
-        p.drawText(QRectF(0, r.top() - 16, 40, 14), Qt.AlignmentFlag.AlignRight, 'EV')
+        self.text(p, QRectF(0, 20, 38, 14), RIGHT, 'EV')         # under the title, above the top tick
+        self.grid_y(p, r, [k * step for k in range(int(round(top / step)) + 1)], top, fmt=lambda v: f'{v:g}')
 
         def Y(v):
             return r.bottom() - r.height() * v / top
@@ -331,11 +315,8 @@ class SeamChart(ChartBase):
 
             def X(h):
                 return r.left() + r.width() * (((h - h0) % 24) / span)
-            p.setFont(mono(10))
-            p.setPen(THEME.color('muted'))
-            for h in range(int(math.ceil(h0)), int(math.floor(h0 + span)) + 1, 2):
-                x = X(h % 24)
-                p.drawText(QRectF(x - 16, r.bottom() + 3, 32, 14), Qt.AlignmentFlag.AlignCenter, f'{h % 24:02d}')
+            self.ticks_x(p, r.bottom() + 7, [(X(h % 24), f'{h % 24:02d}')
+                                             for h in range(int(math.ceil(h0)), int(math.floor(h0 + span)) + 1, 2)])
             for key, slot, pts in ser:
                 pen = QPen(THEME.cam(slot), 2)
                 p.setPen(pen)
@@ -359,7 +340,8 @@ class SeamChart(ChartBase):
                 p.drawPath(self.bar_path(QRectF(x0 + w + 2, Y(a), w, r.bottom() - Y(a))))
                 p.setFont(mono(10))
                 p.setPen(THEME.color('ink2'))
-                p.drawText(QRectF(r.left() + k * bw, r.bottom() + 3, bw, 14), Qt.AlignmentFlag.AlignCenter, key)
+                self.text(p, QRectF(r.left() + k * bw - 20, r.bottom() + 7, bw + 40, 14),
+                          Qt.AlignmentFlag.AlignCenter, key, skip=True)
                 self._marks.append((QPointF(x0 + w, Y(max(a, b))), key, None, (b, a)))
         p.setPen(QPen(QColor(STATUS['critical']), 1, Qt.PenStyle.DashLine))
         p.drawLine(QPointF(r.left(), Y(lim)), QPointF(r.right(), Y(lim)))
@@ -368,15 +350,17 @@ class SeamChart(ChartBase):
             x = r.left()
             p.setFont(mono(10))
             for key, slot, _ in ser:
+                if x + 11 + 7 * len(key) > self.width():         # no room for another key: the tooltip names it
+                    break
                 p.fillRect(QRectF(x, self.height() - 12, 8, 8), THEME.cam(slot))
                 p.setPen(THEME.color('ink2'))
-                p.drawText(QRectF(x + 11, self.height() - 15, 60, 14), Qt.AlignmentFlag.AlignLeft, key)
+                self.text(p, QRectF(x + 11, self.height() - 15, 60, 14), Qt.AlignmentFlag.AlignLeft, key)
                 x += 16 + 7 * len(key) + 10
         else:
             p.setFont(sans(10))
             p.setPen(THEME.color('muted'))
-            p.drawText(QRectF(0, self.height() - 15, self.width() - 8, 14), Qt.AlignmentFlag.AlignRight,
-                       'hollow: before balancing · solid: after')
+            self.text(p, QRectF(0, self.height() - 15, self.width() - 8, 14), Qt.AlignmentFlag.AlignRight,
+                      'hollow: before balancing · solid: after', elide=True)
         self.paint_tip(p)
 
     def mouseMoveEvent(self, e):
@@ -398,46 +382,53 @@ class SeamChart(ChartBase):
 
 
 # =========================================================================== the page
-class IspPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.res: I.IspResult | None = None
-        self.busy = False
-        self.stale = False
-        self.status_text = ''
+class IspPage(PageBase):
+    title = 'Exposure metering'
+    subtitle = 'masks and HDR seams'
+    blurb = ('What each camera\'s auto-exposure should meter (the ground, not the body, the rig, the housings or the '
+             'sky), and how far neighbouring cameras\' exposures drift apart across the stitch seams. Clear sky and '
+             'typical photometric figures; the campaign\'s place, dates and headings are the Sun glare study\'s.')
+    # what core.isp_photometrics.run reads: the cameras and their modules, the body and the rig parts in their
+    # views, the housings, the Sun glare study's campaign and the weather study's settings
+    depends = {S.VARIANT, S.VEHICLE, S.RIG, S.LIBRARY, study('exposure'), study('weather'), study('housings')}
+    study_id = 'isp'
+    run_tip = 'Compute the masks and the seam study now'
+    export_tip = ('Masks (PNG), metering grids and AE rectangles (JSON), the seam steps over the day (CSV) and the '
+                  'study (JSON)')
+    export_caption = 'Export the metering masks and seam study into'
+    exported_text = 'Exported the exposure metering study to {folder}'
+    split_sizes = (300, 620, 680)
+
+    def init_state(self):
         self.sel_uid = ''
-        self._gen = 0
-        self._cancel = threading.Event()
-        self._for = None
-        self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+        self.fields = {}
+        self.findings: list[StatusLine] = []
+        self._filling = False            # the table is being filled: its selection is not the user's pick
+        self._drawn_scenario = None      # the scenario the views show
+
+    @property
+    def res(self) -> I.IspResult | None:
+        """The result, under the name this page has always had (the assistant's page table reads it)."""
+        return self.result
+
+    def build_main(self):
         # ---------------- centre: masks and the grid
         cw = QWidget()
         cw.setObjectName('panel')
         cl = QVBoxLayout(cw)
         cl.setContentsMargins(8, 6, 8, 6)
         cl.setSpacing(6)
-        self.head = label('', ink2=True, wrap=True)
+        self.head = Note('', ink2=True)
         cl.addWidget(self.head)
         self.gallery = MaskGallery()
         self.gallery.picked.connect(self.select)
         cl.addWidget(self.gallery, 3)
         self.grid_view = GridView()
         cl.addWidget(self.grid_view, 2)
-        split.addWidget(cw)
         # ---------------- right: the seam chart, the cameras, the findings
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
+        right.setChildrenCollapsible(False)
         sw = QWidget()
         sw.setObjectName('panel')
         sl = QVBoxLayout(sw)
@@ -451,12 +442,12 @@ class IspPage(QWidget):
         row.addStretch(1)
         self.view = SegmentedControl(VIEWS, 'after')
         self.view.setToolTip('The campaign curve before or after the bird\'s-eye gain balancing')
-        self.view.changed.connect(lambda k: self.refresh())
+        self.view.changed.connect(self._view_picked)
         row.addWidget(self.view)
         sl.addLayout(row)
         self.chart = SeamChart()
         sl.addWidget(self.chart, 1)
-        self.balance = label('', small=True, wrap=True, ink2=True)
+        self.balance = Note('', small=True, ink2=True)
         sl.addWidget(self.balance)
         right.addWidget(sw)
         tw = QWidget()
@@ -481,6 +472,7 @@ class IspPage(QWidget):
         for c in range(1, len(CAM_COLS)):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         t.itemSelectionChanged.connect(self._row_picked)
+        t.setMinimumHeight(4 * ROW_H)
         tl.addWidget(t, 1)
         right.addWidget(tw)
         fw = QWidget()
@@ -497,46 +489,19 @@ class IspPage(QWidget):
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
+        sc.setMinimumHeight(80)
         fl.addWidget(sc, 1)
-        self.findings: list[StatusLine] = []
         right.addWidget(fw)
         right.setSizes([330, 260, 260])
-        split.addWidget(right)
-        split.setSizes([300, 620, 680])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(400)
-        self.timer.timeout.connect(self.run)
-        ctx.store.changed.connect(self._on_edit)
-        ctx.store.project_replaced.connect(self._reset)
-        self._sync_fields()
-        self.refresh()
+        return [cw, right]
 
     # ------------------------------------------------------------------ settings panel
-    def _left(self):
-        w = QWidget()
-        w.setObjectName('panel')
-        w.setMinimumWidth(280)
-        outer = QVBoxLayout(w)
-        outer.setContentsMargins(0, 0, 0, 0)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
+    def build_side(self, lay):
         host = QWidget()
+        host.setObjectName('panel')
         ll = QVBoxLayout(host)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Exposure metering'))
-        top.addStretch(1)
-        top.addWidget(label('masks and HDR seams', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('What each camera\'s auto-exposure should meter (the ground, not the body, the rig, the '
-                           'housings or the sky), and how far neighbouring cameras\' exposures drift apart across the '
-                           'stitch seams. Clear sky and typical photometric figures; the campaign\'s place, dates and '
-                           'headings are the Sun glare study\'s.', muted=True, small=True, wrap=True))
-        ll.addSpacing(4)
         grid = QGridLayout()
         grid.setVerticalSpacing(2)
         grid.setHorizontalSpacing(6)
@@ -561,7 +526,6 @@ class IspPage(QWidget):
         self.scale.changed.connect(lambda k: self.set_option('mask_scale', int(k)))
         row('Mask', self.scale, 'Resolution of the exported masks: the sensor\'s, or a fraction of it')
         ll.addLayout(grid)
-        self.fields = {}
         group = None
         g2 = None
         for grp, key, text, unit, dec, step, mul, tip in FIELDS:
@@ -587,35 +551,7 @@ class IspPage(QWidget):
             self.fields[key] = (f, mul)
         if g2 is not None:
             ll.addLayout(g2)
-        ll.addStretch(1)
-        sc.setWidget(host)
-        fit_width(sc)
-        outer.addWidget(sc, 1)
-        bot = QVBoxLayout()
-        bot.setContentsMargins(8, 4, 8, 8)
-        bot.setSpacing(4)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(4)
-        bot.addWidget(self.bar)
-        self.status = label('', muted=True, small=True, wrap=True)
-        bot.addWidget(self.status)
-        bl = QHBoxLayout()
-        self.b_run = button('Run', 'primary', 'play', 'Compute the masks and the seam study now')
-        self.b_run.clicked.connect(lambda: self.run())
-        self.b_cancel = button('Cancel', None, 'stop', 'Stop the running study')
-        self.b_cancel.clicked.connect(self.cancel)
-        self.b_export = button('Export…', None, 'export', 'Masks (PNG), metering grids and AE rectangles (JSON), the '
-                                                          'seam steps over the day (CSV) and the study (JSON)')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_run)
-        bl.addWidget(self.b_cancel)
-        bl.addStretch(1)
-        bl.addWidget(self.b_export)
-        bot.addLayout(bl)
-        outer.addLayout(bot)
-        return w
+        lay.addWidget(host)
 
     @property
     def settings(self) -> I.IspSettings:
@@ -637,25 +573,23 @@ class IspPage(QWidget):
         text = I.SCENARIO_LABEL.get(shown, shown) if key == 'scenario' else (
             f'{shown:g}' if isinstance(shown, (int, float)) else str(shown))
 
-        def fn(p):
-            p.analysis.isp = new
-        self.ctx.store.edit('analysis', fn, f'Exposure metering · {name} {text}')
-        return True
+        return self.edit_settings(new, f'Exposure metering · {name} {text}')
 
     def set_grid(self, n: int) -> bool:
         st = self.settings
         if st.grid_cols == n and st.grid_rows == n:
             return False
-        new = dict(st.to_dict(), grid_cols=n, grid_rows=n)
+        new = I.IspSettings.from_dict(dict(st.to_dict(), grid_cols=n, grid_rows=n)).to_dict()
+        return self.edit_settings(new, f'Exposure metering · grid {n} × {n}')
 
-        def fn(p):
-            p.analysis.isp = I.IspSettings.from_dict(new).to_dict()
-        self.ctx.store.edit('analysis', fn, f'Exposure metering · grid {n} × {n}')
-        return True
+    def sync_settings(self):
+        self._sync_fields()
+        if self._drawn_scenario not in (None, self.settings.scenario):
+            self.show_result(self.result)        # the scenario shown is a setting, not an input: draw it, no run
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for key, (f, mul) in self.fields.items():
                 f.set_value(float(getattr(st, key)) * mul)
@@ -664,139 +598,60 @@ class IspPage(QWidget):
             self.gridsize.set_value(str(st.grid_cols) if st.grid_cols == st.grid_rows else '')
             self.scale.set_value(str(st.mask_scale))
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ the job
-    def _on_edit(self, *_):
-        self._sync_fields()
-        if self.res is not None and self._for is not None:
-            self.stale = inputs_key(self.ctx.store.project) != self._for[1]
-        if self.stale and self.isVisible():
-            self.timer.start()
-        self.refresh()
+    def key(self):
+        """The design the result reads and the study's settings, the shown scenario aside (defaults filled in: a
+        partial dict and its full form agree)."""
+        isp = self.settings.to_dict()
+        isp.pop('scenario', None)
+        return (self.ctx.store.design_key(self.depends), _frozen(isp))
 
-    def _reset(self, *_):
-        self.cancel()
-        self.res, self._for, self.stale, self.sel_uid = None, None, False, ''
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self.timer.start()
+    def running_text(self, snapshot):
+        return 'Computing the metering masks and the seam study…'
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if (self.res is None or self.stale) and not self.busy:
-            self.timer.start()
+    def compute(self, snapshot, engine, progress, cancel):
+        return I.run(snapshot, engine, I.settings_of(snapshot), progress=progress, cancel=cancel, previews=True)
 
-    def activate(self):
-        if (self.res is None or self.stale) and not self.busy:
-            self.run()
-
-    def _engine(self):
-        win = self.ctx.window
-        if win is not None and hasattr(win, '_shared_engine'):
-            return win._shared_engine()
-        return self.ctx.analysis.engine.share()
-
-    def run(self) -> bool:
-        """Start the study on a snapshot of the project (a running one is cancelled)."""
-        self.timer.stop()
-        p = self.ctx.store.project
-        project = p.snapshot()
-        st = I.settings_of(project)
-        eng = self._engine()
-        self._cancel.set()
-        self._cancel = threading.Event()
-        cancel = self._cancel
-        self._gen += 1
-        gen = self._gen
-        key = (p, inputs_key(p))
-        self.busy = True
-        self.status_text = 'Computing the metering masks and the seam study…'
-        self.refresh()
-
-        def work():
-            try:
-                res = I.run(project, eng, st, progress=lambda f, t='': self.sig.progress.emit(gen, f, t),
-                            cancel=cancel.is_set, previews=True)
-                self.sig.done.emit(gen, (key, res))
-            except RuntimeError:                  # the page went while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=work, daemon=True).start()
-        return True
-
-    def cancel(self):
-        self._cancel.set()
-        if self.busy:
-            self._gen += 1
-            self.busy = False
-            self.status_text = 'Cancelled'
-            self.refresh()
-
-    def _progress(self, gen, f, text):
-        if gen == self._gen:
-            self.bar.setValue(int(f * 1000))
-            if text:
-                self.status.setText(f'{100 * f:.0f} % · {text}')
-
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.res, self._for = res, key
-        self.stale = key[1] != inputs_key(self.ctx.store.project)
+    def describe(self, res):
         c = res.campaign
-        self.status_text = (f'{len(res.cams)} cameras · {c["samples"]:,} daylight samples ({c["days_sampled"]} days, '
-                            f'{len(c["headings"])} headings) · {res.metrics["seconds"]:.1f} s'
-                            + (f' · {c["note"]}' if c['note'] else ''))
-        if not self.sel_uid or res.cam(self.sel_uid) is None:
-            self.sel_uid = res.cams[0]['uid'] if res.cams else ''
-        self.refresh()
-        if self.stale and self.isVisible():
-            self.timer.start()
+        return (f'{len(res.cams)} cameras · {c["samples"]:,} daylight samples ({c["days_sampled"]} days, '
+                f'{len(c["headings"])} headings) · {res.metrics["seconds"]:.1f} s'
+                + (f' · {c["note"]}' if c['note'] else ''))
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        traceback.print_exc()
-        self.refresh()
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if text and gen == self._gen and not self._gone():
+            self.status.setText(f'{100 * frac:.0f} % · {text}')         # which step the run is at
+
+    def _project_replaced(self, *_):
+        self.sel_uid = ''
+        super()._project_replaced(*_)
 
     # ------------------------------------------------------------------ the views
     def select(self, uid):
         self.sel_uid = uid
         self.refresh()
 
+    def _view_picked(self, *_):
+        self.refresh()
+
     def _row_picked(self):
-        if self._syncing:
+        if self._filling:
             return
+        res = self.result
         rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
-        if rows and self.res is not None and rows[0].row() < len(self.res.cams):
-            uid = self.res.cams[rows[0].row()]['uid']
+        if rows and res is not None and rows[0].row() < len(res.cams):
+            uid = res.cams[rows[0].row()]['uid']
             if uid != self.sel_uid:
                 self.select(uid)
 
-    def refresh(self):
-        res = self.res
-        self.b_cancel.setEnabled(self.busy)
-        self.b_export.setEnabled(res is not None)
-        self.bar.setVisible(self.busy)
-        self.status.setText(self.status_text + (' · out of date: re-running' if self.stale and res is not None and
-                                                not self.busy and self.status_text and not
-                                                self.status_text.startswith('Cancelled') else ''))
+    def show_result(self, res):
+        if res is not None and (not self.sel_uid or res.cam(self.sel_uid) is None):
+            self.sel_uid = res.cams[0]['uid'] if res.cams else ''
         st = self.settings
-        scen = st.scenario
+        scen = self._drawn_scenario = st.scenario
         self.view.setEnabled(scen == 'campaign')
         self.chart.set_data(res, scen, self.view.value() or 'after')
         self.gallery.set_result(res, self.sel_uid)
@@ -828,9 +683,9 @@ class IspPage(QWidget):
         self._fill_findings()
 
     def _fill_table(self):
-        res = self.res
+        res = self.result
         t = self.table
-        self._syncing = True
+        self._filling = True
         try:
             if res is None:
                 t.setRowCount(0)
@@ -873,16 +728,16 @@ class IspPage(QWidget):
             if sel >= 0:
                 t.selectRow(sel)
         finally:
-            self._syncing = False
+            self._filling = False
 
     def _fill_findings(self):
         for w in self.findings:
             w.hide()
             w.deleteLater()
         self.findings = []
-        if self.res is None:
+        if self.result is None:
             return
-        for f in self.res.findings:
+        for f in self.result.findings:
             ln = StatusLine(f['severity'] if f['severity'] in STATUS else ('good' if f['severity'] == 'good' else ''),
                             f['message'])
             ln.text.setProperty('small', True)
@@ -890,14 +745,6 @@ class IspPage(QWidget):
             self.findings.append(ln)
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        if self.res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the metering masks and seam study into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(I.export(self.res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the exposure metering study to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(I.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

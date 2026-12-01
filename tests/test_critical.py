@@ -269,6 +269,7 @@ def _met_by(p, tag, uid):
     return next(x for x in res.target(uid).looks if x.tag == tag).met
 
 
+@pytest.mark.slow
 def test_reported_limits_hold_when_the_camera_is_moved_there(rig):
     """Injected install errors just inside a reported limit keep the target; just outside lose it."""
     p, eng, res = rig
@@ -430,6 +431,7 @@ def test_a_lidar_requirement_counts_toward_resolved():
 
 
 # =========================================================================== edge cases
+@pytest.mark.slow
 def test_hidden_cameras_empty_variants_nan_poses_and_cancel():
     p = _rig_project()
     _with_targets(p, ['Child 2 m ahead'])
@@ -457,7 +459,8 @@ def test_hidden_cameras_empty_variants_nan_poses_and_cancel():
     assert [r.name for r in CR.run(q, Engine(), envelopes=False).targets] == ['Pedestrian 10 m ahead']
 
 
-def test_issues_are_cached_and_cheap(rig):
+@pytest.mark.perf
+def test_issues_are_cached_and_cheap(rig, monkeypatch, perf_factor):
     import time
     p, eng, res = rig
     q = copy.deepcopy(p)
@@ -470,13 +473,19 @@ def test_issues_are_cached_and_cheap(rig):
     t = CR.settings_of(q).target(next(x['uid'] for x in CR.settings_of(q).targets
                                       if x['name'].startswith('Overhead')))
     assert light.where == (t['x'], t['y']) and 'critical target' in light.objects
+    looks, look = [], CR._look                             # cached: count the looks that are measured again
+    monkeypatch.setattr(CR, '_look', lambda cm, occ, t: looks.append(t['name']) or look(cm, occ, t))
     t0 = time.perf_counter()
     CR.issues(q, vg)
-    assert time.perf_counter() - t0 < 0.01
-    q.variant.by_tag('R').pitch += 1.0                     # one camera moved: its looks only are measured again
+    assert not looks and time.perf_counter() - t0 < 0.01 * perf_factor
+    q.variant.by_tag('R').pitch += 1.0                     # one camera moved: looks are measured again, once each
     t0 = time.perf_counter()
     CR.issues(q, vg)
-    assert time.perf_counter() - t0 < 0.5
+    # (with camera housings on, as here, every camera's looks, not only the moved one's: its housing may now hide a
+    # target from another camera. Without camera housings only the moved camera's. Never the same look twice.)
+    n = sum(1 for x in CR.settings_of(q).targets if x['enabled'])
+    assert n <= len(looks) <= n * len(q.variant.cameras)
+    assert time.perf_counter() - t0 < 0.5 * perf_factor
 
 
 # =========================================================================== outputs
@@ -539,6 +548,7 @@ def test_target_check_agrees_with_the_study():
     assert met == [False, True]
 
 
+@pytest.mark.slow
 def test_optimiser_requires_and_weighs_critical_targets():
     from vantage.core.optimiser import OptSettings, Optimiser
     p, t = _optimiser_project()
@@ -606,6 +616,7 @@ def _type_into(app, w, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_page_adds_runs_edits_drags_undoes_and_exports(app, win, tmp_path):
     from PyQt6.QtCore import QPoint, Qt
     from PyQt6.QtTest import QTest
@@ -779,6 +790,7 @@ def test_page_adds_runs_edits_drags_undoes_and_exports(app, win, tmp_path):
     pg.grab()
 
 
+@pytest.mark.gui
 def test_optimiser_page_requires_targets_and_adds_the_best_three(app, win):
     from vantage.ui.workspaces.optimiser_ws import OptimiserPage
     store = win.store

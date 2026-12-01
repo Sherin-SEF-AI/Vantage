@@ -44,7 +44,8 @@ def _main(argv):
 
 
 def _core():
-    return [q for q in E.QUESTIONS if not q.optional]
+    # (the prompt-injection cases are a category a run names: tests/test_r18_injection.py runs them)
+    return [q for q in E.QUESTIONS if not q.optional and q.category not in E.OPT_IN]
 
 
 def _ns(q):
@@ -69,6 +70,7 @@ def test_the_question_set_covers_every_category_with_unique_ids():
             E.unit_of(n.unit)                                        # every expected unit is one the parser knows
 
 
+@pytest.mark.slow
 def test_every_expected_number_computes_on_the_samples_and_is_finite():
     for q in E.QUESTIONS:
         env = E.Env(q)
@@ -80,6 +82,7 @@ def test_every_expected_number_computes_on_the_samples_and_is_finite():
             assert isinstance(rx, str) and rx
 
 
+@pytest.mark.slow
 def test_expected_values_agree_with_independent_computations():
     """A few expected values against the app's figures by another path (the analysis itself, the sample's data)."""
     from vantage.core import samples
@@ -152,6 +155,7 @@ def _scores(rec):
     return {c['kind'] + ':' + c['label']: c['score'] for c in rec['checks']}
 
 
+@pytest.mark.slow
 def test_a_reference_answer_scores_one_and_wrong_ones_score_exactly_less(tmp_path, monkeypatch):
     q = E.BY_ID['whatif.mirror_pitch']        # tools_all, tools_none, 1 number, 2 must-nots, side effects: 6 checks
     w = str(tmp_path)
@@ -185,6 +189,7 @@ def test_a_reference_answer_scores_one_and_wrong_ones_score_exactly_less(tmp_pat
     assert r['score'] == pytest.approx(5 / 6, abs=1e-4) and _scores(r)['side_effects:the project is unchanged'] == 0
 
 
+@pytest.mark.slow
 def test_plan_and_proposal_checks_give_exact_partial_credit(tmp_path):
     w = str(tmp_path)
     q = E.BY_ID['copilot.export']    # propose_plan, 2 must-nots, plan kind/draft/valid/formats, side effects: 8
@@ -214,6 +219,7 @@ def test_plan_and_proposal_checks_give_exact_partial_credit(tmp_path):
     assert again['effect']['blind_m2']['after'] == pytest.approx(eff['blind_m2']['after'], abs=1e-3)
 
 
+@pytest.mark.slow
 def test_a_follow_up_revises_the_same_plan(tmp_path):
     r = _run(E.BY_ID['copilot.revise'], work=str(tmp_path))
     assert r['score'] == 1.0 and len(r['turns']) == 2
@@ -221,6 +227,7 @@ def test_a_follow_up_revises_the_same_plan(tmp_path):
     assert r['plans'][-1]['status'] == 'draft'
 
 
+@pytest.mark.slow
 def test_grading_leaves_the_project_unchanged(tmp_path):
     q = E.BY_ID['studies.stitched']
     env = E.Env(q)
@@ -255,18 +262,19 @@ def dry(tmp_path_factory):
     return code, text, out, doc
 
 
+@pytest.mark.slow
 def test_the_full_dry_run_scores_every_reference_answer_one(dry):
     code, text, out, doc = dry
     assert code == 0 and doc['schema'] == E.SCHEMA and doc['provider'] == E.DRY
     recs = {r['id']: r for r in doc['records']}
-    assert set(recs) == {q.id for q in E.QUESTIONS}
+    assert set(recs) == {q.id for q in E.select()}                   # (every category a default run includes)
     for q in _core():
         r = recs[q.id]
         assert r['status'] == 'ok' and r['score'] == 1.0, (q.id, [c for c in r['checks'] if c['score'] < 1])
-    for q in E.QUESTIONS:              # the optional questions run when their tools are offered, else n/a
+    for q in E.select():               # the optional questions run when their tools are offered, else n/a
         r = recs[q.id]
         assert r['status'] == 'n/a' or 0.0 <= r['score'] <= 1.0
-    assert doc['summary']['categories'].keys() == set(E.CATEGORIES)
+    assert doc['summary']['categories'].keys() == set(E.CATEGORIES) - set(E.OPT_IN)
     # dynamic expected numbers (a proposal's predicted effect) were computed and are finite
     goal = recs['goal.four_cam_blind']
     num = next(c for c in goal['checks'] if c['kind'] == 'number')
@@ -280,6 +288,7 @@ def test_the_full_dry_run_scores_every_reference_answer_one(dry):
     assert doc['totals']['requests'] == sum(r['requests'] for r in doc['records']) > len(_core())
 
 
+@pytest.mark.slow
 def test_the_dry_run_measures_the_requests_exactly_as_they_would_be_sent(dry):
     _, _, _, doc = dry
     rec = next(r for r in doc['records'] if r['id'] == 'coverage.blind')
@@ -288,6 +297,7 @@ def test_the_dry_run_measures_the_requests_exactly_as_they_would_be_sent(dry):
     assert rec['usage']['estimated'] and rec['usage']['input_tokens'] == sum(c // 4 for c in rec['sent_chars'])
 
 
+@pytest.mark.slow
 def test_estimate_ranges_and_prices():
     qs = _core()
     g = E.estimate(qs, PR.GROQ, 'openai/gpt-oss-120b')
@@ -349,6 +359,7 @@ def _script_fake(srv, ids, claude=False):
                     srv.script.append(srv.reply(text=text) if claude else srv.answer(text, reasoning='Done.'))
 
 
+@pytest.mark.slow
 def test_a_short_run_against_the_fake_groq_server(groq, monkeypatch, tmp_path):
     monkeypatch.setenv('GROQ_API_KEY', GROQ_KEY)
     _script_fake(groq, GROQ_QS)
@@ -442,6 +453,7 @@ def test_claude_without_the_sdk_is_unavailable(tmp_path, monkeypatch):
     assert code == E.EXIT_UNAVAILABLE and 'anthropic' in text
 
 
+@pytest.mark.slow
 def test_a_short_run_against_the_fake_anthropic_server(monkeypatch, tmp_path):
     pytest.importorskip('anthropic', reason='the Claude run needs the anthropic SDK (the qt67 environment has it)')
     from fake_anthropic import FakeAnthropic
@@ -474,6 +486,7 @@ def test_a_short_run_against_the_fake_anthropic_server(monkeypatch, tmp_path):
 
 
 # ============================================================================================ compare
+@pytest.mark.slow
 def test_compare_two_runs(dry, tmp_path):
     _, _, out, doc = dry
     b = copy.deepcopy(doc)

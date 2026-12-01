@@ -169,6 +169,6 @@ def default_grid(project=None, variant=None) -> RegionGrid:
         x0, x1 = float(v[:, 0].min()), float(v[:, 0].max())
         if x1 - x0 > 0.5:
             return RegionGrid(origin_xy=((x0 + x1) / 2.0, 0.0))
-    except Exception:
+    except (AttributeError, TypeError, ValueError, IndexError):    # no body (mesh None) or an empty one: the default
         pass
     return RegionGrid()

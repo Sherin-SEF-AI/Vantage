@@ -79,6 +79,7 @@ def test_sample_project_hash_is_stable(tigor_twice):
     assert json.dumps(da, sort_keys=True, default=str) == json.dumps(db, sort_keys=True, default=str)
 
 
+@pytest.mark.slow
 def test_template_and_blank_projects_are_deterministic():
     for make in (lambda: samples.template_project('sedan'), samples.blank_project):
         a, b = make(), make()

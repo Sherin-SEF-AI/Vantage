@@ -162,6 +162,7 @@ def _wall(x=10.0, half=6.0, step=0.05, normal_sigma=0.004, half_z=None):
                     np.zeros(3))
 
 
+@pytest.mark.slow
 def test_lidar_ranges_to_a_wall_and_dropouts():
     scene = _wall(half=40.0, half_z=3.0, step=0.15)
     traj = SP.Trajectory([0.0, 1.0], np.zeros((2, 3)), np.tile([1.0, 0, 0, 0], (2, 1)))
@@ -193,6 +194,7 @@ def test_lidar_ranges_to_a_wall_and_dropouts():
     assert np.isnan(sw2['range'][4, C // 2]) and sw2['self_hits'] == 1
 
 
+@pytest.mark.slow
 def test_camera_render_of_the_wall_has_its_depth():
     scene = _wall(x=8.0, half=6.0, step=0.1)
     traj = SP.Trajectory([0.0, 1.0], np.zeros((2, 3)), np.tile([1.0, 0, 0, 0], (2, 1)))
@@ -322,6 +324,7 @@ def test_drive_reads_as_nuscenes_and_as_a_bag(drive):
     assert tf.min() >= sw[0] - Ld.period_s - 1e-9 and tf.max() <= sw[0] + 1e-9
 
 
+@pytest.mark.slow
 def test_reconstruction_is_deterministic_and_validates(drive):
     st = SP.SplatSettings.from_dict(dict(drive['st'].to_dict(), optimise=False))
     d = SP.open_drive(drive['out'])
@@ -343,6 +346,7 @@ def test_reconstruction_is_deterministic_and_validates(drive):
     assert lv['compared_points'] > 1000 and lv['median_abs_error_m'] < 0.5 and lv['return_agreement'] > 0.3
 
 
+@pytest.mark.slow
 def test_optimisation_runs_its_steps_and_scores_held_out_frames(drive):
     d = SP.open_drive(drive['out'])
     st = SP.SplatSettings.from_dict(dict(drive['st'].to_dict(), iterations=8, time_budget_s=3600))
@@ -352,6 +356,7 @@ def test_optimisation_runs_its_steps_and_scores_held_out_frames(drive):
     assert o['held_out_psnr_after_db'] is not None and o['held_out_psnr_before_db'] is not None
 
 
+@pytest.mark.slow
 def test_ab_run_doc_and_files(drive):
     st = SP.SplatSettings.from_dict(dict(drive['st'].to_dict(), variant_b=drive['b'].uid, optimise=False))
     calls = []
@@ -402,6 +407,7 @@ def _grid_detector(img):
             'coco': np.full(16, 2)}
 
 
+@pytest.mark.slow
 def test_identical_rig_compares_exactly_with_default_settings(drive):
     """The drive's own variant as rig B, default rolling shutter: the recorded rig (a drive whose frames are single
     instants) is rendered with the same module readout as the variant, so the images agree to the calibration's
@@ -481,6 +487,7 @@ def test_no_unseeded_randomness():
 
 
 # ----------------------------------------------------------------------------- the page
+@pytest.mark.gui
 def test_page_builds_previews_runs_and_exports(app, win, drive, tmp_path):
     from vantage.ui.workspaces.splat_ws import SplatPage
     p = win.store.project

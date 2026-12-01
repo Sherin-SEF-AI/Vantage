@@ -1,27 +1,29 @@
 """Analysis ▸ Materials: the vehicle's surface materials, what every radar looks through (loss, range, multipath
 risk), the cameras behind glass (light, apparent shift, dashboard reflection) and the windscreen wipers' sweep.
 
-The study (core.materials, core.wipers) takes a few tenths of a second on a full rig: it runs in a background thread
-on a snapshot, again by itself a moment after each edit while the page shows (once when it shows again after edits
-made elsewhere). Settings are saved with the project (analysis.materials) and every edit is one undo step; a part's
-material and thickness are the vehicle's (mesh.Part.surface / surface_mm, undone with the vehicle).
+The study (core.materials, core.wipers) takes a few tenths of a second on a full rig: it runs as a quiet job of the
+window's JobManager (ui.jobs) on a snapshot, again by itself a moment after each edit while the page shows (once when
+it shows again after edits made elsewhere); a result for a project since replaced is dropped. Settings are saved with
+the project (analysis.materials, the study's own section: the coverage analysis does not run again for them) and every
+edit is one undo step; a part's material and thickness are the vehicle's (mesh.Part.surface / surface_mm, undone with
+the vehicle).
 """
 from __future__ import annotations
 
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-                             QHeaderView, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
-                             QVBoxLayout, QWidget)
+                             QHeaderView, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem,
+                             QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import materials as M
 from ...core import wipers as W
 from ..charts import ChartBase
+from ..jobs import JobManager
+from ..pagebase import Section as S, scrolling
 from ..theme import STATUS, THEME, mono, sans
 from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
 
@@ -62,11 +64,6 @@ ARM_COLS = (('name', 'Wiper', None), ('pivot_w', 'Pivot across', 'm'), ('pivot_h
 
 
 # =========================================================================== the controller
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-
-
 def controller(ctx) -> 'MaterialsController':
     c = getattr(ctx, 'materials', None)
     if c is None:
@@ -75,8 +72,8 @@ def controller(ctx) -> 'MaterialsController':
 
 
 class MaterialsController(QObject):
-    """The project's materials study, computed in a background thread on a snapshot; kept up to date while the page
-    shows (or the 3D view draws the wipers), lazily otherwise."""
+    """The project's materials study, computed as a job on a snapshot; kept up to date while the page shows (or the
+    3D view draws the wipers), lazily otherwise."""
     changed = pyqtSignal()
 
     def __init__(self, ctx):
@@ -88,11 +85,11 @@ class MaterialsController(QObject):
         self.status = ''
         self.active = False
         self._gen = 0
-        self._for = None                   # (project, revision) the result was made for
+        self._for = None                   # the store's design key the result was made for (project and revision)
+        self._job = None
         self._lines = (None, [])           # (result, its wiper lines for the 3D view)
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(getattr(ctx, 'store', None), self)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(DEBOUNCE_MS)
@@ -114,8 +111,21 @@ class MaterialsController(QObject):
         if self.active:
             self.timer.start()
 
+    def _key(self):
+        return self.ctx.store.design_key(None)          # the project and every edit of it
+
+    def of_this_project(self) -> bool:
+        """A result is held and it was made for the project open now (current or not)."""
+        return self.result is not None and self._for is not None and self._for[0] == self.ctx.store.generation
+
+    def _drop_job(self):
+        if self._job is not None:
+            self.jobs.forget(self._job)
+            self._job = None
+
     def _reset(self, *_):
         self._gen += 1
+        self._drop_job()                    # (the manager drops a job of the project that has gone anyway)
         self.result, self._for, self.stale, self.busy, self.status = None, None, True, False, ''
         self.changed.emit()
         if self.active:
@@ -131,43 +141,45 @@ class MaterialsController(QObject):
         p = st.project
         if p.vehicle.mesh is None:
             self._gen += 1
+            self._drop_job()
             self.result, self.busy, self.stale = None, False, False
             self.status = 'No vehicle model: import one first.'
             self.changed.emit()
             return
         self._gen += 1
         gen = self._gen
+        self._drop_job()                    # a newer run supersedes the one in progress
         project = p.snapshot()
-        key = (p, st.revision)
+        key = self._key()
         eng = self.ctx.analysis.engine.share()
+        ctl = self
+
+        def work(progress, cancel):
+            return M.run(project, eng, cancel=lambda: cancel() or gen != ctl._gen)
+
+        def done(res):
+            ctl._done(gen, key, res)
+
+        def failed(msg):
+            ctl._failed(gen, msg)
+        self._job = self.jobs.start('Materials study', work, done, failed, owner=self, bound=True, quiet=True)
+        if self._job is None:               # the window is closing
+            self.busy = False
+            return
         self.busy = True
         self.status = 'Computing the materials study…'
         self.changed.emit()
 
-        def work():
-            try:
-                res = M.run(project, eng, cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, res))
-            except RuntimeError:            # the window closed while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=work, daemon=True).start()
-
-    def _done(self, gen, out):
+    def _done(self, gen, key, res):
         if gen != self._gen:
             return
-        self.busy = False
-        key, res = out
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status = '' if res is not None else 'Cancelled'
+        self.busy, self._job = False, None
+        if res is None:
+            self.status = 'Cancelled'
             self.changed.emit()
             return
         self.result, self._for = res, key
-        self.stale = key[1] != self.ctx.store.revision
+        self.stale = key != self._key()
         m = res.metrics
         self.status = (f'{m.get("radars", 0)} radar{"s" * (m.get("radars", 0) != 1)} · '
                        f'{m.get("glass_cameras", 0)} camera{"s" * (m.get("glass_cameras", 0) != 1)} behind glass · '
@@ -181,8 +193,8 @@ class MaterialsController(QObject):
     def _failed(self, gen, msg):
         if gen != self._gen:
             return
-        self.busy = False
-        self.status = 'Failed: ' + msg.splitlines()[0]
+        self.busy, self._job = False, None
+        self.status = 'Failed: ' + (msg.splitlines()[0] if msg else 'unknown error')
         self.changed.emit()
 
 
@@ -192,7 +204,7 @@ def scene_lines(ctx) -> list:
     from ..viewport3d import LineDraw
     ctl = controller(ctx)
     res = ctl.result
-    if res is None or ctl._for is None or ctl._for[0] is not ctx.store.project:
+    if not ctl.of_this_project():
         ctl.request()
         return []
     if ctl.stale:
@@ -464,6 +476,8 @@ def _f(v, fmt='{:.1f}', none='—'):
 
 # =========================================================================== the page
 class MaterialsPage(QWidget):
+    honest_size = True                  # the main window leaves the size policy alone: the panes scroll
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -471,6 +485,7 @@ class MaterialsPage(QWidget):
         self._shown = None
         self._syncing = False
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -482,7 +497,7 @@ class MaterialsPage(QWidget):
         self.tabs.addTab(self._glass_tab(), 'Glass and wipers')
         self.tabs.addTab(self._parts_tab(), 'Parts')
         self.tabs.addTab(self._findings_tab(), 'Findings')
-        split.addWidget(self.tabs)
+        split.addWidget(scrolling(self.tabs))           # a small window scrolls the tabs, never squeezes them
         split.setSizes([330, 1270])
         lay.addWidget(split)
         self.ctl.changed.connect(self.refresh)
@@ -491,6 +506,9 @@ class MaterialsPage(QWidget):
         THEME.changed.connect(self._retheme)          # a bound slot: disconnected when the page goes
         self._sync_fields()
         self.refresh()
+
+    def sizeHint(self):
+        return QSize(960, 600)          # modest: the window's layout must not follow the widest hidden page
 
     # ------------------------------------------------------------------ settings panel
     def _left(self):
@@ -732,7 +750,8 @@ class MaterialsPage(QWidget):
 
         def fn(p):
             p.analysis.materials = new
-        self.ctx.store.edit('analysis', fn, f'Materials · {text}')
+        # the study's own section (the coverage engine does not read the materials): no coverage analysis for it
+        self.ctx.store.edit_study('materials', fn, f'Materials · {text}')
         return True
 
     def _set(self, text, **kw) -> bool:
@@ -810,7 +829,7 @@ class MaterialsPage(QWidget):
 
         def fn(p, i=i, mm=mm):
             p.vehicle.mesh.parts[i].surface_mm = mm
-        self.ctx.store.edit('vehicle', fn, f'Material thickness of {name}: ' + (f'{mm:g} mm' if mm else 'typical'))
+        self.ctx.store.edit(S.VEHICLE, fn, f'Material thickness of {name}: ' + (f'{mm:g} mm' if mm else 'typical'))
 
     def _part_class(self, i, cid):
         m = self.ctx.store.project.vehicle.mesh
@@ -820,7 +839,7 @@ class MaterialsPage(QWidget):
 
         def fn(p, i=i, cid=cid):
             p.vehicle.mesh.parts[i].surface = cid
-        self.ctx.store.edit('vehicle', fn, f'Material of {name}: ' + (M.CLASSES[cid].name if cid else 'automatic'))
+        self.ctx.store.edit(S.VEHICLE, fn, f'Material of {name}: ' + (M.CLASSES[cid].name if cid else 'automatic'))
 
     def _shield(self, uid, on):
         st = self.settings
@@ -834,7 +853,7 @@ class MaterialsPage(QWidget):
         if self.ctx.store.project.analysis.materials:
             def fn(p):
                 p.analysis.materials = {}
-            self.ctx.store.edit('analysis', fn, 'Materials · defaults')
+            self.ctx.store.edit_study('materials', fn, 'Materials · defaults')
 
     # ------------------------------------------------------------------ state
     def _on_store(self, *_):
@@ -856,7 +875,7 @@ class MaterialsPage(QWidget):
         self.ctl.set_active(True)
 
     def _sync_fields(self):
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             st = self.settings
             d = st.to_dict()
@@ -875,7 +894,7 @@ class MaterialsPage(QWidget):
             self.drive.set_value(ws.drive)
             self.min_wiped.set_value(ws.min_wiped * 100)
         finally:
-            self._syncing = False
+            self._syncing = was
 
     def refresh(self):
         ctl = self.ctl

@@ -6,25 +6,25 @@ Left: the devices (add one on a camera or lidar, propose a starting layout, remo
 figures (each figure's source shown: datasheet, measured, fitted, assumed or yours) and the system (pump, tank, shift,
 dirt, ambient, speed). Right: the totals, a 3D view of the spray cones and the windows (covered points green, missed
 red) or a flat map of every window, the per-device table, the clearing time per dirt kind, the power budget with the
-cleaning's loads, the tubing and wiring runs, and the findings. The study is cheap; it runs in a background thread
-shortly after every edit while the page shows (core.exposure's dirt scores are part of it)."""
+cleaning's loads, the tubing and wiring runs, and the findings. The study is cheap; it runs in the background
+shortly after every edit while the page shows (core.exposure's dirt scores are part of it). The shell, the run, the
+out-of-date mark and the export are ui.pagebase.PageBase's."""
 from __future__ import annotations
 
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QScrollArea,
-                             QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QScrollArea, QSplitter,
+                             QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import cleaning as CL
 from ..charts import ChartBase
+from ..pagebase import PageBase, Section as S, study
 from ..scene import MainScene
 from ..theme import STATUS, THEME, sans
-from ..widgets import (ROW_H, ScrubSpinBox, Section, SegmentedControl, StatusLine, button, fit_width, hline, label)
+from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, StatusLine, button, label
 from .recording_ws import Tile
 
 AUTO_DELAY_MS = 150
@@ -56,11 +56,6 @@ LABEL.update({k: v[0] for k, v in FIG.items()}, pump='pump', dirt='dirt', regime
 COVER = np.array([0.05, 0.64, 0.05])
 AIRC = np.array([0.16, 0.53, 0.90])
 MISS = np.array([0.82, 0.23, 0.23])
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
 
 
 def _table(cols, stretch=0):
@@ -253,66 +248,35 @@ class WindowMap(ChartBase):
 
 
 # =========================================================================== the page
-class CleaningPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: CL.CleaningResult | None = None
-        self.busy = False
-        self.stale = False
-        self._gen = 0
-        self._for = None
-        self._syncing = False
+class CleaningPage(PageBase):
+    title = 'Cleaning and de-icing'
+    blurb = ('Washer and air nozzles and lens heaters on the cameras and lidars: what they cover, how often they '
+             'clean, the tank over a shift, ice at speed, the power they add.')
+    # what core.cleaning.cache_key reads (key() below is that key): the record of it
+    depends = {S.VARIANT, S.LIBRARY, S.ECU, study('exposure'), study('harness')}
+    study_id = 'cleaning'
+    has_run = False             # cheap: it follows every edit while the page shows
+    auto_delay_ms = AUTO_DELAY_MS
+    export_tip = ('Every device, window, clean, the tank, power and harness runs as JSON (with provenance), CSV and '
+                  'a plan PNG')
+    export_caption = 'Export the cleaning layout into'
+    exported_text = 'Exported the cleaning layout to {folder}'
+    side_min_width = 320
+    split_sizes = (360, 1240)
+
+    def init_state(self):
         self.selected = None
         self.findings: list[StatusLine] = []
         self.view3d = None
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([360, 1240])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(AUTO_DELAY_MS)
-        self.timer.timeout.connect(self.run)
-        ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._replaced)
-        THEME.changed.connect(self._theme_changed)
-        self._sync_fields()
-        self.refresh()
+        self.fields, self.dev_fields, self.fig_fields = {}, {}, {}
 
-    def _theme_changed(self, *_):
-        self.refresh()
+    @property
+    def power_res(self):
+        """The power budget with the cleaning's loads, worked out with the result held (None: none yet)."""
+        return getattr(self.result, 'page_power', None)
 
     # ------------------------------------------------------------------ left
-    def _left(self):
-        outer = QWidget()
-        outer.setObjectName('panel')
-        outer.setMinimumWidth(320)
-        ol = QVBoxLayout(outer)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(0)
-        head = QWidget()
-        hl = QVBoxLayout(head)
-        hl.setContentsMargins(8, 6, 8, 4)
-        hl.addWidget(label('Cleaning and de-icing'))
-        hl.addWidget(hline())
-        hl.addWidget(label('Washer and air nozzles and lens heaters on the cameras and lidars: what they cover, how '
-                           'often they clean, the tank over a shift, ice at speed, the power they add.',
-                           muted=True, small=True, wrap=True))
-        ol.addWidget(head)
-        body = QWidget()
-        body.setObjectName('panel')
-        bl = QVBoxLayout(body)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(0)
+    def build_side(self, bl):
         s = Section('Devices')
         self.t_dev = _table((('Device', 'Id and kind'), ('On', 'The camera or lidar it cleans'),
                              ('Product', 'Library product or your figures')), stretch=2)
@@ -354,13 +318,11 @@ class CleaningPage(QWidget):
         self.seg_side.setToolTip('Which side of the window the nozzle sits on (as the image is seen, its top up)')
         self.seg_side.changed.connect(lambda k: self._set_device_key('side', k))
         s.row('Side', self.seg_side)
-        self.dev_fields = {}
         for key, text, dec, unit, step, tip in DEVICE:
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=90)
             f.setToolTip(tip)
             f.committed.connect(lambda v, k=key: self._set_device_key(k, v))
             self.dev_fields[key] = (f, s.row(text, f, tip=tip))
-        self.fig_fields = {}
         for key, (text, dec, unit) in FIG.items():
             f = ScrubSpinBox('', 'plain', dec, unit, step=10 ** -dec if dec else 1.0, width=90)
             f.committed.connect(lambda v, k=key: self._set_device_param(k, v))
@@ -385,7 +347,6 @@ class CleaningPage(QWidget):
                                    'conservative), laminar turning turbulent at Re 5·10⁵, or laminar')
         self.seg_regime.changed.connect(lambda k: self.set_option('regime', k))
         s.row('Airflow', self.seg_regime)
-        self.fields = {}
         for key, text, dec, unit, step, scale, tip in SYSTEM:
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=90)
             f.setToolTip(tip)
@@ -393,33 +354,14 @@ class CleaningPage(QWidget):
             self.fields[key] = (f, scale)
             s.row(text, f, tip=tip)
         bl.addWidget(s)
-        bl.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setWidget(body)
-        fit_width(scroll)
-        ol.addWidget(scroll, 1)
-        foot = QWidget()
-        fl = QVBoxLayout(foot)
-        fl.setContentsMargins(8, 4, 8, 8)
-        self.status = label('', muted=True, small=True, wrap=True)
-        fl.addWidget(self.status)
-        row = QHBoxLayout()
+
+    def build_footer(self, row):
         self.b_defaults = button('Defaults', 'ghost', None, 'No devices, the default system')
         self.b_defaults.clicked.connect(self._defaults)
-        self.b_export = button('Export…', None, 'export', 'Every device, window, clean, the tank, power and harness '
-                                                          'runs as JSON (with provenance), CSV and a plan PNG')
-        self.b_export.clicked.connect(lambda: self.export())
         row.addWidget(self.b_defaults)
-        row.addStretch(1)
-        row.addWidget(self.b_export)
-        fl.addLayout(row)
-        ol.addWidget(foot)
-        return outer
 
     # ------------------------------------------------------------------ right
-    def _right(self):
+    def build_main(self):
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
         a = QWidget()
@@ -458,11 +400,13 @@ class CleaningPage(QWidget):
                              ('Clean', 'Seconds per clean with the chosen dirt'),
                              ('Power', 'W while on'), ('Lens', 'Steady lens temperature (heater)'),
                              ('Ice', 'Time to clear the ice (heater)')), stretch=0)
+        self.t_res.setMinimumHeight(ROW_H * 3)   # with the minimums below, a small window scrolls the pane
         blay.addWidget(self.t_res, 1)
         blay.addWidget(label('Clearing per dirt kind (rates and doses assumed)', bold=True))
         self.t_clear = _table((('Washer', ''), ('Dirt', ''), ('Clean', 's per clean'),
                                ('Events', 'Cleans per hour at the window\'s dirt score'),
                                ('Duty', 'Share of the time spraying')), stretch=1)
+        self.t_clear.setMinimumHeight(ROW_H * 3)
         blay.addWidget(self.t_clear, 1)
         right.addWidget(b)
         c = QWidget()
@@ -473,6 +417,7 @@ class CleaningPage(QWidget):
         self.power = label('', small=True, wrap=True)
         cl.addWidget(self.power)
         self.t_harn = _table((('Run', ''), ('From', ''), ('To', ''), ('Length', 'm'), ('Route', '')), stretch=0)
+        self.t_harn.setMinimumHeight(ROW_H * 3)
         cl.addWidget(self.t_harn, 1)
         cl.addWidget(label('Findings', bold=True))
         self.find_host = QWidget()
@@ -483,6 +428,7 @@ class CleaningPage(QWidget):
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
+        sc.setMinimumHeight(ROW_H * 2)
         cl.addWidget(sc, 1)
         right.addWidget(c)
         right.setSizes([440, 330, 300])
@@ -521,11 +467,7 @@ class CleaningPage(QWidget):
         if new == self.settings.to_dict():
             self._sync_fields()
             return False
-
-        def fn(p):
-            p.analysis.cleaning = new
-        self.ctx.store.edit('analysis', fn, f'Cleaning · {text}')
-        return True
+        return self.edit_settings(new, f'Cleaning · {text}')
 
     def set_option(self, key, value) -> bool:
         if self._syncing:
@@ -613,10 +555,8 @@ class CleaningPage(QWidget):
 
     def _defaults(self):
         if self.ctx.store.project.analysis.cleaning:
-            def fn(p):
-                p.analysis.cleaning = {}
             self.selected = None
-            self.ctx.store.edit('analysis', fn, 'Cleaning · defaults')
+            self.edit_settings({}, 'Cleaning · defaults')
 
     def _fill_products(self):
         kind = self.c_kind.currentData()
@@ -637,9 +577,12 @@ class CleaningPage(QWidget):
         if self.view3d is not None:
             self.view3d.update()
 
+    def sync_settings(self):
+        self._sync_fields()
+
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for k, (f, scale) in self.fields.items():
                 f.set_value(float(getattr(st, k)) * scale)
@@ -673,7 +616,7 @@ class CleaningPage(QWidget):
                 if self.selected and not any(x['id'] == self.selected for x in st.devices):
                     self.selected = None
         finally:
-            self._syncing = False
+            self._syncing = was
         self._sync_device()
         self.b_remove.setEnabled(self.selected is not None)
 
@@ -684,7 +627,7 @@ class CleaningPage(QWidget):
         if x is None:
             self.dev_note.setText('Select a device to edit its place and figures.')
             return
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             self.c_dprod.clear()
             for k, v in CL.PRODUCTS.items():
@@ -708,115 +651,47 @@ class CleaningPage(QWidget):
                     srcs.append(src)
             self.dev_note.setText(CL.PRODUCTS[x['product']]['cite'])
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ running
-    def _key(self):
+    def key(self):
         try:
             return CL.cache_key(self.ctx.store.project)
-        except Exception:                                        # noqa: BLE001
+        except Exception:                                        # noqa: BLE001 — a project too incomplete to key
             return None
 
-    def _on_store(self, *_):
-        if self.isVisible():
-            self._sync_fields()
-        else:
-            self._fields_dirty = True
-        if self._for != self._key():
-            self.stale = True
-            if self.isVisible():
-                self.timer.start()
+    def _project_replaced(self, *_):
+        self.selected = None                    # another project's C1 is not this one
+        super()._project_replaced(*_)
 
-    def _replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.stale, self.busy, self.selected = None, None, False, False, None
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self.timer.start()
+    def compute(self, snapshot, engine, progress, cancel):
+        res = CL.run(snapshot, engine, cancel=cancel)
+        if res is not None:
+            res.page_power = CL.power_budget(snapshot, res)     # shown with it: the rig's budget with these loads
+        return res
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if getattr(self, '_fields_dirty', False):
-            self._fields_dirty = False
-            self._sync_fields()
-        if self.result is None or self.stale:
-            self.timer.start()
-
-    def activate(self):
-        if self.result is None or self.stale:
-            self.run()
-
-    def _engine(self):
-        win = getattr(self.ctx, 'window', None)
-        try:
-            if win is not None and hasattr(win, '_shared_engine'):
-                return win._shared_engine()
-            return self.ctx.analysis.engine.share()
-        except Exception:                                        # noqa: BLE001
-            return None
-
-    def run(self) -> bool:
-        project = self.ctx.store.project.snapshot()
-        key = self._key()
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        eng = self._engine()
-
-        def thread():
-            try:
-                res = CL.run(project, eng, cancel=lambda: gen != self._gen)
-                pb = CL.power_budget(project, res) if res is not None else None
-                self.sig.done.emit(gen, (key, res, pb))
-            except RuntimeError:
-                pass
-            except Exception as e:                               # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res, pb = out
-        if res is None:
-            return
-        self.result, self._for, self.power_res = res, key, pb
-        self.stale = key != self._key()
-        self.refresh()
-        if self.view3d is not None:
-            self.view3d.update()
-        if self.stale and self.isVisible():
-            self.timer.start()
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status.setText('Failed: ' + msg.splitlines()[0])
+    def describe(self, res):
+        n = len(res.devices)
+        return f'{res.variant}: {n} device{"s" * (n != 1)} · ' + (
+            'nothing to look at' if not res.findings else f'{len(res.findings)} finding'
+                                                          f'{"s" * (len(res.findings) != 1)}')
 
     # ------------------------------------------------------------------ views
-    def refresh(self):
-        res = self.result
+    def show_result(self, res):
         for w in self.findings:
             self.find_lay.removeWidget(w)
             w.hide()
             w.deleteLater()
         self.findings = []
-        self.b_export.setEnabled(res is not None)
         self.map.set_data(self.ctx.store.project, res)
+        if self.view3d is not None:
+            self.view3d.update()
         if res is None:
             for t in self.tiles.values():
                 t.set('—', '', '')
             for t in (self.t_res, self.t_clear, self.t_harn):
                 t.setRowCount(0)
             self.power.setText('')
-            self.status.setText('')
             return
         st, tot = res.settings, res.totals
         covs = [(t['wash_cover'] if t['wash_cover'] is not None else t['air_cover'], t['tag']) for t in res.targets
@@ -860,7 +735,7 @@ class CleaningPage(QWidget):
         _fill(self.t_clear, [[f'{r["device"]} · {r["tag"]}', r['label'], _fmt(r['clear_s'], 2),
                               _fmt(r['events_per_h'], 2), '—' if r['duty'] is None else f'{100 * r["duty"]:.2f} %']
                              for r in CL.clearing_table(res)])
-        pb = getattr(self, 'power_res', None)
+        pb = self.power_res
         ptxt = ('; '.join(f'{r[0].split(": ")[1]} {r[1]:.1f} W (peak {r[2]:.0f} W)' for r in res.power_rows)
                 or 'No load.')
         if pb is not None:
@@ -875,20 +750,7 @@ class CleaningPage(QWidget):
             w = StatusLine(f['severity'], f['message'])
             self.find_lay.insertWidget(self.find_lay.count() - 1, w)
             self.findings.append(w)
-        n = len(res.devices)
-        self.status.setText(f'{res.variant}: {n} device{"s" * (n != 1)} · ' + (
-            'nothing to look at' if not res.findings else f'{len(res.findings)} finding'
-                                                          f'{"s" * (len(res.findings) != 1)}'))
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the cleaning layout into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(CL.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the cleaning layout to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(CL.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

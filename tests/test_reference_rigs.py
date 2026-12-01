@@ -79,6 +79,7 @@ def test_kitti_relative_poses_are_the_calibration_s():
     assert all(s.prov['position_m'] == 'estimated' for s in r.cameras)            # absolute fore-aft: estimated
 
 
+@pytest.mark.slow
 def test_unpublished_layouts_are_not_turned_into_variants():
     from vantage.core import samples
     p = samples.template_project('lincoln_mkz_2017')
@@ -88,6 +89,7 @@ def test_unpublished_layouts_are_not_turned_into_variants():
             RR.to_variant(p, RR.by_id()[rid])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('rid', ['nuscenes', 'kitti', 'tesla_hw3'])
 def test_a_reference_project_has_real_modules_and_analyses(rid):
     p = RR.reference_project(rid)
@@ -100,7 +102,12 @@ def test_a_reference_project_has_real_modules_and_analyses(rid):
         if ref.library_model:
             assert cam.module_id == ref.library_model
         if ref.prov.get('position_m') in ('measured', 'stated'):
-            assert (cam.x, cam.y, cam.z) == pytest.approx(ref.position_m, abs=1e-4)
+            # exact, but for a camera the published height puts under this template's roof skin: raised onto it
+            lifted = f'{cam.tag} {cam.name}' in v.note and 'raised' in next(
+                ln for ln in v.note.split('\n') if ln.startswith(f'{cam.tag} {cam.name}:'))
+            assert (cam.x, cam.y) == pytest.approx(ref.position_m[:2], abs=1e-4)
+            assert cam.z == pytest.approx(ref.position_m[2], abs=1e-4) or \
+                (lifted and 0 < cam.z - ref.position_m[2] < 0.07)
     for s, ref in zip(v.sensors, rig.lidars + rig.radars):
         from vantage.core.sensors import builtin_sensor_models
         assert s.model_id in {m.id for m in builtin_sensor_models()}
@@ -119,6 +126,7 @@ def test_a_reference_project_has_real_modules_and_analyses(rid):
         assert all(abs(c.y) > 0.8 and 1.5 < c.x < 2.8 for c in rep) and res.metrics['covered_pct'] > 50
 
 
+@pytest.mark.slow
 def test_library_lens_choices_record_the_field_mismatch():
     from vantage.core import samples
     p = samples.template_project('renault_zoe_ph1')

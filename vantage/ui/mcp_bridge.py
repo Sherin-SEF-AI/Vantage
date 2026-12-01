@@ -65,6 +65,28 @@ class LiveSession:
     def __init__(self, ctx, invoker: _Invoker):
         self.ctx = ctx
         self.ui = invoker.call
+        self._call = threading.local()      # the allowed folders the MCP process sent with the call being worked on
+
+    # ---------------------------------------------------------------- allowed folders
+    def set_call_roots(self, roots):
+        """The allowed folders of the call this thread is working on, as the MCP process sent them (None: an older
+        server that sends none)."""
+        ok = isinstance(roots, list) and all(isinstance(r, str) and r for r in roots)
+        self._call.roots = [os.path.realpath(r) for r in roots] if ok else None
+
+    def call_roots(self):
+        return getattr(self._call, 'roots', None)
+
+    def roots(self) -> list:
+        """The folders a file this window writes for Claude may lie in: those the MCP process sent with the call (its
+        --root flags and environment, and this project's folder), else this window's own (its environment's
+        VANTAGE_MCP_ROOTS, else home and the temporary folder) and the project's folder."""
+        sent = self.call_roots()
+        if sent is not None:
+            return sent
+        from ..mcp.session import mcp_roots
+        path = self.ctx.store.project.path or ''
+        return mcp_roots() + ([os.path.dirname(os.path.realpath(path))] if path else [])
 
     # ---------------------------------------------------------------- reading
     def project(self):
@@ -421,10 +443,12 @@ class Bridge(QObject):
         cid = str(req.get('call_id') or f'{id(sock)}:{rid}')
         ev = threading.Event()
         self._running[cid] = ev
-        threading.Thread(target=self._work, args=(sock, rid, name, args, cid, ev), daemon=True).start()
+        threading.Thread(target=self._work, args=(sock, rid, name, args, cid, ev, req.get('roots')),
+                         daemon=True).start()
 
-    def _work(self, sock, rid, name, args, cid='', ev=None):
+    def _work(self, sock, rid, name, args, cid='', ev=None, roots=None):
         try:
+            self.session.set_call_roots(roots)      # (this thread's: a path the window chooses is checked in them)
             out = SV.call(self.session, name, args, cancel=ev)
         finally:
             self._running.pop(cid, None)

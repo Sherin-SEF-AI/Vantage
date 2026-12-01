@@ -56,8 +56,8 @@ for cam in variant['cameras']:
 
 ## Versioning
 
-`format` is always `"vantage"` and `version` is the format version, 1 since Vantage 0.1. Vantage adds fields without
-changing the version and reads files tolerantly:
+`format` is always `"vantage"` and `version` is the format's number: 2 now, 1 from Vantage 0.1 to 0.10. Vantage adds
+fields without changing the version and reads files tolerantly:
 
 - a missing field takes its default, so files from older versions open as they were saved (an old project without
   sensors, rig parts or a study's settings gets none or the defaults);
@@ -66,9 +66,31 @@ changing the version and reads files tolerantly:
   the file win over the built-in ones of the same id, and built-ins the file does not have are added. A project keeps
   the lens figures it was planned with even when a later Vantage revises its library.
 
-`version` is to be raised only by a change an older reader would misread (Vantage 0.2 reads any version and relies
-on the tolerance above). The schema is strict (an unknown key is an error) so that it documents every field Vantage
-writes; it describes version 1 as Vantage 0.2 writes it.
+`version` is raised only by a change an older reader would misread. Reading checks it
+(`vantage.core.project.migrate`):
+
+- **a newer format is refused**, not half read: *This project was written by a newer Vantage (project format 3; this
+  version reads up to format 2): update Vantage to open it.* (Vantage up to 0.10 did not check the number and opens a
+  newer file on the tolerance above.)
+- **an older format is migrated** on reading, one format at a time (`MIGRATIONS`: format *n* → the function that makes
+  its document a format *n* + 1 document); the file itself changes only when it is saved. A file without a `version`
+  reads as format 1.
+
+| format | since | what changed | migration from the one before |
+|---|---|---|---|
+| 1 | 0.1 | | |
+| 2 | 0.11.0 | the compute record (`ecu`) names its **platform** and may hold the project's own platforms and further compute **units**; a camera's `port` counts through the units in order (see *The ecu* below and [compute-platforms.md](compute-platforms.md)) | `ecu` gains `platform` `""`, `platform_synced` `""`, `platforms` `{}`, `units` `[]`: the first unit on the default platform with the record's own figures, which is what format 1 meant. Nothing a format 1 file reports changes, except that its `ports` now count: format 1 always laid out 8 ports on two deserializers whatever `ports` said |
+
+Reading is strict about shape and numbers, so that a hand-edited file fails with what to fix:
+
+- a part of the wrong shape (a list where an object belongs, `null` for `roi`, text for `variants`) raises
+  `ValueError` naming it: *project.json: variants[0].cameras must be a list, not an object*;
+- a camera's or sensor's number written as text (`"x": "1.25"`) is converted; anything that is not a number raises
+  `ValueError` naming the camera and the field: *Camera 'F': x must be a number, not 'left'*. A camera's number must be
+  finite and its `port` and `slot` whole; a sensor's number that is not finite takes its default.
+
+The schema is strict (an unknown key is an error) so that it documents every field Vantage writes; it describes
+format 2.
 
 ## project.json
 
@@ -76,7 +98,7 @@ writes; it describes version 1 as Vantage 0.2 writes it.
 
 | key | type | meaning |
 |---|---|---|
-| `format`, `version` | string, integer | `"vantage"`, 1 (required) |
+| `format`, `version` | string, integer | `"vantage"`, 2 (required; see *Versioning*) |
 | `name` | string | the project's name |
 | `created`, `saved_at` | number | creation and save times |
 | `vehicle` | object | the vehicle (below) |
@@ -118,13 +140,26 @@ offered), `power_w`, `shutter`, `dynamic_range_db`, `ip_rating`, `temp_c` [min, 
 `note` (where the figures come from), `modality` (what it senses: `rgb`, the default; `nir`; `lwir`, a thermal camera,
 8–14 µm; `event`, a neuromorphic sensor) and `modality_params` (a thermal or event module's datasheet figures: NETD,
 band, f-number and transmission, or contrast threshold and latency; read by `thermal_ir.py` and `event_camera.py`).
+Any module's `modality_params` may hold `readout_ms`, its rolling-shutter readout time from first row to last, which
+no library module states: the motion-and-shutter study uses it in place of its assumed setting (`motion_blur.py`).
+A module may list `modes`, its readout modes besides the full frame (`sensor_modes.py`): each has `id`, `label`,
+`width_px`, `height_px`, `x0_px`, `y0_px` (the window's origin on the full frame, full-frame pixels), `scale` (1: a
+crop at the full frame's pixel size; 2: 2 × 2 binning), `fps` (0: the module's) and `source` (where the mode comes
+from and what is assumed). The key is written only when there are modes; the full frame is always the mode `""` and
+is not listed. The built-in STURDeCAM31 has the `1080` mode (1920 × 1080, rows 228–1307: a centred window, assumed).
+An older file's unedited copy of a built-in module gains the library's modes when it is opened.
 
 A **lens**: `id`, `name`, `label`, `module_id` (the module it was characterised on, empty: any), `focal_mm`,
 `f_number` (0: not given), `focus_near_m` (0: not given), `focus_far_m` (null: infinity), `projection`
 (`rectilinear`, `equidistant`, `equisolid`, `stereographic`, `orthographic`, or `kannala_brandt` with `kb` = k1..k4),
 `sheet_fov` [H, V, D] degrees, `max_half_deg` (the image circle's half angle; 0: from the diagonal), `pp_offset_px`
 (principal point offset from the sensor centre, px), `aspect` (fy / fx), `measured` ([θ°, image height mm] samples the
-model was fitted to), `fit_rms_px`, `builtin`, `note`.
+model was fitted to), `fit_rms_px`, `builtin`, `note`. A `rectilinear` lens may also carry `radtan`: OpenCV's radial
+and tangential terms [k1, k2, p1, p2, k3] (the plumb-bob model of an OpenCV, ROS or KITTI calibration). The key is
+written only when a term is not zero, so files of lenses without them are unchanged; a file without it reads as no
+distortion. `maker` (who makes the lens) and `module_weight_g` (the camera's weight with this lens fitted, g, when the
+source states it per lens; 0: the module's `weight_g`) are written only when set; an older file's copy of a built-in
+lens takes them from the library when it is opened. `pp_offset_px` is always stated on the module's full frame.
 
 A **sensor model** (lidar, radar, GNSS antenna, IMU): `id`, `name`, `kind`, `vendor`; lidar: `scan` (`spinning`,
 `solid`, `nonrepetitive`), `channels`, `v_min`/`v_max` or measured `beams` (elevations, °), `h_fov`, `h_res`,
@@ -136,7 +171,11 @@ elevation half-angle °]], `data_mbps`; GNSS: `mask_deg`, `lna_gain_db` (the ant
 `interface`, `time_sync`, `size_mm`, `optical_z_mm` (optical centre above the base), `power_w`, `builtin`, `note`, `url` (the maker's page or datasheet);
 `ranging` (empty: the usual pulsed lidar or radar; `fmcw`: a coherent FMCW lidar; `mimo`: a 4D imaging radar) and
 `params` (that ranging model's datasheet figures: chirp, wavelength, velocity resolution, or the virtual array; read by
-`fmcw_lidar.py` and `imaging_radar.py`).
+`fmcw_lidar.py` and `imaging_radar.py`). A lidar's `params` may also hold `scan_pattern`, its scan pattern as data
+(`lidar_patterns.py`; [keys](lidar-scan-patterns.md#describing-a-pattern)): `kind` (`rings`, `rosette`, `raster`),
+`integration_s`, `seed`, `generic`, `sources`; rings: `az_offsets_deg` (per channel, lowest beam first); rosette:
+`fov_deg`, `rotor_hz` [f1, f2], `deflection_deg` [δ1, δ2], `phase_deg`, `points_per_s`; raster: `lines`,
+`bidirectional`, `sine`, `interlace`, `duty`, `flash`, `points_per_s`. Without it a lidar scans even rings, as before.
 Library figures are the makers' stated values, as each entry's `note` and `url` say (a figure a maker does not state is 0 or blank).
 
 ### variants
@@ -146,15 +185,24 @@ A **variant** is one rig layout: `uid`, `name`, `note`, `cameras`, `sensors`, `s
 `created`.
 
 A **camera**: `uid`, `tag`, `name`, `location`, `slot` (colour, 0–7), position `x`, `y`, `z` (its optical centre, m)
-and `yaw`, `pitch`, `roll` (°), `module_id`, `lens_id`, `port` (GMSL port 1–8, 0: unassigned), `sync` (trigger line
+and `yaw`, `pitch`, `roll` (°), `module_id`, `lens_id`, `port` (its camera port, 0: unassigned; 1–8 on the default platform, counted through the
+compute units in order when there are several: the first unit's ports, then the second's), `sync` (trigger line
 A–H), `cable_m`, `standoff_mm` (optical centre off the surface), `bracket`, `snap_normal`, `locked`, `visible`,
 `link_uid` (the mirrored partner), `route_extra_m`, `route_note`, and `calib`: the unit's own lens calibration (empty:
 the library lens) with `model`, `width`, `height`, `fx`, `fy`, `cx`, `cy` (OpenCV pixels), `k` (Kannala–Brandt k1..k4,
-the OpenCV fisheye model), `rms_px`, `serial`, `source`, `views`, `date`. A calibration overrides the lens model.
+the OpenCV fisheye model), `rms_px`, `serial`, `source`, `views`, `date`, and `unit_id` when the calibration names
+the unit on the camera's printed label (`camera_labels.py`; absent in older files). A calibration overrides the lens
+model.
+`mode_id` is the module's sensor mode the camera records in (`""` or absent: the full frame) and `mode_y0_px` the
+crop window's first row on the full frame (−1 or absent: the mode's own `y0_px`); both are written only when set. A
+calibration may be made at the full frame or in the camera's mode (either scaled by a whole-image factor): it is mapped
+through the mode's window; one whose size fits neither is not used (the Issues list says so).
 
 A **sensor**: `uid`, `tag`, `name`, `kind` (`lidar`, `radar`, `gnss`, `imu`), `model_id`, position `x`, `y`, `z` (its
 optical centre; a GNSS antenna's phase centre; an IMU's axis origin) and `yaw`, `pitch`, `roll`, `phase_deg` (a
-spinning lidar's azimuth at the top of each sync period, 0–360), `port`, `visible`, `locked`.
+spinning lidar's azimuth at the top of each sync period, in [0, 360)), `port` (free text; with several compute units
+it names the sensor's unit at its start: `2:eth1`, `U2:eth0` or the unit's name and a colon, else the first unit),
+`visible`, `locked`.
 
 ### roi
 
@@ -180,6 +228,7 @@ drop mm, rear axle drop mm]), `live` and `heatmap` (view settings), and one obje
 | `recording` | recording budget (`recording.py`) |
 | `gnss` | GNSS and IMU (`gnss.py`) |
 | `power` | power budget (`power.py`) |
+| `compute_links` | compute and links (`platforms.py`): `warn`, the share of a link, CSI-2 output, Ethernet port or disk above which it is flagged (0.8) |
 | `exposure` | sun glare and dirt (`exposure.py`) |
 | `brackets` | mount brackets (`brackets.py`) |
 | `dataset` | sample dataset (`dataset.py`) |
@@ -231,6 +280,12 @@ drop mm, rear axle drop mm]), `live` and `heatmap` (view settings), and one obje
 | `thermal_intrinsics` | focal drift per °C from temperature sweeps (`thermal_intrinsics.py`) |
 | `sotif` | ISO 21448 triggering conditions and the ODD bound (`sotif.py`) |
 | `cleaning` | washer nozzles, air knives, heaters on the rig (`cleaning.py`) |
+| `resolution` | effective resolution: the slant of the ground and the system MTF (`resolution.py`) |
+| `motion` | motion blur at speed and rolling-shutter effects (`motion_blur.py`) |
+| `lidar_patterns` | lidar scan patterns: points on a target, line gaps, field coverage (`lidar_patterns.py`) |
+| `traffic` | traffic occlusion: neighbouring vehicles as occluders, what the rig keeps per scene (`traffic_occlusion.py`) |
+| `stitch360` | the 360 video stitch: horizon, up and down, sphere, sampling and seams of a panorama (`stitch360.py`) |
+| `mast360` | the 360 camera on its mast: heights, clearance, tube, GNSS mask and the printable parts' figures (`Mast360Settings` in `mast360.py`; `x_m`, `y_m`, `base_z_m`, `yaw_deg`, `sep_m`, `body_above_m`, `tube_od_mm` are `null` for the unit's own) |
 | `copilot` | the Copilot's approval records: the plans the user approved and their runs (`vantage/assistant/copilot.py`) |
 | `assistant_log` | the design log: decisions, rejected ideas, constraints and notes the assistant remembers (`vantage/assistant/memory.py`) |
 
@@ -381,6 +436,69 @@ detection).
 condition ids inside the ODD), `roads` (per condition id: `dry`, `wet`, `snow`, `ice`), `perception_s`, `reaction_s`,
 `decel_g`, `jerk_ms3` (the custom model), `sun_min_share`, `dirt_min_score`, `fov_max_share`, `cleaning_min_cover`,
 `ae_ev_per_s`.
+
+`analysis.resolution` (`ResolutionSettings` in `resolution.py`; [method](effective-resolution.md)):
+`target_height_m` (the height on the vertical surface, default 0.5), `wavelength_um` (0: by the sensor's band),
+`assumed_f_number` (for a lens that states no aperture, default 2.0), `fill_factor` (pixel aperture over pixel pitch,
+default 1), `defocus` (the defocus term, for lenses that state a focus range), `motion_blur_px` (smear during the
+exposure, default 0), `criterion` (`mtf50` or `mtf10`: the level the MTF-limited density is quoted at),
+`issue_density` (px/cm the findings test against; 0: the analysis's `min_density`), `issue_min_pct` (the share of the
+ROI a finding needs, default 1).
+
+`analysis.motion` (`MotionSettings` in `motion_blur.py`; [method](motion-and-shutter.md)): `speed_kmh` (50),
+`yaw_rate_deg_s` (positive to the left, default 0), `vibration_deg_s` (RMS angular rate of every camera across its
+optical axis, default 0), `vibration_from_study` (each camera's rate from the Thermal and vibration study instead),
+`exposure_ms` (0: the Sync and timing study's exposure setting), `exposure_scene` (empty, or `low_sun`, `tunnel`,
+`night`: the exposure the metering study settles on per camera), `readout_ms` (rolling-shutter readout, first row to
+last; 0: the module's `modality_params.readout_ms`, else the Sync and timing study's readout setting),
+`target_height_m` (0.5) and `target_speed_kmh` (5: a target crossing the line of sight), `object_height_m` (1.7: the
+upright object whose skew is quoted), `fusion_range_m` (30: the lidar point of the projection error), `timestamp`
+(`middle` or `start`: the row the frame's timestamp belongs to), `keep_pct` (90: the share of the cells a camera
+passes when still that must keep passing), `skew_limit_px` (2), `issue_density` (0: the analysis's `min_density`),
+`issue_min_pct` (1).
+
+`analysis.lidar_patterns` (`LidarPatternSettings` in `lidar_patterns.py`; [method](lidar-scan-patterns.md)):
+`target_width_m` (0.5) and `target_height_m` (1.7), `ranges_m` ([10, 25, 50, 100]), `bearing_deg` (from the lidar's
+forward axis, default 0), `integration_s` ([0.05, 0.1, 0.2, 0.5, 1]), `frames` ([1, 2, 5, 10]), `coverage_cell_deg`
+(0.2), `gap_range_m` (50), `starts` (5: start times the statistics are taken over), `as_model` (evaluate every lidar
+as this sensor model; empty: its own), `min_points` (8) and `issue_range_m` (25: the finding's test).
+
+`analysis.traffic` (`TrafficSettings` in `traffic_occlusion.py`; [method](traffic-occlusion.md)): `scenes` (of
+`car_ahead`, `truck_alongside`, `bus_at_junction`, `parked_cars`, `stop_and_go`; default all five), `neighbours` (your
+own boxes, the scene `custom`; each: `name`, `kind` (`car`, `truck`, `bus`, `motorcyclist`, `cyclist`, `pedestrian`,
+`box`), `x`, `y` (the middle of its footprint, vehicle frame), `yaw` (degrees), `length`, `width`, `height` (default:
+the kind's)), `lane_width_m` (3.5), `speed_kmh` (50) and `time_gap_s` (2: the car ahead's gap), `jam_gap_m` (2),
+`junction_gap_m` (6), `kerb_gap_m` (0.5), `parked_pitch_m` (6), `extent_occlusion` (`on` or `off`: objects judged by
+their extent or by their centre; default `on`), `ahead_m` (60), `behind_m` (30), `side_m` (15) and `cell_m` (0.25: the
+ground map), `lidars` (also each lidar's ground), `issue_roi_loss_pct` (10) and `issue_region_loss_pct` (25: the
+findings' thresholds).
+
+`analysis.stitch360` (`Stitch360Settings` in `stitch360.py`; [method](stitch360.md)): `cameras` (the tags stitched;
+empty, the default: the cameras of one module and lens whose axes spread round the car), `pano_width_px` (5760: 16 px
+per degree), `centre_auto` (true: the panorama centre is the stitched cameras' centroid) and `centre_x`, `centre_y`,
+`centre_z` (the centre otherwise, vehicle frame), `stitch_m` (where the stitcher sets its seams; 0, the default: far)
+and `near_stitch_m` (3: the comparison), `distances_m` ([5, 10, 20, 50]: the seam table), `angles_deg` ([0, 45, 60]:
+off-axis angles of the sampling), `object_height_m` (1.7) and `object_width_m` (0.5: the standing object), `blocking`
+(true: the body, rig parts and housings block), `sphere_samples` (100000), `sky_min_deg` (30: a finding below it).
+
+`analysis.mast360` (`Mast360Settings` in `mast360.py`; [method](mast360.md)): `heights_m` ([0.3, 0.5, 0.8]: lens
+centres above the mount surface) and `include_current` (true: the unit's own height too), `clearance_m` (2.10),
+`clearance_matters` (true) and `clearance_margin_m` (0.02), where the unit is studied when it differs from the unit's
+own or there is none (`x_m`, `y_m`, `base_z_m`, `yaw_deg`, `sep_m`, `body_above_m`, `tube_od_mm`; each `null` by
+default: the unit's, else the rig centre and the proxy's figures), the tube (`tube_wall_mm` 2, `tube_modulus_gpa`
+68.9, `tube_density_kg_m3` 2700: 6061-T6), `camera_mass_kg` (0.18, assumed), `min_mode_hz` (30, assumed),
+`gnss_mask_deg` (10), the map and scan (`radius_m` 6, `cell_m` 0.05, `az_step_deg` 1, `el_step_deg` 0.1), and the
+printable parts (`frame_od_mm`: the rig frame member's size, 0 = not known, no base clamp; `frame_shape` `round` or
+`square`, `frame_axis_deg` 90, `part_wall_mm` 4, `socket_depth_mm` 30, `clamp_bolt` `M5` or `M4`, `pin_d_mm` 3.2,
+`material` `ASA`). The 360 unit itself is not a separate record: its two cameras are the variant's `360A` and `360B`
+(module `proxy360`, lens `proxy360_fisheye`, location `360 mast`), its mast and body are the project's rig parts whose
+names start with `360 mast` and `360 camera body`.
+
+Extent occlusion ([method](extent-occlusion.md)): `analysis.perception` may also hold `extent_occlusion` (`off`, the
+default, or `on`: objects hidden by their extent instead of by their centre), `extent_min_visible` (0.5: the share of
+an object a detector needs in view, assumed), `extent_cols` and `extent_rows` (5 and 8: the sample grid);
+`analysis.risk_coverage` and `analysis.sensor_coverage` each have their own `extent_occlusion` switch and read the
+three figures from `analysis.perception`. The keys are written only when they differ from the defaults.
 
 `analysis.cleaning` (`CleaningSettings` in `cleaning.py`): `devices` (each: `id`, `kind` (`washer`, `air`, `heater`),
 `product`, `target` (a camera or lidar uid), `side`, `standoff_mm`, `ahead_mm`, `aim_mm`, `azimuth_deg`, `window_mm`,
@@ -581,9 +699,29 @@ A **rig part**: `uid`, `name`, `kind` (`box`: `length` along x, `width` along y,
 `radius`, `height`; `bar`: horizontal along y, `radius`, `length`), centre `x`, `y`, `z`, `yaw`, `occludes`,
 `mountable`, `visible`.
 
-The **ecu**: `name`, `location`, `x`, `y`, `z`, `ports`, `route_factor` (routing slack over the Manhattan length),
-`service_loop_m`, `link_gbps` (GMSL2 forward channel per link), `csi_gbps_per_deser`, `bpp` (bits per pixel received,
-16 = YUV 4:2:2), `overhead` (blanking and protocol factor).
+The **ecu** (the rig's compute): `name`, `location`, `x`, `y`, `z`, `ports` (the first unit's camera ports),
+`route_factor` (routing slack over the Manhattan length), `service_loop_m`, `link_gbps` (forward channel per camera
+link), `csi_gbps_per_deser` (a deserializer's CSI-2 output), `bpp` (bits per pixel received, 16 = YUV 4:2:2),
+`overhead` (blanking and protocol factor), and since format 2 its compute platforms
+([compute-platforms.md](compute-platforms.md) has the model, the library and an example):
+
+- `platform`: the first unit's platform, a library id (`jetson_agx_orin_gmsl2_2x4`, `drive_agx_orin_devkit` …) or one
+  of the project's own; `""` is the default platform, the Jetson AGX Orin with 2 × 4-port GMSL2 that format 1 assumed.
+- `platform_synced`: the platform whose figures `ports`, `link_gbps` and `csi_gbps_per_deser` were taken from; Vantage
+  sets it. While it equals `platform`, a figure of the three that differs from the platform's is an edit (the Compute
+  inspector, a project hardware item) and wins, for the first unit. When it does not (you wrote `platform` by hand and
+  left the rest), the three are stale: the platform's figures apply, and the record takes them when it is read. So
+  **to choose a platform in the file, set `platform` and nothing else.**
+- `platforms`: the project's own platforms, id → `{name, short, vendor, deserializers: [{count, ports, link,
+  link_gbps, csi_lanes, csi_gbps_per_lane, chip}], ethernet: [{count, gbps}], cpu, gpu, power_w: {idle, typical, max},
+  storage: {nvme_slots, write_mb_s, interface}, basis: {figure: "datasheet: source" | "assumed: why"}, note}`. An id
+  that is also in the library replaces the library's platform in this project.
+- `units`: further compute units after the first (two recorders, say), each `{name, platform, location, x, y, z}`.
+  Their camera ports follow the first unit's: with 8 ports on the first unit, the second's are 9, 10, ….
+
+The power budget's compute power (`analysis.power.compute_w`) and the recording budget's sustained write
+(`analysis.recording.write_mb_s`) are the platform's figures while the file does not hold them; a value in the file is
+yours and wins.
 
 ### photos, streams, fleet, log
 

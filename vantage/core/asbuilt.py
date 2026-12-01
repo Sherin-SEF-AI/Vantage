@@ -78,6 +78,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import drivelog as DL
 from .mathutil import BODY_TO_OPTICAL, euler_zyx, rot_zyx
 from .pngtext import put_text
@@ -802,7 +803,7 @@ def predicted_circle(intr, ashape) -> dict:
     from .lens import r_of_theta
     ha, wa = ashape
     sx, sy = wa / intr.width, ha / intr.height
-    r = float(r_of_theta(intr.max_theta, intr.f_mm, intr.projection, intr.kb)) / intr.pixel_mm
+    r = float(r_of_theta(intr.max_theta, intr.f_mm, intr.projection, intr.kb, intr.radial)) / intr.pixel_mm
     cx, cy = intr.cx * sx - 0.5, intr.cy * sy - 0.5
     rx, ry = r * sx, r * intr.aspect * sy
     corners = np.array([[-0.5, -0.5], [wa - 0.5, -0.5], [-0.5, ha - 0.5], [wa - 0.5, ha - 0.5]])
@@ -1526,7 +1527,8 @@ def check_camera(project, cam, ss: StreamScan | None, st: AsBuiltSettings, engin
             circ['radius_error_pct'] = 100.0 * circ['radius_error_px'] / max(pc['r'], 1e-9)
             circ['centre_error_pct'] = 100.0 * circ['centre_error_px'] / max(pc['r'], 1e-9)
             from .lens import dr_dtheta
-            drdt = float(dr_dtheta(intr.max_theta, intr.f_mm, intr.projection, intr.kb)) / intr.pixel_mm * (wa / W)
+            drdt = float(dr_dtheta(intr.max_theta, intr.f_mm, intr.projection, intr.kb, intr.radial)) \
+                / intr.pixel_mm * (wa / W)
             circ['radius_error_deg'] = math.degrees(circ['radius_error_px'] / max(drdt, 1e-9))
             circ['sensor_scale'] = W / wa
     row['circle'] = circ
@@ -2396,7 +2398,8 @@ def export(res: AsBuiltResult, project, out_dir) -> list[str]:
 
 
 # =========================================================================== the Issues list
-_LAST = {}                          # (project name, variant uid) -> (inputs key, the verdicts): the last check run
+# (project name, variant uid) -> (inputs key, the verdicts): the last check run
+_LAST = ResultCache(8, 'as-built last checks')
 
 
 def _issue_key(project, var, st: AsBuiltSettings) -> str:
@@ -2414,9 +2417,7 @@ def remember(project, res: AsBuiltResult) -> None:
         return
     slim = {'path': res.path, 'cameras': [{'tag': r['tag'], 'uid': r['uid'], 'verdict': r['verdict'],
                                            'correction_deg': list(r['correction_deg'])} for r in res.cameras]}
-    _LAST[(project.name, var.uid)] = (_issue_key(project, var, res.settings), slim)     # no frames kept
-    while len(_LAST) > 8:
-        _LAST.pop(next(iter(_LAST)))
+    _LAST.put((project.name, var.uid), (_issue_key(project, var, res.settings), slim))     # no frames kept
 
 
 def issues(project, vg=None) -> list:

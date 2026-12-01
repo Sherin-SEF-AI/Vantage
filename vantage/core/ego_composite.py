@@ -72,12 +72,12 @@ import json
 import math
 import os
 import shutil
-import threading
 import time
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from .mathutil import rot_zyx
 # the layers and the live compositor live beside the live CARLA server, which runs them in CARLA's own Python
 from ..sim.ego_layers import (  # noqa: F401  (re-exported: this module's names as before)
@@ -1064,7 +1064,7 @@ def check_drive(project, drive_dir: str, engine=None, asbuilt_settings=None, dri
 
 
 # =========================================================================== the exact simulated mask (core.asbuilt)
-_EXACT = {}
+_EXACT = ResultCache(1, 'exact ego caster')          # the last geometry only (a caster is large)
 
 
 def exact_caster(project, engine, variant=None):
@@ -1078,8 +1078,7 @@ def exact_caster(project, engine, variant=None):
     if hit is None:
         mesh = ego_mesh(project, var, None, engine)
         hit = (mesh, Caster(mesh.tri)) if mesh is not None else (None, None)
-        _EXACT.clear()
-        _EXACT[key] = hit
+        _EXACT.put(key, hit)
     return hit
 
 

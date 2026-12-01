@@ -3,26 +3,28 @@ drives, tolerance runs; imported from other teams), a model trained on them that
 class and region with an uncertainty (core.perf_model: a Gaussian process on the logit of recall over physics
 features of the rig), how well its intervals held up in cross-validation, the current variant's prediction as a polar
 map of the regions around the car (recall and its std), what moved the prediction against the reference variant, and
-which rigs to evaluate for real next (active learning). Training, cross-validation and a campaign are background jobs
-with Cancel; nothing trains by itself after an edit (the prediction is marked stale)."""
+which rigs to evaluate for real next (active learning). Training, cross-validation, a proposal and a campaign are jobs
+of the window's JobManager (ui.jobs) with Cancel, each on a snapshot of the project and dropped when another project
+is opened meanwhile; nothing trains by itself after an edit (the prediction is marked stale, and made again for the
+variant as it is: also a job, a quiet one)."""
 from __future__ import annotations
 
 import math
 import os
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-                             QHeaderView, QProgressBar, QScrollArea, QSpinBox, QSplitter, QTableWidget,
+                             QHeaderView, QProgressBar, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTableWidget,
                              QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import perf_model as PM
 from ...core import regions as RG
 from ..charts import ChartBase
+from ..jobs import JobManager
+from ..pagebase import scrolling
 from ..theme import SEQ, STATUS, THEME, mono, sans
-from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, fit_width, hline, label
 from .recording_ws import Tile
 
 JOB = 'perf_model'
@@ -97,12 +99,6 @@ def store_place(project, store) -> str:
     if os.environ.get('VANTAGE_PERF_DIR'):
         return f'in {os.path.dirname(store.path)} (VANTAGE_PERF_DIR)'
     return 'in your data folder'
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
 
 
 # ============================================================================ the polar region map
@@ -276,6 +272,8 @@ class CalibrationChart(ChartBase):
 
 # ============================================================================ the page
 class PerfModelPage(QWidget):
+    honest_size = True                  # the main window leaves the size policy alone: the panes scroll
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -288,32 +286,52 @@ class PerfModelPage(QWidget):
         self.status_text = ''
         self.cls = 'pedestrian'
         self._gen = 0
-        self._stale = True
+        self._pred_gen = 0
+        self._pred_key = None                  # what the prediction shown was made for (_key)
+        self._records_rev = 0                  # bumped when records are imported: the prediction is then stale
+        self._job = self._pred_job = None
         self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(getattr(ctx, 'store', None), self)
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
         split.addWidget(self._left())
-        split.addWidget(self._right())
+        split.addWidget(scrolling(self._right()))        # a small window scrolls the maps, never squeezes them
         split.setSizes([400, 1000])
         lay.addWidget(split)
         ctx.store.changed.connect(self._on_change)
         ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(lambda *_: self.update())
+        THEME.changed.connect(self._retheme)
         self.model = PM.load_model()
         self._sync_fields()
         self.refresh()
+
+    def sizeHint(self):
+        return QSize(960, 600)          # modest: the window's layout must not follow the widest hidden page
+
+    def _retheme(self, *_):
+        self.update()
 
     # ------------------------------------------------------------------ settings
     @property
     def settings(self) -> PM.PerfModelSettings:
         return PM.settings_of(self.ctx.store.project)
+
+    def _key(self, design=None):
+        """What a prediction is of: the design (any edit moves it; the variant shown, its lenses, the body), the
+        model in hand and the records."""
+        if design is None:
+            design = self.ctx.store.design_key(None)
+        return design, id(self.model), self._records_rev
+
+    @property
+    def _stale(self) -> bool:
+        """The prediction shown (if any) is not of the project, the model and the records as they are."""
+        return self._pred_key != self._key()
 
     def _engine(self):
         an = getattr(self.ctx, 'analysis', None)
@@ -330,7 +348,8 @@ class PerfModelPage(QWidget):
             d = dict(PM.settings_dict(p))
             d.update(kw)
             p.analysis.perf_model = PM.PerfModelSettings.from_dict(d).to_dict()
-        self.ctx.store.edit('analysis', fn, f'Learned model: {text}')
+        # the model's own section: the coverage analysis does not run again for a weight or a pick count
+        self.ctx.store.edit_study('perf_model', fn, f'Learned model: {text}')
 
     # ------------------------------------------------------------------ left: store, training
     def _left(self):
@@ -438,6 +457,7 @@ class PerfModelPage(QWidget):
         ll.addWidget(self.model_status)
         ll.addStretch(1)
         sc.setWidget(w)
+        fit_width(sc)                           # never narrower than its controls: a small window cut them off
         return sc
 
     def _objective(self):
@@ -570,42 +590,46 @@ class PerfModelPage(QWidget):
         self.refresh()
 
     def _on_change(self, *_):
-        self._stale = True
         if self.isVisible():
             self._sync_fields()
-            if self.model is not None and self.model.trained and not self.busy:
+            if self.model is not None and self.model.trained and self._stale and not self.busy:
                 self.predict()
             self.refresh()
 
+    def _drop(self, job):
+        if job is not None:
+            self.jobs.forget(job)
+
     def _on_replaced(self, *_):
-        self.result, self.proposals, self._stale = None, [], True
+        self._gen += 1                          # a job still going was for the project that has gone: the manager
+        self._pred_gen += 1                     # drops its result, the page forgets it
+        self._drop(self._job)
+        self._drop(self._pred_job)
+        self._job = self._pred_job = None
+        self.busy = False
+        self.bar.hide()
+        self.result, self.proposals, self._pred_key = None, [], None
         if self.isVisible():
             self.activate()
 
     # ------------------------------------------------------------------ jobs
-    def _start(self, kind, title, work):
-        win = self.ctx.window
+    def _start(self, kind, title, work) -> bool:
+        """work(progress, cancel) as a job of this project (dropped when another is opened); False, and nothing
+        starts, while a job of this kind is still running (one that was cancelled and has not stopped yet)."""
         gen = self._gen
-        if win is not None and hasattr(win, 'run_job'):
-            return win.run_job(kind, title, work, lambda out: self._thread_done(gen, (kind, out)),
-                               lambda m: self._failed(gen, m))
+        page = self
 
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                self.sig.done.emit(gen, (kind, out))
-            except RuntimeError as e:
-                try:
-                    self.sig.failed.emit(gen, f'{e}')
-                except RuntimeError:
-                    pass
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+        def done(out):
+            page._job_done(gen, kind, out)
+
+        def failed(msg):
+            page._failed(gen, msg)
+
+        def moved(frac, text=''):
+            page._progress(gen, frac, text)
+        self._job = self.jobs.start(title, work, done, failed, kind=kind, owner=self, on_progress=moved, bound=True,
+                                    exclusive=True)
+        return self._job is not None
 
     def _progress(self, gen, f, text):
         if gen == self._gen:
@@ -617,97 +641,94 @@ class PerfModelPage(QWidget):
     def train(self) -> bool:
         if self.busy:
             return False
-        p = self.ctx.store.project
+        store = self.ctx.store
+        snap = store.project.snapshot()
         st = self.settings
         S = self.store()
-        v = p.variant
+        design = store.design_key(None)
         self._gen += 1
         self.busy = True
         self.status_text = 'Training…'
-        gen, sig = self._gen, self.sig
         engine = self._engine()
 
         def work(progress, cancel):
-            def both(f, text=''):
-                progress(f, text)
-                try:
-                    sig.progress.emit(gen, f, text)
-                except RuntimeError:
-                    pass
-            res = PM.run(p, engine.share() if engine is not None else None, st, v, both, cancel, store=S)
+            res = PM.run(snap, engine.share() if engine is not None else None, st, snap.variant, progress, cancel,
+                         store=S)
             if res is not None and res.model.trained:
                 PM.save_model(res.model)
-            return p, res
+            return design, res
         ok = self._start(JOB, 'Learned detection model', work)
         if not ok:
             self.busy = False
+            self.status_text = 'The previous run is still stopping: try again in a moment.'
         self.refresh()
         return ok
 
     def predict(self, sync=False):
         """The current variant with the model in hand: features, the GP's prediction and what moved it (no ranking:
-        Propose does that). In a background thread unless sync; a newer request supersedes an older one."""
+        Propose does that). A quiet job on a snapshot unless sync; a newer request supersedes an older one."""
         if self.model is None or not self.model.trained:
             return
         p = self.ctx.store.project
-        args = (p, self._engine(), self.settings, p.variant, self.store(), self.model)
+        key = self._key()
+        engine, st, S, model = self._engine(), self.settings, self.store(), self.model
 
-        def work():
-            eng = args[1].share() if args[1] is not None else None
-            return PM.run(args[0], eng, args[2], args[3], store=args[4], model=args[5], rank=False)
+        def work(project):
+            eng = engine.share() if engine is not None else None
+            return PM.run(project, eng, st, project.variant, store=S, model=model, rank=False)
         if sync:
             try:
-                self.result, self._stale = work(), False
+                self.result, self._pred_key = work(p), key
             except Exception as e:              # noqa: BLE001 — a project the model cannot read: say so
                 self.status_text = f'Prediction failed: {e}'
             return
-        self._pred_gen = getattr(self, '_pred_gen', 0) + 1
+        snap = p.snapshot()
+        self._pred_gen += 1
         gen = self._pred_gen
+        self._drop(self._pred_job)
+        page = self
 
-        def thread():
-            try:
-                res = work()
-            except Exception as e:              # noqa: BLE001
-                res = f'Prediction failed: {e}'
-            try:
-                self.sig.done.emit(-gen, ('predict', (p, res)))
-            except RuntimeError:                # the page closed
-                pass
-        threading.Thread(target=thread, daemon=True).start()
+        def done(res):
+            page._predicted(gen, key, res)
 
-    def _thread_done(self, gen, payload):
-        kind, out = payload
-        if kind == 'predict':
-            if -gen != getattr(self, '_pred_gen', 0):
-                return
-            p, res = out
-            if isinstance(res, str):
-                self.status_text = res
-            elif p is self.ctx.store.project and res is not None:
-                self.result, self._stale = res, False
-            self.refresh()
+        def failed(msg):
+            page._predicted(gen, key, 'Prediction failed: ' + (msg.splitlines()[0] if msg else 'unknown error'))
+        self._pred_job = self.jobs.start('Prediction of the variant', lambda progress, cancel: work(snap), done,
+                                         failed, owner=self, bound=True, quiet=True)
+
+    def _predicted(self, gen, key, res):
+        if gen != self._pred_gen:
             return
+        self._pred_job = None
+        if isinstance(res, str):
+            self.status_text = res
+        elif res is not None:
+            self.result, self._pred_key = res, key
+        self.refresh()
+
+    def _job_done(self, gen, kind, out):
         if gen != self._gen:
             return
-        self.busy = False
+        self.busy, self._job = False, None
         self.bar.hide()
         if kind == JOB:
-            p, res = out if out is not None else (None, None)
-            if res is None or p is not self.ctx.store.project:
-                self.status_text = 'Cancelled' if res is None else ''
+            design, res = out if out is not None else (None, None)
+            if res is None:
+                self.status_text = 'Cancelled'
                 self.refresh()
                 return
-            self.result, self.model, self._stale = res, res.model, False
+            self.result, self.model = res, res.model
+            self._pred_key = self._key(design)
             self.proposals = res.proposals
             m = res.model
             self.status_text = (f'Trained on {m.n_records} records in {m.seconds:.1f} s' if m.trained else m.reason())
-            p.add_log('perf_model', self.status_text)
+            self.ctx.store.project.add_log('perf_model', self.status_text)
             self.ctx.msg(f'Learned model · {self.status_text}', 5000)
         elif kind == JOB_PROP:
-            if out is None or out[0] is not self.ctx.store.project:
-                self.status_text = 'Cancelled' if out is None else ''
+            if out is None:
+                self.status_text = 'Cancelled'
             else:
-                _, cands, self.proposals = out
+                cands, self.proposals = out
                 self.status_text = f'{len(self.proposals)} of {len(cands)} variants proposed'
         elif kind == JOB_AL:
             self.campaign_result = out
@@ -723,21 +744,16 @@ class PerfModelPage(QWidget):
 
     def _failed(self, gen, msg):
         if gen == self._gen and self.busy:
-            self.busy = False
+            self.busy, self._job = False, None
             self.bar.hide()
-            self.status_text = 'Failed: ' + msg.splitlines()[0]
+            self.status_text = 'Failed: ' + (msg.splitlines()[0] if msg else 'unknown error')
         self.refresh()
 
     def cancel(self):
-        win = self.ctx.window
-        for job in (JOB, JOB_AL, JOB_PROP):
-            j = getattr(win, '_jobs', {}).get(job) if win is not None else None
-            if j is not None:
-                j['cancel'].set()
-        if (win is None or not hasattr(win, 'run_job')) and self.busy:
-            self._gen += 1
-            self.busy = False
-            self.status_text = 'Cancelled'
+        """Ask the job in progress to stop: its work sees it at its next step and the page says Cancelled then."""
+        if self.busy and self._job is not None:
+            self.jobs.cancel(self._job)
+            self.status_text = 'Stopping…'
         self.refresh()
 
     def propose(self, background=False) -> list:
@@ -755,11 +771,11 @@ class PerfModelPage(QWidget):
                 return []
             model, engine = self.model, self._engine()
             grid = RG.RegionGrid.from_dict(model.grid) if model.grid else None
-            variants = [v for v in p.variants if any(c.visible for c in v.cameras)]
+            snap = p.snapshot()
+            variants = [v for v in snap.variants if any(c.visible for c in v.cameras)]
             self._gen += 1
             self.busy = True
             self.status_text = 'Proposing…'
-            gen, sig = self._gen, self.sig
 
             def work(progress, cancel):
                 eng = engine.share() if engine is not None else None
@@ -767,17 +783,13 @@ class PerfModelPage(QWidget):
                 for i, v in enumerate(variants):
                     if cancel():
                         return None
-                    text = f'variant {i + 1} of {len(variants)}: {v.name}'
-                    progress(i / max(len(variants), 1), text)
-                    try:
-                        sig.progress.emit(gen, i / max(len(variants), 1), text)
-                    except RuntimeError:
-                        pass
-                    cands += PM.candidates_from_variants(p, [v], eng, grid)
-                return p, cands, PM.propose(cands, st.k, st.objective, model, st.mode, st.kappa)
+                    progress(i / max(len(variants), 1), f'variant {i + 1} of {len(variants)}: {v.name}')
+                    cands += PM.candidates_from_variants(snap, [v], eng, grid)
+                return cands, PM.propose(cands, st.k, st.objective, model, st.mode, st.kappa)
             ok = self._start(JOB_PROP, 'Propose variants', work)
             if not ok:
                 self.busy = False
+                self.status_text = 'The previous run is still stopping: try again in a moment.'
             self.refresh()
             return []
         try:
@@ -810,7 +822,7 @@ class PerfModelPage(QWidget):
                                 'Propose still ranks the variants.')
             self.refresh()
             return False
-        p = self.ctx.store.project
+        snap = self.ctx.store.project.snapshot()
         st = self.settings
         S = self.store()
         rounds = int(rounds or self.rounds.value())
@@ -819,21 +831,15 @@ class PerfModelPage(QWidget):
         self._gen += 1
         self.busy = True
         self.status_text = 'Campaign…'
-        gen, sig = self._gen, self.sig
         engine = self._engine()
 
         def work(progress, cancel):
-            def both(f, text=''):
-                progress(f, text)
-                try:
-                    sig.progress.emit(gen, f, text)
-                except RuntimeError:
-                    pass
-            cands = PM.candidates_from_variants(p, None, engine.share() if engine is not None else None)
-            return PM.campaign(p, cands, rounds, k, ev, S, st, progress=both, cancel=cancel)
+            cands = PM.candidates_from_variants(snap, None, engine.share() if engine is not None else None)
+            return PM.campaign(snap, cands, rounds, k, ev, S, st, progress=progress, cancel=cancel)
         ok = self._start(JOB_AL, 'Active-learning campaign', work)
         if not ok:
             self.busy = False
+            self.status_text = 'The previous run is still stopping: try again in a moment.'
         self.refresh()
         return ok
 
@@ -852,7 +858,7 @@ class PerfModelPage(QWidget):
             return None
         self.status_text = (f'Imported {r["added"]} record(s); {r["duplicates"]} already there; {r["rejected"]} '
                             'rejected' + (f' ({r["errors"][0]["errors"][0]})' if r['errors'] else ''))
-        self._stale = True
+        self._records_rev += 1                  # the prediction shown is of the records before
         self.refresh()
         return r
 

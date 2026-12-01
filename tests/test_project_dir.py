@@ -64,6 +64,7 @@ def sample_file(tmp_path_factory):
 
 
 # ----------------------------------------------------------------------------------------------- round trip
+@pytest.mark.slow
 @pytest.mark.parametrize('key', ['tigor', 'sedan', 'suv'])
 @pytest.mark.parametrize('text_mesh', [False, True])
 def test_round_trip_zip_folder_zip_is_identical(tmp_path, key, text_mesh):
@@ -316,6 +317,7 @@ def test_git_merges_two_people_editing_different_variants(tmp_path, sample_file)
     assert doc['summary']['cameras_moved'] == 1 and doc['summary']['sensors_moved'] == 0
 
 
+@pytest.mark.subprocess
 @needs_git
 def test_merge_driver_merges_two_fields_of_one_camera(tmp_path, sample_file):
     """x and y of the same camera are adjacent lines: git's line merge conflicts; Vantage's driver does not."""

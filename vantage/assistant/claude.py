@@ -41,6 +41,7 @@ import copy
 import json
 import os
 
+from . import ledger as LG
 from . import providers as PR
 from . import tools as T
 from .agent import WRAP_UP, BaseSession, Call, Reply, context_note, strip_handover
@@ -326,6 +327,7 @@ class ClaudeSession(BaseSession):
             self.messages[-1]['content'].append({'type': 'text', 'text': WRAP_UP})
         kw = self.request_kwargs(wrap)
         self.last_payload = elide_images(_plain({k: v for k, v in kw.items()}))
+        LG.check(self.provider, self.settings.model)      # the monthly cap: refused here, before anything is sent
         try:
             with self.client.beta.messages.stream(**kw) as stream:
                 for ev in stream:
@@ -347,6 +349,7 @@ class ClaudeSession(BaseSession):
         self.usage.add_claude(getattr(msg, 'model', None) or self.settings.model, u.input_tokens, u.output_tokens,
                               getattr(u, 'cache_creation_input_tokens', 0) or 0,
                               getattr(u, 'cache_read_input_tokens', 0) or 0)
+        LG.record_usage(self.provider, getattr(msg, 'model', None) or self.settings.model, u, self.ledger_source)
         emit_event(emit, 'usage', self.usage)
         content = echo_content(msg.content)
         text = ''.join(b.text for b in content if getattr(b, 'type', None) == 'text')

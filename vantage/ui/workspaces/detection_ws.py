@@ -3,33 +3,38 @@ camera images of CARLA drives with ground truth, matched to the labelled objects
 precision per camera, class and range, the detection range, recall against object height, the rig as a whole, rigs
 compared (differences with intervals), the fisheye images against pinhole views cut from them, and every frame's
 detections over its ground truth. The model download and the evaluation are background jobs with Cancel; nothing
-runs by itself after an edit (the result is marked stale)."""
+runs by itself after an edit (the result is marked stale).
+
+A ui.pagebase.PageBase: the evaluation is the page's study (minutes of inference: it runs from its Run button only,
+or from an approved plan). Its result is of the recordings and the settings, not of the design, so its key is the
+settings alone: moving a camera does not mark it, changing the score threshold does, and an undo clears the mark.
+The model download is a second job of its own, not bound to a project (the file goes to the models folder)."""
 from __future__ import annotations
 
 import glob
 import json
 import math
 import os
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-                             QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QScrollArea, QSlider,
+                             QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QSlider,
                              QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ... import workdir
 from ...core import detection as DT
 from ...core import detection_eval as DE
 from ..charts import ChartBase
+from ..pagebase import PageBase
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
 from .recording_ws import Tile
 
 JOB = 'detection'
 JOB_DL = 'detection_download'
+_NOTHING = object()
 EMPTY = ('Download the detector, add a CARLA drive recorded with ground truth (Simulate ▸ CARLA, Ground truth on), '
          'then Run. Add more drives of other rig variants with the same scenario and seed to compare them.')
 # (key, label, unit, decimals, step, tip)
@@ -292,63 +297,40 @@ class FrameView(QWidget):
         p.drawImage(QRectF((W - w) / 2, top + (H - h) / 2, w, h), self.img)
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-
-
 # ============================================================================ the page
-class DetectionPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: DE.DetectionEvalResult | None = None
+class DetectionPage(PageBase):
+    title = 'Detection quality'
+    subtitle = 'detector · ground truth · rigs'
+    blurb = ('How well an off-the-shelf detector finds the objects in each camera\'s images of a CARLA drive, against '
+             'the drive\'s own ground truth: per camera, class and range, and rig against rig on the same scene.')
+    study_id = 'detection'
+    settings_key = 'detection'
+    depends = set()                     # nothing of the design: the recordings and the settings (key())
+    auto = False                        # minutes of inference: from the Run button (or an approved plan) only
+    job_kind = JOB
+    run_tip = 'Detect and evaluate (a background job)'
+    export_tip = ('The evaluation as JSON and CSV, the recall chart as PNG, the detections in COCO\'s results format '
+                  'and an overlay per camera')
+    export_caption = 'Export the detection quality into'
+    exported_text = 'Exported the detection quality to {folder}'
+    stale_suffix = 'The settings changed since the run: Run again.'
+    side_min_width = 380
+    split_sizes = (390, 990)
+
+    def init_state(self):
         self.detector = None                      # a callable image -> detections (tests); None: the chosen model
-        self.busy = False
-        self.dl_busy = False
-        self.status_text = ''
-        self._gen = 0
-        self._dl_gen = 0
-        self._for = None                          # (project, settings key) of the result
-        self._dirty = True
-        self._syncing = False
+        self.dl_busy = False                      # the model is being downloaded
+        self._dl_job = None
         self._info_cache = {}
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([380, 1000])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self._picked_for = _NOTHING               # the result the pickers were filled for
 
     # ------------------------------------------------------------------ left: the detector, recordings, settings
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
         w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 4, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Detection quality'))
-        top.addStretch(1)
-        top.addWidget(label('detector · ground truth · rigs', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('How well an off-the-shelf detector finds the objects in each camera\'s images of a CARLA '
-                           'drive, against the drive\'s own ground truth: per camera, class and range, and rig '
-                           'against rig on the same scene.', muted=True, small=True, wrap=True))
         # the detector
         ll.addWidget(label('Detector', ink2=True))
         row = QHBoxLayout()
@@ -370,11 +352,11 @@ class DetectionPage(QWidget):
         bl = QHBoxLayout()
         self.b_download = button('Download', None, 'import', 'Download the model from YOLOX\'s GitHub release into '
                                                             'your data folder (checked against its SHA-256)')
-        self.b_download.clicked.connect(lambda: self.download())
+        self.b_download.clicked.connect(self._download_clicked)
         bl.addWidget(self.b_download)
         self.b_import = button('Import file…', 'ghost', 'file', 'Use a model file you downloaded yourself (it must be '
                                                                'one of the published files, by SHA-256)')
-        self.b_import.clicked.connect(lambda: self.import_model())
+        self.b_import.clicked.connect(self._import_clicked)
         bl.addWidget(self.b_import)
         bl.addStretch(1)
         ll.addLayout(bl)
@@ -479,38 +461,23 @@ class DetectionPage(QWidget):
             self.class_box[c] = cb
         ll.addLayout(cg)
         ll.addWidget(label(DE.ASSUMPTIONS, muted=True, small=True, wrap=True))
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
-        b_def = button('Defaults', 'ghost', None, 'Back to the default detector and matching settings (the '
-                                                  'recordings stay)')
-        b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The evaluation as JSON and CSV, the recall chart as PNG, '
-                                                          'the detections in COCO\'s results format and an overlay per '
-                                                          'camera')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        self.b_cancel = button('Cancel', 'ghost', None, 'Stop the run or the download')
-        self.b_cancel.clicked.connect(lambda: self.cancel())
-        bl.addWidget(self.b_cancel)
-        self.b_run = button('Run', 'primary', 'play', 'Detect and evaluate (a background job)')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        ll.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(360)
-        return sc
+        lay.addWidget(w)
+
+    def build_footer(self, row):
+        self.bar = self.progress_bar            # the name the page had for it
+        self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default detector and matching settings (the '
+                                                            'recordings stay)')
+        self.b_defaults.clicked.connect(self._defaults)
+        row.addWidget(self.b_defaults)
+
+    def build_main(self):
+        return self._right()
+
+    def _download_clicked(self, *_):
+        self.download()
+
+    def _import_clicked(self, *_):
+        self.import_model()
 
     # ------------------------------------------------------------------ right: tiles and tabs
     def _right(self):
@@ -523,6 +490,8 @@ class DetectionPage(QWidget):
         self.rec_pick = QComboBox()
         self.rec_pick.setToolTip('The recording shown')
         self.rec_pick.setPlaceholderText('Recording: after a run')
+        self.rec_pick.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.rec_pick.setMinimumContentsLength(18)      # (a recording's label must not set the pane's width)
         self.rec_pick.currentIndexChanged.connect(lambda *_: self._show())
         pick.addWidget(self.rec_pick, 2)
         self.cls_pick = QComboBox()
@@ -634,6 +603,7 @@ class DetectionPage(QWidget):
         nl.addWidget(sc, 1)
         self.notes: list = []
         self.tabs.addTab(nw, 'Notes')
+        self.tabs.setMinimumSize(420, 260)              # honest minimums: a smaller window scrolls the pane
         rl.addWidget(self.tabs, 1)
         return w
 
@@ -647,11 +617,8 @@ class DetectionPage(QWidget):
         if new == self.settings.to_dict():
             self._sync_fields()                # a clamped value: show what is stored
             return False
-
-        def fn(p):
-            p.analysis.detection = new
-        self.ctx.store.edit('analysis', fn, f'Detection quality · {text}')
-        return True
+        # the study's own section: the coverage analysis does not run again for a threshold or a recording
+        return self.edit_settings(new, f'Detection quality · {text}')
 
     def _set(self, text, **kw):
         if self._syncing:
@@ -775,17 +742,49 @@ class DetectionPage(QWidget):
         if self.dl_busy:
             return False
         mid = model or self.settings.model
-        self._dl_gen += 1
-        self.dl_busy = True
-        self.status_text = f'Downloading {DT.MODELS[mid].name}…'
+        page = self
 
         def work(progress, cancel):
             return DT.download(mid, progress=progress, cancel=cancel)
-        ok = self._start(JOB_DL, f'Detector · download {DT.MODELS[mid].name}', work, '_dl_gen')
-        if not ok:
-            self.dl_busy = False
-        self.refresh()
-        return ok
+
+        def done(out):
+            page._download_ended(out, None)
+
+        def failed(msg):
+            page._download_ended(None, msg)
+
+        def moved(frac, text=''):
+            page._download_progress(frac, text)
+        # not bound to the project (the file goes to the models folder whatever project is open); one at a time
+        self._dl_job = self.jobs.start(f'Detector · download {DT.MODELS[mid].name}', work, done, failed, kind=JOB_DL,
+                                       owner=self, on_progress=moved, bound=False, exclusive=True)
+        if self._dl_job is None:
+            return False
+        self.dl_busy = True
+        self.status_text = f'Downloading {DT.MODELS[mid].name}…'
+        self.refresh_status()
+        self._sync_model()
+        return True
+
+    def _download_progress(self, frac, text=''):
+        if self._gone() or not self.dl_busy:
+            return
+        if not self.busy:                       # (a run going on beside it keeps the bar)
+            self.progress_bar.setValue(int(frac * 1000))
+            if text:
+                self.status.setText(text)
+
+    def _download_ended(self, out, error):
+        if self._gone():
+            return
+        self.dl_busy, self._dl_job = False, None
+        if error is not None:
+            self.status_text = 'Download failed: ' + (error.splitlines()[0] if error else 'unknown error')
+        else:
+            self.status_text = 'Download cancelled' if out is None else f'Downloaded {os.path.basename(out)}'
+            self.ctx.msg(self.status_text, 5000)
+        self._sync_model()
+        self.refresh_status()
 
     def import_model(self, path=None) -> bool:
         if path is None:
@@ -800,6 +799,7 @@ class DetectionPage(QWidget):
         self.ctx.msg(f'{DT.MODELS[mid].name} imported into {DT.models_dir()}', 5000)
         if mid != self.settings.model:
             self._set(f'model {DT.MODELS[mid].name}', model=mid)
+        self._sync_model()                      # (the status line said "not downloaded" until the next edit)
         self.refresh()
         return True
 
@@ -808,42 +808,23 @@ class DetectionPage(QWidget):
         p = p or self.ctx.store.project
         return json.dumps(DE.settings_of(p).to_dict(), sort_keys=True)
 
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for[1] != self._key()
+    def key(self):
+        """The settings (the recordings among them) of the project open now: the evaluation reads nothing else."""
+        return (self.ctx.store.generation, self._key())
 
-    def _on_change(self, *_):
-        if not self.isVisible():
-            self._dirty = True
-            return
+    def engine_for(self, snapshot):
+        return None                             # no coverage engine: the detector and the recordings' own files
+
+    def sync_settings(self):
         self._sync_fields()
-        self.refresh()
 
-    def _on_replaced(self, *_):
-        self._gen += 1                        # a run still going is for the old project
-        self.result, self._for, self.busy = None, None, False
-        self.status_text = ''
+    def _project_replaced(self, *_):
         self._info_cache = {}
-        self._sync_fields()
-        self._fill_pickers()
-        self.refresh()
-
-    def _retheme(self, *_):
-        self._show()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.activate()
-
-    def activate(self):
-        if self._dirty:
-            self._dirty = False
-            self._sync_fields()
-        self.refresh()
+        super()._project_replaced()
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             self.model.setCurrentIndex(max(self.model.findData(st.model), 0))
             self.input_mode.set_value('model' if st.input_px else 'auto')
@@ -873,42 +854,16 @@ class DetectionPage(QWidget):
                     it.setForeground(QColor(STATUS['serious']))
                 self.recs.addItem(it)
         finally:
-            self._syncing = False
+            self._syncing = was
         self._sync_model()
 
-    # ------------------------------------------------------------------ jobs
-    def _start(self, kind, title, work, gen_attr):
-        win = self.ctx.window
-        gen = getattr(self, gen_attr)
-        if win is not None and hasattr(win, 'run_job'):
-            return win.run_job(kind, title, work, lambda out: self._thread_done(gen, (kind, out)),
-                               lambda m: self._failed(gen, m))
-
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != getattr(self, gen_attr))
-                self.sig.done.emit(gen, (kind, out))
-            except RuntimeError as e:          # the page closed while computing, or a run failure
-                try:
-                    self.sig.failed.emit(gen, f'{e}')
-                except RuntimeError:
-                    pass
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _progress(self, gen, f, text):
-        if gen in (self._gen, self._dl_gen):
-            self.bar.show()
-            self.bar.setValue(int(f * 1000))
+    # ------------------------------------------------------------------ the run
+    def _progress(self, gen, f, text=''):
+        super()._progress(gen, f, text)
+        if gen == self._gen and self.busy and not self._gone():
             if text:
                 self.status.setText(text)
-            if gen == self._gen and self.busy:
-                self._chart_empty(f'Running: {text or "detecting"} ({f * 100:.0f} %)')
+            self._chart_empty(f'Running: {text or "detecting"} ({f * 100:.0f} %)')
 
     def _chart_empty(self, busy_text=None):
         """The charts' empty text: what to do before a run, or the run's progress while it runs."""
@@ -918,45 +873,7 @@ class DetectionPage(QWidget):
             ch.empty = busy_text or ch._idle_empty
             ch.update()
 
-    def _thread_done(self, gen, payload):
-        kind, out = payload
-        if kind == JOB_DL:
-            if gen != self._dl_gen:
-                return
-            self.dl_busy = False
-            self.status_text = 'Download cancelled' if out is None else f'Downloaded {os.path.basename(out)}'
-            self.ctx.msg(self.status_text, 5000)
-            self._sync_model()
-            self.refresh()
-            return
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._for = res, key
-        n_img = sum(v.get('images', 0) for v in res.timing.values() if isinstance(v, dict))
-        self.status_text = f'{n_img} images in {res.seconds:.1f} s'
-        self.ctx.store.project.add_log('detection', f'{len(res.recordings)} recording(s), {n_img} images, '
-                                                    f'{res.detector.get("name", "")}')
-        self.ctx.msg(f'Detection quality · {self.status_text}', 5000)
-        self._fill_pickers()
-        self.refresh()
-
-    def _failed(self, gen, msg):
-        if gen == self._dl_gen and self.dl_busy:
-            self.dl_busy = False
-            self.status_text = 'Download failed: ' + msg.splitlines()[0]
-            self._sync_model()
-        elif gen == self._gen and self.busy:
-            self.busy = False
-            self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
-
-    def run(self, plan=None) -> bool:
+    def run(self, plan=None, quiet=False) -> bool:
         if self.busy:
             return False
         if isinstance(plan, dict):              # reached from a Copilot plan: only with its approval record
@@ -977,82 +894,60 @@ class DetectionPage(QWidget):
                 self.status_text = s['text'] + ' Press Download.'
                 self.refresh()
                 return False
-        p = self.ctx.store.project
-        key = (p, self._key(p))
-        det = self.detector
-        self._gen += 1
-        self.busy = True
-        self._chart_empty('Running: starting')
-        self.status_text = 'Running…'
-        self.bar.setValue(0)
-
-        gen, sig = self._gen, self.sig
-
-        def work(progress, cancel):
-            def both(f, text=''):              # the status bar's job and this page's own bar and charts
-                progress(f, text)
-                try:
-                    sig.progress.emit(gen, f, text)
-                except RuntimeError:            # the page closed
-                    pass
-            return key, DE.run(None, settings=st, progress=both, cancel=cancel, detector=det)
-        ok = self._start(JOB, 'Detection quality', work, '_gen')
-        if not ok:
-            self.busy = False
-            self.status_text = ''
-        self.refresh()
+        ok = super().run(quiet)
+        if ok:
+            self._chart_empty('Running: starting')
         return ok
 
-    def cancel(self):
-        win = self.ctx.window
-        for job in (JOB, JOB_DL):
-            j = getattr(win, '_jobs', {}).get(job) if win is not None else None
-            if j is not None:
-                j['cancel'].set()
-        if win is None or not hasattr(win, 'run_job'):
-            if self.busy:
-                self._gen += 1
-                self.busy = False
-                self.status_text = 'Cancelled'
-            if self.dl_busy:
-                self._dl_gen += 1
-                self.dl_busy = False
-                self.status_text = 'Download cancelled'
-                self._sync_model()
-            self.refresh()
+    def running_text(self, snapshot):
+        return 'Running…'
 
-    def export(self, folder=None) -> list:
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the detection quality into')
-            if not folder:
-                return []
+    def compute(self, snapshot, engine, progress, cancel):
+        return DE.run(None, settings=DE.settings_of(snapshot), progress=progress, cancel=cancel,
+                      detector=self.detector)
+
+    def describe(self, res):
+        n_img = sum(v.get('images', 0) for v in res.timing.values() if isinstance(v, dict))
+        return f'{n_img} images in {res.seconds:.1f} s'
+
+    def _done(self, gen, key, variant, res):
+        mine = gen == self._gen and not self._gone() and res is not None
+        super()._done(gen, key, variant, res)
+        if mine:
+            n_img = sum(v.get('images', 0) for v in res.timing.values() if isinstance(v, dict))
+            self.ctx.store.project.add_log('detection', f'{len(res.recordings)} recording(s), {n_img} images, '
+                                                        f'{res.detector.get("name", "")}')
+            self.ctx.msg(f'Detection quality · {self.status_text}', 5000)
+
+    def cancel(self):
+        """Stop the run, and the model download when one is going."""
+        if self._dl_job is not None:
+            self.jobs.cancel(self._dl_job)      # it ends as "Download cancelled" when its work next looks
+        return super().cancel()
+
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(DE.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the detection quality to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(DE.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
     def summary(self) -> dict | None:
         return DE.summary(self.result) if self.result is not None else None
 
     # ------------------------------------------------------------------ showing the result
-    def refresh(self):
+    def refresh_status(self):
+        super().refresh_status()
         st = self.settings
-        busy = self.busy or self.dl_busy
         self.b_run.setEnabled(not self.busy and bool(st.recordings))
-        self.b_cancel.setVisible(busy)
+        self.b_cancel.setVisible(self.busy or self.dl_busy)
         self.b_export.setEnabled(self.result is not None and not self.busy)
-        self.bar.setVisible(busy)
-        txt = self.status_text
-        if self.stale and not self.busy:
-            txt = (txt + ' · ' if txt else '') + 'The settings changed since the run: Run again.'
-        if not st.recordings and self.result is None and not txt:
-            txt = EMPTY
-        self.status.setText(txt)
+        if not st.recordings and self.result is None and not self.status_text:
+            self.status.setText(EMPTY)
+
+    def show_result(self, res):
         if not self.busy:
             self._chart_empty()
+        if res is not self._picked_for:         # another result (or none): the pickers are its recordings and classes
+            self._picked_for = res
+            self._fill_pickers()
         self._show()
 
     def _fill_pickers(self):

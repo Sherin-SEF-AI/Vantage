@@ -267,6 +267,7 @@ def test_live_step_is_a_whole_multiple_of_every_camera_rate():
 
 
 # ======================================================================= the server against the fake carla
+@pytest.mark.slow
 def test_mjpeg_streams_that_opencv_reads_and_the_http_api(tmp_path):
     import cv2
     from vantage.core import carla_live as CL
@@ -334,6 +335,7 @@ def test_mjpeg_streams_that_opencv_reads_and_the_http_api(tmp_path):
         assert live.state == 'streaming'
 
 
+@pytest.mark.subprocess
 def test_rig_health_reads_the_live_cameras_at_their_rate(tmp_path):
     """core.rig_health on the live server's URLs: each camera at its module's rate (10 fps here so the fake keeps real
     time), its sensor size, the cameras in step, no fault."""
@@ -367,6 +369,7 @@ def _set_transform(self, tr):
         self._m_world = tr._m()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('how', ['in place', 'spawned again'])
 def test_a_rotation_fault_is_the_camera_turned_and_moves_the_drift_indicator(tmp_path, monkeypatch, how):
     """On the box rig: the planned body edge is the fake's, so rig health's indicator starts at a quantum; turning the
@@ -418,6 +421,7 @@ def test_a_rotation_fault_is_the_camera_turned_and_moves_the_drift_indicator(tmp
     assert [r['state'] for r in log] == ['replaced', 'cleared'] and all(r.get('applied_s') is not None for r in log)
 
 
+@pytest.mark.slow
 def test_body_masks_are_carlas_own_car_and_make_the_drift_indicator_work(tmp_path):
     """The live server's body masks (CARLA's own car per camera, instance segmentation at the planned mount): on the box
     rig the planned body itself; on the sample, whose Tigor body is not the CARLA car's, the drift indicator measured
@@ -460,6 +464,7 @@ def test_body_masks_are_carlas_own_car_and_make_the_drift_indicator_work(tmp_pat
             client.body('F')
 
 
+@pytest.mark.subprocess
 def test_freeze_drop_and_delay_show_in_rig_health(tmp_path):
     from vantage.core import rig_health as rh
     p = _sample(('F', 'R'), fps=10.0, lens=NARROW)
@@ -505,6 +510,7 @@ def test_freeze_drop_and_delay_show_in_rig_health(tmp_path):
             mon.stop()
 
 
+@pytest.mark.subprocess
 def test_a_session_for_the_batch_mode(tmp_path):
     """run_session, what the batch mode runs: the live server, rig health on its streams with a fault injected on
     time, the drift against CARLA's car, the files, the server stopped; and no CARLA server: a clear error."""
@@ -589,6 +595,7 @@ def test_a_server_that_does_not_answer_fails_cleanly(tmp_path):
         assert any(e.get('state') == 'failed' for e in live.events)
 
 
+@pytest.mark.subprocess
 def test_command_line_stops_when_asked_and_when_its_parent_exits(tmp_path):
     """python -m vantage.sim.live as the panel runs it (here with the fake carla on PYTHONPATH): the port it picked,
     streaming, a stop over HTTP, and a stop when --parent-pid is gone; the report written in both cases."""
@@ -695,6 +702,8 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_live_panel_start_faults_and_stop(app, win, monkeypatch, tmp_path):
     """Driven like a user: Start live (a CARLA server already answering: here the fake carla), the streams pointed at
     the live server as one undoable edit, the Live rig page open and reading them with the fault window; back on the

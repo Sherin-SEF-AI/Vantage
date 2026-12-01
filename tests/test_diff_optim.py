@@ -173,6 +173,7 @@ def test_the_refined_layout_keeps_bounds_mount_zones_and_mirrored_pairs(refined,
     assert {c.uid for c in nv.cameras}.isdisjoint({c.uid for c in v.cameras}) and nv.uid != v.uid
 
 
+@pytest.mark.slow
 def test_refinement_is_deterministic(refined):
     p, v, st, res = refined
     again = DO.run(p, Engine(), st, v)
@@ -207,6 +208,7 @@ def test_locked_and_hidden_cameras_stay_and_unpaired_links_move_apart(eng):
     assert len(units) == 3 and notes and 'move apart' in notes[0]
 
 
+@pytest.mark.slow
 def test_seam_angles_as_variables_move_a_seam_off_a_critical_target(eng):
     p, v = _sample()
     _with_target_on_a_seam(p, v, eng)
@@ -226,6 +228,7 @@ def test_seam_angles_as_variables_move_a_seam_off_a_critical_target(eng):
     assert not r2.seams_after and any('seams stay automatic' in n for n in r2.notes)
 
 
+@pytest.mark.slow
 def test_pareto_candidates_are_refined_and_never_made_worse(eng):
     from vantage.core.optimiser import Optimiser, OptSettings
     p, v = _sample()
@@ -295,6 +298,7 @@ def _wait(app, cond, timeout):
     return cond()
 
 
+@pytest.mark.gui
 def test_the_optimiser_page_refines_with_gradients(app, win, tmp_path):
     from vantage.ui.workspaces.optimiser_ws import OptimiserPage
     store = win.store
@@ -353,6 +357,7 @@ def test_the_optimiser_page_refines_with_gradients(app, win, tmp_path):
     assert rp.result is None and rp.which.count() == 0 and not rp.b_add.isEnabled()
 
 
+@pytest.mark.gui
 def test_refining_selected_pareto_candidates_from_the_page(app, win):
     from vantage.ui.workspaces.optimiser_ws import OptimiserPage
     store = win.store

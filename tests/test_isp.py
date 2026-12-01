@@ -341,6 +341,7 @@ def test_issues_flag_a_camera_the_body_dominates(rig):
 from test_gui import app, win, pump, _wait     # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.gui
 def test_page_runs_shows_edits_and_exports(app, win, tmp_path):
     from vantage.ui.workspaces.isp_ws import IspPage
     store = win.store

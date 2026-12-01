@@ -408,7 +408,7 @@ def _load_check(sp: FoundationSpec, folder=None) -> str:
         from transformers.utils import logging as hf_logging
         hf_logging.set_verbosity_error()
         hf_logging.disable_progress_bar()
-    except Exception:                                     # noqa: BLE001 — an older transformers
+    except (ImportError, AttributeError):                 # an older transformers: its console output stays
         pass
     s = status(sp, folder)
     if not s['present']:
@@ -524,7 +524,7 @@ class OpenVocabDetector:
         try:
             if self.info.get('device') == 'cuda':
                 self.torch.cuda.empty_cache()
-        except Exception:                                  # noqa: BLE001
+        except (RuntimeError, AttributeError):             # freeing is best effort: the model is dropped either way
             pass
 
 
@@ -594,7 +594,7 @@ class DepthModel:
         try:
             if self.info.get('device') == 'cuda':
                 self.torch.cuda.empty_cache()
-        except Exception:                                  # noqa: BLE001
+        except (RuntimeError, AttributeError):             # freeing is best effort: the model is dropped either way
             pass
 
 

@@ -1,0 +1,211 @@
+{
+ "schema": "vantage.public_rig/1",
+ "dataset": "nuScenes",
+ "vehicle": "Renault ZOE",
+ "encoded": "2026-11-24",
+ "how": "Encoded without network access on the date above. The paper's and the website's figures are quoted as this file's author knows those documents; they were not re-read that day, so check them against the sources before citing them elsewhere. The calibration figures are not repeated here: they are NUSCENES_CAMERAS, NUSCENES_LIDAR and NUSCENES_RADARS of vantage/core/reference_rigs.py, read from the v1.0-mini tables on 2026-11-04. A figure marked \"assumed\" is in no source and no check uses it as a reference.",
+ "licence": "nuScenes data is published under CC BY-NC-SA 4.0 (https://www.nuscenes.org/terms-of-use): the calibration figures are quoted with attribution; no image, sweep or annotation is included.",
+ "sources": {
+  "caesar2020": {
+   "text": "H. Caesar, V. Bankiti, A. H. Lang, S. Vora, V. E. Liong, Q. Xu, A. Krishnan, Y. Pan, G. Baldan and O. Beijbom, \"nuScenes: A multimodal dataset for autonomous driving\", Proc. IEEE/CVF CVPR, 11621-11631, 2020 (abstract; Sec. 3.1 and its sensor table).",
+   "url": "https://arxiv.org/abs/1903.11027"
+  },
+  "nuscenes_site": {
+   "text": "nuScenes website, Data collection: car set-up and sensor list.",
+   "url": "https://www.nuscenes.org/nuscenes#data-collection"
+  },
+  "fong2025": {
+   "text": "W. K. Fong et al., \"nuScenes Revisited\" (the 5.5 mm lens of the front and side cameras, as Vantage's lens library cites it).",
+   "url": "https://arxiv.org/abs/2512.02448"
+  },
+  "nuscenes_calib": {
+   "text": "nuScenes v1.0-mini, calibrated_sensor.json and sensor.json, the first calibration set (as core.reference_rigs quotes it).",
+   "url": "https://www.nuscenes.org/nuscenes#download"
+  },
+  "nuscenes_schema": {
+   "text": "nuScenes devkit, schema_nuscenes.md (the calibrated_sensor and sensor tables: translation in metres and rotation as a w-first quaternion, sensor to ego frame; camera_intrinsic; channel and modality).",
+   "url": "https://github.com/nutonomy/nuscenes-devkit/blob/master/docs/schema_nuscenes.md"
+  },
+  "basler": {
+   "text": "Basler ace acA1600-60gc: 4.5 um pixels, 1600 x 1200 (the camera module of Vantage's library, core.lens, which names its source).",
+   "url": "https://docs.baslerweb.com/aca1600-60gc"
+  }
+ },
+ "figures": {
+  "cameras": {
+   "value": 6,
+   "unit": "count",
+   "status": "published",
+   "source": "caesar2020",
+   "where": "abstract: 6 cameras, 5 radars and 1 lidar"
+  },
+  "radars": {
+   "value": 5,
+   "unit": "count",
+   "status": "published",
+   "source": "caesar2020",
+   "where": "abstract"
+  },
+  "lidars": {
+   "value": 1,
+   "unit": "count",
+   "status": "published",
+   "source": "caesar2020",
+   "where": "abstract"
+  },
+  "coverage_deg": {
+   "value": 360.0,
+   "unit": "deg",
+   "status": "published",
+   "source": "caesar2020",
+   "where": "abstract: \"all with full 360 degree field of view\""
+  },
+  "image_px": {
+   "value": [
+    1600,
+    900
+   ],
+   "unit": "px",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "cameras: 1600 x 1200 sensor, region of interest cropped to 1600 x 900"
+  },
+  "camera_rate_hz": {
+   "value": 12.0,
+   "unit": "Hz",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "cameras: 12 Hz capture frequency"
+  },
+  "camera_fov_deg": {
+   "value": 70.0,
+   "unit": "deg",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "camera orientation: the front and side cameras have a 70 deg FOV",
+   "note": "axis not stated"
+  },
+  "rear_camera_fov_deg": {
+   "value": 110.0,
+   "unit": "deg",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "camera orientation: the rear camera has a FOV of 110 deg",
+   "note": "axis not stated; the released rear images are narrower (see the docs)"
+  },
+  "camera_offset_deg": {
+   "value": 55.0,
+   "unit": "deg",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "camera orientation: the front and side cameras are offset by 55 deg"
+  },
+  "camera_directions_deg": {
+   "value": {
+    "CAM_FRONT": 0.0,
+    "CAM_FRONT_LEFT": 55.0,
+    "CAM_FRONT_RIGHT": -55.0,
+    "CAM_BACK_LEFT": 110.0,
+    "CAM_BACK_RIGHT": -110.0,
+    "CAM_BACK": 180.0
+   },
+   "unit": "deg",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "camera orientation: 55 deg offsets from the front camera (0, +-55, +-110) and the rear camera (180); left positive, as Vantage's yaw"
+  },
+  "lens_focal_mm": {
+   "value": 5.5,
+   "unit": "mm",
+   "status": "published",
+   "source": "fong2025",
+   "where": "the front and side cameras' lens"
+  },
+  "pixel_um": {
+   "value": 4.5,
+   "unit": "um",
+   "status": "published",
+   "source": "basler",
+   "where": "sensor data"
+  },
+  "lidar_model": {
+   "value": "Velodyne HDL-32E",
+   "unit": "",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "lidar"
+  },
+  "lidar_rate_hz": {
+   "value": 20.0,
+   "unit": "Hz",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "lidar: 20 Hz capture frequency"
+  },
+  "lidar_beams": {
+   "value": 32,
+   "unit": "count",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "lidar: 32 beams"
+  },
+  "lidar_points_per_ring": {
+   "value": 1080,
+   "unit": "points",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "lidar: 1080 (+-10) points per ring",
+   "note": "the site's own band of +-10 is the check's tolerance"
+  },
+  "lidar_vertical_fov_deg": {
+   "value": [
+    -30.0,
+    10.0
+   ],
+   "unit": "deg",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "lidar: +10 deg to -30 deg vertical FOV"
+  },
+  "lidar_usable_range_m": {
+   "value": 70.0,
+   "unit": "m",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "lidar: usable returns up to 70 m"
+  },
+  "radar_model": {
+   "value": "Continental ARS 408-21",
+   "unit": "",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "radar"
+  },
+  "radar_rate_hz": {
+   "value": 13.0,
+   "unit": "Hz",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "radar: 13 Hz capture frequency"
+  },
+  "radar_range_m": {
+   "value": 250.0,
+   "unit": "m",
+   "status": "published",
+   "source": "nuscenes_site",
+   "where": "radar: up to 250 m distance"
+  },
+  "camera_trigger": {
+   "value": "each camera exposes when the lidar sweeps across the centre of its field",
+   "unit": "",
+   "status": "published",
+   "source": "caesar2020",
+   "where": "Sec. 3.1"
+  }
+ },
+ "calibration": {
+  "status": "published",
+  "source": "nuscenes_calib",
+  "where": "vantage/core/reference_rigs.py: NUSCENES_CAMERAS (channel, translation, w-first rotation, fx, cy, cx), NUSCENES_LIDAR and NUSCENES_RADARS (channel, translation, rotation), rounded to 6 decimals."
+ }
+}

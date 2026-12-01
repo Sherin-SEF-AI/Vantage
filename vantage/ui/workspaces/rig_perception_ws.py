@@ -4,34 +4,42 @@ set in CARLA for the chosen variants), the detector backend (the lifted YOLOX, o
 computer), runs the study as a background job with Cancel, and shows polar region maps per class (the reference rig,
 the compared rig and their difference, hatched where the difference is not significant), the region table, the
 comparisons, the findings, what each scene set yields per region, and every instant's detections over its ground truth
-from above. Nothing runs by itself after an edit (the result is marked stale)."""
+from above. Nothing runs by itself after an edit (the result is marked stale).
+
+A ui.pagebase.PageBase: the study is the page's run (minutes of inference: from its Run button only). Its result is
+of the recordings, the settings and the region grid (which sits on the vehicle's footprint), so its key is those:
+moving a camera does not mark it, a setting or another body does, and an undo clears the mark. Two more jobs of the
+page's own: the scene set driven in CARLA (its drives are folders on disk: not bound to the project, but what it
+returns is only taken for the project it was started on) and the yield count (of the project's recordings: bound).
+The settings are the study's own section (store.edit_study)."""
 from __future__ import annotations
 
 import json
 import math
 import os
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
                              QHeaderView, QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
-                             QProgressBar, QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem,
+                             QScrollArea, QSlider, QTableWidget, QTableWidgetItem,
                              QTabWidget, QToolTip, QVBoxLayout, QWidget)
 
 from ...core import bev_backends as BB
 from ...core import detection as DT
 from ...core import perception_scenes as PS
+from ...core import regions as RG
 from ...core import rig_perception as RP
 from .. import colormaps as CM
+from ..pagebase import PageBase
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
 from .recording_ws import Tile
 
 JOB = 'rig_perception'
 JOB_DRIVE = 'rig_perception_drive'
 JOB_YIELD = 'rig_perception_yield'
+_NOTHING = object()
 EMPTY = ('Add CARLA drives with ground truth of two rig variants on the same scenes (or drive a scene set below), '
          'then Run. The first rig is the reference.')
 FIELDS = (
@@ -298,65 +306,43 @@ class BevFrame(QWidget):
             p.drawLine(QPointF(q.x() - 4, q.y() + 4), QPointF(q.x() + 4, q.y() - 4))
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-
-
 # ============================================================================ the page
-class RigPerceptionPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: RP.RigPerceptionResult | None = None
+class RigPerceptionPage(PageBase):
+    title = 'Rig perception'
+    subtitle = '3D detection · regions · rigs'
+    blurb = ('How well a 3D detector finds each class in each region around the car, per rig, on the same CARLA '
+             'scenes, and rig against rig with paired intervals.')
+    study_id = 'rig_perception'
+    settings_key = 'rig_perception'
+    depends = set()                     # of the design only the body's footprint (the region grid): see key()
+    auto = False                        # minutes of inference: from the Run button only
+    job_kind = JOB
+    run_tip = 'Detect and evaluate (a background job)'
+    export_tip = 'The study as JSON and CSV, the region maps as PNG, the findings and the perception records'
+    export_caption = 'Export the rig perception study into'
+    exported_text = 'Exported the rig perception study to {folder}'
+    stale_suffix = 'The settings changed since the run: Run again.'
+    side_min_width = 380
+    split_sizes = (390, 990)
+
+    def init_state(self):
         self.detector = None                       # a 2D detector callable (tests); None: the chosen model
         self.backend = None                        # a Backend instance (tests); None: from the settings
         self.runner = None                         # a bridge runner for the scene-set drives (tests)
         self.yield_doc = None
-        self.busy = False
-        self.drive_busy = False
-        self.status_text = ''
-        self._gen = 0
-        self._for = None
-        self._dirty = True
-        self._syncing = False
+        self.drive_busy = False                    # the scene set is being driven
+        self._drive_job = None
+        self._yield_job = None
         self._info = {}
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([380, 1000])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self._picked_for = _NOTHING                # the result the pickers were filled for
 
     # ------------------------------------------------------------------ left
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
         w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 4, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Rig perception'))
-        top.addStretch(1)
-        top.addWidget(label('3D detection · regions · rigs', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('How well a 3D detector finds each class in each region around the car, per rig, on the '
-                           'same CARLA scenes, and rig against rig with paired intervals.', muted=True, small=True,
-                           wrap=True))
         # the detector
         ll.addWidget(label('Detector', ink2=True))
         self.backend_pick = SegmentedControl([('lifted', 'Lifted YOLOX'), ('external', 'External command')],
@@ -377,7 +363,7 @@ class RigPerceptionPage(QWidget):
         self.ext_pick.currentIndexChanged.connect(self._ext_picked)
         row.addWidget(self.ext_pick, 1)
         b = button('New…', 'ghost', 'plus', 'Name a new external detector')
-        b.clicked.connect(lambda: self.new_external())
+        b.clicked.connect(self._new_ext_clicked)
         row.addWidget(b)
         el.addLayout(row)
         self.ext_argv = QPlainTextEdit()
@@ -391,10 +377,10 @@ class RigPerceptionPage(QWidget):
         el.addWidget(self.ext_argv)
         row = QHBoxLayout()
         b = button('Save', 'ghost', None, 'Keep this argument list for the detector (it then needs approval)')
-        b.clicked.connect(lambda: self.save_external())
+        b.clicked.connect(self._save_ext_clicked)
         row.addWidget(b)
         self.b_approve = button('Approve', None, 'check', 'Allow exactly this argument list to run')
-        self.b_approve.clicked.connect(lambda: self.approve_external())
+        self.b_approve.clicked.connect(self._approve_ext_clicked)
         row.addWidget(self.b_approve)
         row.addStretch(1)
         el.addLayout(row)
@@ -456,7 +442,7 @@ class RigPerceptionPage(QWidget):
         self.b_drive = button('Drive', None, 'play', 'Drive the set in CARLA for the chosen variants (a server must '
                                                      'answer on the project\'s CARLA port; drives already made are '
                                                      'reused)')
-        self.b_drive.clicked.connect(lambda: self.drive())
+        self.b_drive.clicked.connect(self._drive_clicked)
         sb.addWidget(self.b_drive)
         b = button('Use drives', 'ghost', 'import', 'Put the set\'s finished drives in the recordings list')
         b.clicked.connect(lambda: self.use_drives())
@@ -503,36 +489,28 @@ class RigPerceptionPage(QWidget):
             self.class_box[c] = cb
         ll.addLayout(cg)
         ll.addWidget(label(RP.ASSUMPTIONS, muted=True, small=True, wrap=True))
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
-        b = button('Defaults', 'ghost', None, 'Back to the default settings (the recordings stay)')
-        b.clicked.connect(self._defaults)
-        bl.addWidget(b)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The study as JSON and CSV, the region maps as PNG, the '
-                                                          'findings and the perception records')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        self.b_cancel = button('Cancel', 'ghost', None, 'Stop the run or the drives')
-        self.b_cancel.clicked.connect(lambda: self.cancel())
-        bl.addWidget(self.b_cancel)
-        self.b_run = button('Run', 'primary', 'play', 'Detect and evaluate (a background job)')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        ll.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(360)
-        return sc
+        lay.addWidget(w)
+
+    def build_footer(self, row):
+        self.bar = self.progress_bar               # the name the page had for it
+        self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default settings (the recordings stay)')
+        self.b_defaults.clicked.connect(self._defaults)
+        row.addWidget(self.b_defaults)
+
+    def build_main(self):
+        return self._right()
+
+    def _new_ext_clicked(self, *_):
+        self.new_external()
+
+    def _save_ext_clicked(self, *_):
+        self.save_external()
+
+    def _approve_ext_clicked(self, *_):
+        self.approve_external()
+
+    def _drive_clicked(self, *_):
+        self.drive()
 
     # ------------------------------------------------------------------ right
     def _right(self):
@@ -625,6 +603,7 @@ class RigPerceptionPage(QWidget):
         sc.setWidget(self.notes_label)
         nl.addWidget(sc, 1)
         self.tabs.addTab(nw, 'Notes')
+        self.tabs.setMinimumSize(420, 280)         # honest minimums: a smaller window scrolls the pane
         rl.addWidget(self.tabs, 1)
         return w
 
@@ -638,11 +617,8 @@ class RigPerceptionPage(QWidget):
         if new == self.settings.to_dict():
             self._sync_fields()
             return False
-
-        def fn(p):
-            p.analysis.rig_perception = new
-        self.ctx.store.edit('analysis', fn, f'Rig perception · {text}')
-        return True
+        # the study's own section: the coverage analysis does not run again for a recording or a threshold
+        return self.edit_settings(new, f'Rig perception · {text}')
 
     def _set(self, text, **kw):
         if self._syncing:
@@ -846,45 +822,34 @@ class RigPerceptionPage(QWidget):
         d.pop('scene_set', None)
         return json.dumps(d, sort_keys=True)
 
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for[1] != self._key()
+    def key(self):
+        """What the study reads: the settings without the scene set (the recordings among them) and, of the design,
+        where the region grid sits (the middle of the body's footprint)."""
+        p = self.ctx.store.project
+        return (self.ctx.store.generation, tuple(RG.default_grid(p).origin_xy), self._key(p))
 
-    def _on_change(self, *_):
-        if not self.isVisible():
-            self._dirty = True
-            return
+    def engine_for(self, snapshot):
+        return None                                # no coverage engine: the detector and the recordings' files
+
+    def sync_settings(self):
         self._sync_fields()
-        self.refresh()
 
-    def _on_replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.busy, self.drive_busy = None, None, False, False
+    def _project_replaced(self, *_):
+        # the drives go on (folders on disk) but are not this project's any more; the yield was of its recordings
+        self.drive_busy, self._drive_job = False, None
+        if self._yield_job is not None:
+            self.jobs.forget(self._yield_job)
+            self._yield_job = None
         self.yield_doc = None
-        self.status_text = ''
         self._info = {}
-        self._sync_fields()
-        self._fill_pickers()
-        self.refresh()
-
-    def _retheme(self, *_):
-        self._show()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.activate()
-
-    def activate(self):
-        if self._dirty:
-            self._dirty = False
-            self._sync_fields()
-        self.refresh()
+        super()._project_replaced()
+        self._show_yield()
 
     def _sync_fields(self):
         st = self.settings
         ss = self.scene_settings()
         p = self.ctx.store.project
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             ext = st.backend.startswith('external:')
             self.backend_pick.set_value('external' if ext else 'lifted')
@@ -925,7 +890,7 @@ class RigPerceptionPage(QWidget):
                 self.var_list.addItem(it)
             self.seeds.setText(', '.join(str(s) for s in ss.seeds))
         finally:
-            self._syncing = False
+            self._syncing = was
         self._sync_model()
         self._sync_ext()
         self._sync_set()
@@ -956,76 +921,13 @@ class RigPerceptionPage(QWidget):
         self.set_text.setText(txt)
         self.set_text.setToolTip('\n'.join(f'{d["scenario"]}: {d["puts"]}' for d in PS.describe(ss)))
 
-    # ------------------------------------------------------------------ jobs
-    def _start(self, kind, title, work):
-        win = self.ctx.window
-        gen = self._gen
-        if win is not None and hasattr(win, 'run_job'):
-            return win.run_job(kind, title, work, lambda out: self._thread_done(gen, (kind, out)),
-                               lambda m: self._failed(gen, m))
+    # ------------------------------------------------------------------ the run
+    def _progress(self, gen, f, text=''):
+        super()._progress(gen, f, text)
+        if gen == self._gen and self.busy and text and not self._gone():
+            self.status.setText(text)
 
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                self.sig.done.emit(gen, (kind, out))
-            except Exception as e:                  # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _progress(self, gen, f, text):
-        if gen == self._gen:
-            self.bar.show()
-            self.bar.setValue(int(f * 1000))
-            if text:
-                self.status.setText(text)
-
-    def _thread_done(self, gen, payload):
-        if gen != self._gen:
-            return
-        kind, out = payload
-        if kind == JOB_DRIVE:
-            self.drive_busy = False
-            if out is None:
-                self.status_text = 'Drives cancelled'
-            else:
-                ok = sum(v in ('ok', 'reused') for v in out['states'].values())
-                self.status_text = f'{ok} of {len(out["states"])} drives ready' + (
-                    f'; failed: {"; ".join(out["errors"].values())[:200]}' if out.get('errors') else '')
-                self.use_drives(out['recordings'])
-            self._sync_set()
-            self.refresh()
-            return
-        if kind == JOB_YIELD:
-            self.yield_doc = out
-            self.status_text = 'Yield counted' if out is not None else 'Cancelled'
-            self._show_yield()
-            self.refresh()
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._for = res, key
-        self.status_text = f'{res.timing.get("frames", 0)} instants in {res.seconds:.1f} s'
-        self.ctx.store.project.add_log('rig_perception', f'{len(res.recordings)} recording(s), '
-                                                         f'{len(res.rigs)} rig(s), {res.backend.get("name", "")}')
-        self.ctx.msg(f'Rig perception · {self.status_text}', 5000)
-        self._fill_pickers()
-        self.refresh()
-
-    def _failed(self, gen, msg):
-        if gen == self._gen:
-            self.busy = self.drive_busy = False
-            self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
-
-    def run(self) -> bool:
+    def run(self, quiet=False) -> bool:
         if self.busy or self.drive_busy:
             return False
         st = self.settings
@@ -1039,44 +941,102 @@ class RigPerceptionPage(QWidget):
                 self.status_text = s['text'] + ' Download it on Simulate ▸ Detection quality.'
                 self.refresh()
                 return False
-        p = self.ctx.store.project
-        key = (p, self._key(p))
-        det, be, qs = self.detector, self.backend, self.ctx.settings
-        self._gen += 1
-        self.busy = True
-        self.status_text = 'Running…'
-        self.bar.setValue(0)
+        return super().run(quiet)
 
-        def work(progress, cancel):
-            return key, RP.run(p, settings=st, progress=progress, cancel=cancel, backend=be, detector=det,
-                               qsettings=qs)
-        ok = self._start(JOB, 'Rig perception', work)
-        if not ok:
-            self.busy = False
-        self.refresh()
-        return ok
+    def running_text(self, snapshot):
+        return 'Running…'
 
+    def compute(self, snapshot, engine, progress, cancel):
+        return RP.run(snapshot, settings=RP.settings_of(snapshot), progress=progress, cancel=cancel,
+                      backend=self.backend, detector=self.detector, qsettings=self.ctx.settings)
+
+    def describe(self, res):
+        return f'{res.timing.get("frames", 0)} instants in {res.seconds:.1f} s'
+
+    def _done(self, gen, key, variant, res):
+        mine = gen == self._gen and not self._gone() and res is not None
+        super()._done(gen, key, variant, res)
+        if mine:
+            self.ctx.store.project.add_log('rig_perception', f'{len(res.recordings)} recording(s), '
+                                                             f'{len(res.rigs)} rig(s), {res.backend.get("name", "")}')
+            self.ctx.msg(f'Rig perception · {self.status_text}', 5000)
+
+    def take_result(self, res) -> bool:
+        """A result worked out elsewhere for the project as it is now (a step of an approved plan, on a snapshot with
+        the settings the plan has just put here): shown as this page's own, current, as if its Run had made it."""
+        if res is None or self._gone():
+            return False
+        v = self.ctx.store.project.variant
+        self._done(self._gen, self.current_key(), (v.uid, v.name), res)
+        return True
+
+    def _thread_done(self, gen, payload):
+        """The plan runner's older call: (kind, ((project, key), result))."""
+        kind, out = payload
+        if kind == JOB and out is not None and out[0][0] is self.ctx.store.project:
+            self.take_result(out[1])
+
+    # ------------------------------------------------------------------ the scene set's drives, the yield
     def drive(self) -> bool:
+        """Drive the scene set in CARLA for the chosen variants, in the background; its finished drives join the
+        recordings list. The drives are folders on disk, kept whatever happens to the project meanwhile, so the job
+        is not bound to it; what it returns is taken only by the project it was started on."""
         if self.busy or self.drive_busy:
             return False
-        p = self.ctx.store.project
+        store = self.ctx.store
+        snap = store.project.snapshot()
         ss = self.scene_settings()
         runner = self.runner
-        self._gen += 1
-        self.drive_busy = True
-        self.status_text = 'Driving the scene set…'
+        began = store.generation
+        page = self
 
         def work(progress, cancel):
             from ...core import simcampaign as SC
             try:
-                return PS.run(p, ss, progress=progress, cancel=cancel, runner=runner)
+                return PS.run(snap, ss, progress=progress, cancel=cancel, runner=runner)
             except SC.Cancelled:
                 return None
-        ok = self._start(JOB_DRIVE, 'Rig perception · scene set', work)
-        if not ok:
-            self.drive_busy = False
-        self.refresh()
-        return ok
+
+        def done(out):
+            page._drive_ended(began, out, None)
+
+        def failed(msg):
+            page._drive_ended(began, None, msg)
+
+        def moved(frac, text=''):
+            page._side_progress(frac, text)
+        self._drive_job = self.jobs.start('Rig perception · scene set', work, done, failed, kind=JOB_DRIVE,
+                                          owner=self, on_progress=moved, bound=False, exclusive=True)
+        if self._drive_job is None:
+            return False
+        self.drive_busy = True
+        self.status_text = 'Driving the scene set…'
+        self.refresh_status()
+        return True
+
+    def _side_progress(self, frac, text=''):
+        """The drives' and the yield's progress, on the page's bar while no run is using it."""
+        if self._gone() or self.busy:
+            return
+        self.progress_bar.setValue(int(frac * 1000))
+        if text:
+            self.status.setText(text)
+
+    def _drive_ended(self, began, out, error):
+        if self._gone() or began != self.ctx.store.generation:
+            return                                 # another project was opened: its recordings list is not touched
+        self.drive_busy, self._drive_job = False, None
+        if error is not None:
+            self.status_text = 'Failed: ' + (error.splitlines()[0] if error else 'unknown error')
+        elif out is None:
+            self.status_text = 'Drives cancelled'
+        else:
+            ok = sum(v in ('ok', 'reused') for v in out['states'].values())
+            self.status_text = f'{ok} of {len(out["states"])} drives ready' + (
+                f'; failed: {"; ".join(out["errors"].values())[:200]}' if out.get('errors') else '')
+            self.use_drives(out['recordings'])
+        self._sync_set()
+        self.refresh_status()
 
     def use_drives(self, recs=None) -> int:
         """Put the scene set's finished drives in the recordings list (the variant's name as the rig)."""
@@ -1093,61 +1053,71 @@ class RigPerceptionPage(QWidget):
 
     def compute_yield(self) -> bool:
         st = self.settings
-        if not st.recordings or self.busy or self.drive_busy:
+        if not st.recordings or self.busy or self.drive_busy or self._yield_job is not None:
             return False
-        p = self.ctx.store.project
-        from ...core import regions as RG
-        grid = RG.default_grid(p)
-        self._gen += 1
+        grid = RG.default_grid(self.ctx.store.project)
+        page = self
 
         def work(progress, cancel):
             return PS.yields(st.recordings, grid, st, progress)
-        return self._start(JOB_YIELD, 'Rig perception · yield', work)
+
+        def done(out):
+            page._yield_ended(out, None)
+
+        def failed(msg):
+            page._yield_ended(None, msg)
+
+        def moved(frac, text=''):
+            page._side_progress(frac, text)
+        # bound: the count is of this project's recordings
+        self._yield_job = self.jobs.start('Rig perception · yield', work, done, failed, kind=JOB_YIELD, owner=self,
+                                          on_progress=moved, bound=True, exclusive=True)
+        if self._yield_job is not None:
+            self.refresh_status()
+        return self._yield_job is not None
+
+    def _yield_ended(self, out, error):
+        if self._gone():
+            return
+        self._yield_job = None
+        if error is not None:
+            self.status_text = 'Failed: ' + (error.splitlines()[0] if error else 'unknown error')
+        else:
+            self.yield_doc = out
+            self.status_text = 'Yield counted' if out is not None else 'Cancelled'
+            self._show_yield()
+        self.refresh_status()
 
     def cancel(self):
-        win = self.ctx.window
-        for job in (JOB, JOB_DRIVE, JOB_YIELD):
-            j = getattr(win, '_jobs', {}).get(job) if win is not None else None
-            if j is not None:
-                j['cancel'].set()
-        if win is None or not hasattr(win, 'run_job'):
-            if self.busy or self.drive_busy:
-                self._gen += 1
-                self.busy = self.drive_busy = False
-                self.status_text = 'Cancelled'
-        self.refresh()
+        """Stop the run, the scene set's drives and the yield count, whichever is going."""
+        for job in (self._drive_job, self._yield_job):
+            if job is not None:
+                self.jobs.cancel(job)              # each ends through its own callback when its work next looks
+        return super().cancel()
 
-    def export(self, folder=None) -> list:
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the rig perception study into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(RP.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the rig perception study to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(RP.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
     def summary(self) -> dict | None:
         return RP.summary(self.result) if self.result is not None else None
 
     # ------------------------------------------------------------------ showing
-    def refresh(self):
+    def refresh_status(self):
+        super().refresh_status()
         st = self.settings
         busy = self.busy or self.drive_busy
         self.b_run.setEnabled(not busy and bool(st.recordings))
         self.b_drive.setEnabled(not busy)
-        self.b_cancel.setVisible(busy)
+        self.b_cancel.setVisible(busy or self._yield_job is not None)
         self.b_export.setEnabled(self.result is not None and not busy)
-        self.bar.setVisible(busy)
-        txt = self.status_text
-        if self.stale and not busy:
-            txt = (txt + ' · ' if txt else '') + 'The settings changed since the run: Run again.'
-        if not st.recordings and self.result is None and not txt:
-            txt = EMPTY
-        self.status.setText(txt)
+        if not st.recordings and self.result is None and not self.status_text:
+            self.status.setText(EMPTY)
+
+    def show_result(self, res):
+        if res is not self._picked_for:            # another result (or none): the pickers are its classes and rigs
+            self._picked_for = res
+            self._fill_pickers()
         self._show()
 
     def _fill_pickers(self):

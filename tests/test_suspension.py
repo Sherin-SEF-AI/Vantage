@@ -301,7 +301,9 @@ def test_rig_component_masses(rig):
     st = SU.settings_for(p)
     comps = {c['tag']: c for c in SU.rig_components(p, st)}
     f = v.by_tag('F')
-    assert comps['F']['mass'] == pytest.approx(p.module_for(f).weight_g / 1000 + 0.015)
+    # the camera with its lens (H05R2: 45 g, e-con's Module Datasheet Rev 1.4) and a typical bracket
+    from vantage.core.lens import camera_weight_g
+    assert comps['F']['mass'] == pytest.approx(camera_weight_g(p.module_for(f), p.nominal_lens_for(f)) / 1000 + 0.015)
     lid = p.sensor_model_for(next(s for s in v.sensors if s.tag == 'L1'))
     vol = math.pi * (lid.size_mm[0] / 10) * (lid.size_mm[1] / 10) / 4 * lid.size_mm[2] / 10
     assert comps['L1']['mass'] == pytest.approx(vol * 1.2 / 1000 + 0.4, abs=1e-3) and comps['ECU']['mass'] == 2.5
@@ -587,7 +589,8 @@ def test_run_findings_and_exports(rig, engine, tmp_path):
     assert not quick.images and quick.cases[0].image is None
 
 
-def test_issues_are_gated_cached_and_cheap(rig):
+@pytest.mark.perf
+def test_issues_are_gated_cached_and_cheap(rig, monkeypatch, perf_factor):
     p = rig
     p.analysis.suspension = {}
     assert SU.issues(p) == []
@@ -597,11 +600,16 @@ def test_issues_are_gated_cached_and_cheap(rig):
     t0 = time.perf_counter()
     iss = SU.issues(p)
     first = time.perf_counter() - t0
+    solved, solve = [], SU.solve_cases
+    monkeypatch.setattr(SU, 'solve_cases', lambda *a, **k: solved.append(a) or solve(*a, **k))
     t0 = time.perf_counter()
     again = SU.issues(p)
     cached = time.perf_counter() - t0
+    monkeypatch.setattr(SU, 'solve_cases', solve)
     try:
-        assert first < 0.05 and cached < first and [i.message for i in again] == [i.message for i in iss]
+        assert not solved                                               # the second call: from the cache
+        assert first < 0.05 * perf_factor and cached < 0.05 * perf_factor
+        assert [i.message for i in again] == [i.message for i in iss]
         msgs = [i.message for i in iss]
         assert any('Bump stops touched' in m for m in msgs) and all(m.endswith('(typical suspension values)') for m in msgs)
         assert {i.severity for i in iss} <= {'critical', 'serious', 'warning'}
@@ -621,6 +629,8 @@ def test_issues_are_gated_cached_and_cheap(rig):
 from test_gui import app, win, pump, settle, _wait  # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_load_cases_dialog_drives_the_suspension(app, win, tmp_path):
     st = win.store
     st.project.active_uid = next(v for v in st.project.variants if v.sensors).uid

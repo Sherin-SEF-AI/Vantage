@@ -454,6 +454,19 @@ def _check_poses(ctx, centres, Rs):
     E = m.elevations()
     rings = (np.searchsorted(E, em.max(1), 'right') - np.searchsorted(E, em.min(1), 'left')).astype(int)
     need = MIN_RINGS if m.scan != 'nonrepetitive' else 1
+    # -- scan pattern (core.lidar_patterns, round 18): the pattern says how the board is crossed, not the scan word.
+    # A raster has scan lines as a ring lidar has rings (its own count over the board, per frame); a rosette's points
+    # never repeat, so it needs points on the board, not rings. None for the default rings: as above
+    pattern = _pattern_counter(m)
+    if pattern is not None:
+        if pattern.p.kind == 'raster':
+            _, az_c, el_c = _lidar_frame_angles(L, RL, centres[:, None, :])
+            wdeg = np.degrees(2.0 * np.arctan2(W / 2.0, np.maximum(np.linalg.norm(centres - L, axis=1), 1e-6)))
+            rings = np.floor(pattern.expected(az_c[:, 0], em.min(1), em.max(1), wdeg)[0] + 1e-9).astype(int)
+            need = MIN_RINGS
+        else:
+            need = 1
+    # -- end scan pattern
     ok_all = cam_ok & lid_ok & (rings >= need)
     z = P[:, :, 2]
     ok_all &= (z.min(1) >= BOARD_MIN_Z) & (z.max(1) <= BOARD_MAX_Z)
@@ -540,6 +553,8 @@ def plane_information(centres, Rs, L, W, H, m, range_sigma, cam_cov=None):
     r = np.linalg.norm(rel, axis=1)
     cosi = np.abs(np.sum(n * rel, 1)) / np.maximum(r, 1e-9)
     cell = math.radians(max(m.h_res, 1e-3)) * math.radians(max(m.v_step(), 1e-3) if m.n_channels() > 1 else 1.0)
+    from . import lidar_patterns as _LP          # a rosette or raster lidar: its own points per frame over its field
+    cell = _LP.cell_sr(m, cell)                  # (the default rings: `cell` unchanged)
     N = np.clip(W * H * cosi / np.maximum(r, 0.1) ** 2 / cell, 3.0, MAX_POINTS_PER_POSE)
     s2 = (max(range_sigma, 0.002) * np.maximum(cosi, 0.2)) ** 2
     K = len(centres)
@@ -783,8 +798,8 @@ def paint_board(img, intr, W2O, C, bp: BoardPose, st, depth_fn):
     X = C + dw * np.maximum(t, 0)[:, None]
     a = (X - bp.centre) @ bp.R[:, 0]
     b = (X - bp.centre) @ bp.R[:, 1]
-    pa = intr.pixel_mm / np.maximum(dr_dtheta(np.maximum(th, 1e-4), intr.f_mm, intr.projection, intr.kb), 1e-9) * \
-        (intr.width / w)
+    pa = intr.pixel_mm / np.maximum(dr_dtheta(np.maximum(th, 1e-4), intr.f_mm, intr.projection, intr.kb,
+                                              intr.radial), 1e-9) * (intr.width / w)
     fw = np.maximum(t, 0) * pa / np.maximum(np.abs(den), 0.15)
     cov = np.clip(np.minimum(W / 2 - np.abs(a), H / 2 - np.abs(b)) / np.maximum(fw, 1e-6) + 0.5, 0, 1)
     sel = (t > 0) & (th <= intr.max_theta) & (cov > 0)
@@ -858,12 +873,20 @@ def simulate(project, engine, cam, lidar, poses, st: LidarCalibSettings, progres
     Ds = S.directions(m.elevations(), S.scan_azimuths(m)).reshape(-1, 3)
     Dw = Ds @ S.rotation(true).T
     scene_t, scene_r = _scene_hits(o, Dw, world, cube(o) if cube else None, OWN_MOUNT_M)
+    pattern = _pattern_counter(m)       # -- scan pattern (round 18): None for the default rings, captured as above
     W, H = st.board_size()
     out = []
     for k, bp in enumerate(poses):
         if cancel is not None and cancel():
             return None
         rng = np.random.default_rng(int(st.seed) * 1009 + k)
+        if pattern is not None:
+            # -- scan pattern (round 18): each capture is the pattern's own points over one integration time, a
+            # frame later than the last (a rosette's points do not repeat from capture to capture)
+            from .lidar_patterns import pattern_directions
+            Ds, _ = pattern_directions(m, k * pattern.p.frame_s, k * pattern.p.frame_s + pattern.window_s)
+            Dw = Ds @ S.rotation(true).T
+            scene_t, scene_r = _scene_hits(o, Dw, world, cube(o) if cube else None, OWN_MOUNT_M)
         img = bg.copy()
         paint_board(img, intr, W2O, C, bp, st, cam_depth)
         if st.image_noise > 0:
@@ -1668,9 +1691,25 @@ def _largest_cluster(P, radius, near=None):
     return np.flatnonzero(lab == best)
 
 
+def _pattern_counter(m):
+    """core.lidar_patterns.counter: a rosette or raster lidar's long-run density, None for the default rings (looked
+    up through the module, so the hook can be taken out as the tests do)."""
+    from . import lidar_patterns as LP
+    return LP.counter(m)
+
+
+def off_grid(m) -> bool:
+    """Whether the lidar's points do not lie on rings × azimuth steps: its model describes a rosette or a raster
+    (core.lidar_patterns), or (a library model from before patterns could be described) says 'nonrepetitive'."""
+    return m.scan == 'nonrepetitive' or _pattern_counter(m) is not None
+
+
 def _spacing(m, r):
     """Largest beam spacing (m) of the lidar at range r."""
     step = max(m.h_res, m.v_step() if m.n_channels() > 1 else m.h_res, 0.05)
+    pattern = _pattern_counter(m)       # -- scan pattern (round 18): the mean spacing of a frame's points
+    if pattern is not None:
+        step = max(math.degrees(math.sqrt(pattern.mean_cell_sr())), 0.05)
     return r * math.radians(step)
 
 
@@ -1716,7 +1755,7 @@ def _boundary(Pb, n, d, m, full_dirs=None, full_r=None):
     nearer (an occluder) or returned nothing gives no outside point."""
     from scipy.spatial import cKDTree
     none = (np.zeros((0, 3)), np.zeros((0, 3)), 0)
-    if m.scan == 'nonrepetitive' or len(Pb) < 3:
+    if off_grid(m) or len(Pb) < 3:      # (no neighbouring beam to bracket the edge with: a rosette, a raster)
         return none
     r = np.linalg.norm(Pb, axis=1)
     el = np.arcsin(np.clip(Pb[:, 2] / r, -1, 1))

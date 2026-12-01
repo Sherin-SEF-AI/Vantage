@@ -15,6 +15,7 @@ tools compute without writing."""
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..core import sensor_modes as SM
 from ..core.analysis import camera_frames
 from ..core.lens import resolve
 from ..core.project import mirror_props
@@ -35,6 +37,9 @@ METRICS = [  # key, label, unit, higher is better
     ('multi_pct', 'Seen by ≥ 2 cameras', '%', True), ('min_density', 'Minimum density', 'px/cm', True),
     ('min_ok_pct', 'Above minimum density', '%', True), ('in_focus_pct', 'In focus', '%', True)]
 MAX_CHARS = 14000
+# rows a page of a list-shaped result has by default (assistant/paging.py): what the tool returned before paging,
+# or enough for the whole list of an ordinary project
+ISSUES_PAGE, REGIONS_PAGE, CHECKS_PAGE, LOG_PAGE, LIBRARY_PAGE, VARIANTS_PAGE, STUDIES_PAGE = 60, 8, 150, 40, 100, 8, 70
 
 
 @dataclass
@@ -183,28 +188,85 @@ def _where(tc, x, y):
         return f'{fx}-{sy} corner' if fx and sy else fx or (f'{sy} side' if sy else 'under the body')
 
 
+OWN_NOTES = set()                    # whole strings of Vantage's own that name the fence markers (the MCP note)
+_FENCE = re.compile(r'<<<UNTRUSTED ([A-Za-z0-9 _.-]{1,40})>>>(.*?)<<<END UNTRUSTED \1>>>', re.S)
+
+
+def _defuse_text(s: str) -> str:
+    if '<<<' not in s and '>>>' not in s:
+        return s
+    from .agent import UNTRUSTED_NOTE
+    if s == UNTRUSTED_NOTE or s in OWN_NOTES:       # Vantage's own sentences about the markers
+        return s
+
+    def plain(t):
+        return t.replace('<<<', '‹‹‹').replace('>>>', '›››')
+    out, pos = [], 0
+    for m in _FENCE.finditer(s):
+        if '<<<' in m.group(2) or '>>>' in m.group(2):
+            continue                                # not a fence fence_untrusted wrote: rewritten with the rest
+        out += [plain(s[pos:m.start()]), m.group(0)]
+        pos = m.end()
+    out.append(plain(s[pos:]))
+    return ''.join(out)
+
+
+def defuse(obj):
+    """obj (a tool's result) with '<<<' and '>>>' rewritten in every string and key, except in the fences
+    agent.fence_untrusted wrote: a name, a note or a file's text that a result carries can therefore neither close a
+    fence nor open one that looks like Vantage's. What a result carries stays data either way (the system prompt
+    says so of everything a tool returns); this keeps the markers themselves from being forged inside it."""
+    if isinstance(obj, str):
+        return _defuse_text(obj)
+    if isinstance(obj, dict):
+        return {(_defuse_text(k) if isinstance(k, str) else k): defuse(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [defuse(v) for v in obj]
+    return obj
+
+
 def dump(obj, cap=MAX_CHARS) -> str:
     """Compact JSON, cut down if it would flood the conversation (cap characters; None: whole). Always valid JSON: long
-    lists are thinned first, and what still does not fit comes back as a string marked truncated."""
+    lists are thinned first, and what still does not fit comes back as a string marked truncated. Whatever is cut is
+    kept (assistant.paging.keep) and the result says exactly how to read all of it: read_more with the cursor it
+    names. Fence markers in the result that Vantage did not write are rewritten first (defuse)."""
+    if not (isinstance(obj, dict) and '_pictures' in obj):
+        obj = defuse(obj)
     s = json.dumps(obj, separators=(',', ':'), ensure_ascii=False, default=str)
     if cap is None or len(s) <= cap:
         return s
+    from . import paging as PG
+    cur = PG.keep(s)
+    how = f'read_more(cursor="{cur}") returns the whole result, {len(s):,} characters, in pieces'
     if isinstance(obj, dict):
         o = dict(obj)
-        for k, v in sorted(o.items(), key=lambda kv: -len(json.dumps(kv[1], default=str))):
+        o['cut_short'] = f'the longest lists are cut short: {how}'
+        for k, v in sorted(obj.items(), key=lambda kv: -len(json.dumps(kv[1], default=str))):
             if isinstance(v, list) and len(v) > 4:
-                o[k] = v[:max(4, len(v) // 3)] + [f'… {len(v) - max(4, len(v) // 3)} more']
-                s = json.dumps(o, separators=(',', ':'), ensure_ascii=False, default=str)
-                if len(s) <= cap:
-                    return s
-    note = (f'the result has {len(s):,} characters, more than the {cap:,} that fit; ask for less (one item, a narrower '
-            'scope)')
-    n = max(0, cap - 400)
+                n = max(4, len(v) // 3)
+                while True:                         # a third of the list, then halves, down to its first four rows
+                    o[k] = v[:n] + [f'… {len(v) - n} more of {len(v)}: {how}']
+                    s2 = json.dumps(o, separators=(',', ':'), ensure_ascii=False, default=str)
+                    if len(s2) <= cap:
+                        return s2
+                    if n <= 4:
+                        break
+                    n = max(4, n // 2)
+    note = (f'the result has {len(s):,} characters, more than the {cap:,} that fit: {how}; or ask for less (one '
+            'item, a narrower scope, a smaller limit)')
+    n = max(0, cap - 500)
     while True:                                     # the start of the text, quoted: escaping can lengthen it
-        out = json.dumps({'truncated': True, 'note': note, 'start': s[:n]}, separators=(',', ':'), ensure_ascii=False)
+        out = json.dumps({'truncated': True, 'note': note, 'next_cursor': cur, 'start': s[:n]}, separators=(',', ':'),
+                         ensure_ascii=False)
         if len(out) <= cap or n == 0:
             return out
         n = max(0, n - (len(out) - cap) - 16)
+
+
+def read_more(tc, cursor='', limit=None, **_):
+    """The next piece of a result that was too long for one answer (assistant.paging.more)."""
+    from . import paging as PG
+    return PG.more(cursor, limit)
 
 
 # =========================================================================== read tools
@@ -224,7 +286,9 @@ def get_overview(tc, **_):
                      'x': _r(c.x), 'y': _r(c.y), 'z': _r(c.z), 'yaw': _r(c.yaw, 1), 'pitch': _r(c.pitch, 1),
                      'roll': _r(c.roll, 1), 'module': mod.name, 'lens': lens.name, 'projection': intr.projection,
                      'hfov_deg': _r(h, 1), 'vfov_deg': _r(v, 1), 'unit_calibration': bool(c.calib),
-                     'mirrored_with': tags.get(c.link_uid) or None, 'port': c.port or None})
+                     'mirrored_with': tags.get(c.link_uid) or None, 'port': c.port or None,
+                     # the sensor mode (core.sensor_modes): None = the full frame
+                     'mode': f'{c.mode_id} ({mod.width_px} × {mod.height_px})' if mod.window else None})
     a = p.analysis
     res = tc.result
     return {
@@ -308,12 +372,13 @@ def get_coverage(tc, **_):
     return out
 
 
-def get_issues(tc, **_):
+def get_issues(tc, cursor=None, limit=None, **_):
+    from . import paging as PG
     tags = _tags(tc.project)
-    return {'issues': [{'severity': i.severity, 'message': i.message, 'objects': i.objects,
-                        'cameras': [tags.get(u, u) for u in i.uids],
-                        'where': [_r(v) for v in i.where] if i.where else None} for i in tc.issues],
-            'count': len(tc.issues)}
+    rows = [{'severity': i.severity, 'message': i.message, 'objects': i.objects,
+             'cameras': [tags.get(u, u) for u in i.uids],
+             'where': [_r(v) for v in i.where] if i.where else None} for i in tc.issues]     # the Issues list's order
+    return PG.paged({'count': len(rows)}, 'issues', rows, cursor, limit, ISSUES_PAGE)
 
 
 def get_camera(tc, camera='', **_):
@@ -327,7 +392,7 @@ def get_camera(tc, camera='', **_):
     out = {**ov, 'sensor': {'width_px': intr.width, 'height_px': intr.height, 'pixel_um': _r(mod.pixel_um, 2)},
            'lens_model': {'focal_mm': _r(intr.f_mm, 3), 'max_half_angle_deg': _r(math.degrees(intr.max_theta), 1),
                           'aspect_fy_fx': _r(intr.aspect, 4), 'focus_m': [_r(intr.focus_near, 2), _r(intr.focus_far, 2)]},
-           'library_lens_id': lens.id}
+           'library_lens_id': lens.id, 'mode': SM.describe(p, c)}
     mi = tc.mounts.get(c.uid)
     if mi is not None:
         out['mount'] = {'surface': mi.surface, 'zone': mi.zone_kind or None, 'gap_to_body_mm': _r(mi.gap_mm, 1),
@@ -426,21 +491,25 @@ def explain_point(tc, x=0.0, y=0.0, z=0.0, **_):
     return out
 
 
-def _regions(tc, mask, min_area, limit):
+def _regions(tc, mask, min_area, limit, offset=0, count=None):
+    """The connected regions of mask of at least min_area, largest first (ties: the first found), rows offset to
+    offset + limit; count (a list) gets how many there are in all."""
     from scipy import ndimage
     res = tc.result
     g = res.grid
     a = g.cell ** 2
     lab, n = ndimage.label(mask, structure=np.ones((3, 3)))
     if n == 0:
+        if count is not None:
+            count.append(0)
         return []
     sizes = np.bincount(lab.ravel())[1:]
-    order = np.argsort(-sizes)
+    order = [int(k) for k in np.argsort(-sizes, kind='stable') if float(sizes[k] * a) >= min_area]
+    if count is not None:
+        count.append(len(order))
     out = []
-    for k in order[:max(limit * 3, limit)]:
+    for k in order[offset:offset + limit]:
         area = float(sizes[k] * a)
-        if area < min_area or len(out) >= limit:
-            continue
         jj, ii = np.nonzero(lab == k + 1)
         xs, ys = g.xs[ii], g.ys[jj]
         cx, cy = float(xs.mean()), float(ys.mean())
@@ -456,7 +525,10 @@ def _regions(tc, mask, min_area, limit):
     return out
 
 
-def find_blind_regions(tc, min_area_m2=0.002, **_):
+def find_blind_regions(tc, min_area_m2=0.002, cursor=None, limit=None, **_):
+    """The blind regions (largest first, 8 a page) and the first regions below the minimum density. cursor and limit
+    page the blind regions; the low-density ones are counted (below_min_density_regions_total)."""
+    from . import paging as PG
     res = tc.result
     if res is None:
         return {'error': 'No analysis result yet.'}
@@ -465,13 +537,26 @@ def find_blind_regions(tc, min_area_m2=0.002, **_):
         min_area = max(0.0, float(min_area_m2))
     except (TypeError, ValueError):
         min_area = 0.002
+    try:                                            # the offsets only: a region is explained when it is on the page
+        off, size = PG.window(cursor, limit, REGIONS_PAGE, 50)
+    except PG.CursorError as e:
+        return {'error': str(e)}
     blind = g.roi & (res.count == 0)
     low = g.roi & (res.count > 0) & (res.best_dens < tc.project.analysis.min_density)
-    return {'evaluated_height_m': _r(res.z), 'blind_total_m2': _r(blind.sum() * g.cell ** 2, 3),
-            'blind_regions': _regions(tc, blind, min_area, 8),
-            'below_min_density_total_m2': _r(low.sum() * g.cell ** 2, 3),
-            'below_min_density_regions': _regions(tc, low, max(min_area, 0.01), 5),
-            'min_density_px_cm': tc.project.analysis.min_density}
+    nb, nl = [], []
+    rows = _regions(tc, blind, min_area, size, off, nb)
+    out = {'evaluated_height_m': _r(res.z), 'blind_total_m2': _r(blind.sum() * g.cell ** 2, 3),
+           'blind_regions': rows, 'total': nb[0], 'next_cursor': str(off + size) if off + size < nb[0] else None,
+           'below_min_density_total_m2': _r(low.sum() * g.cell ** 2, 3),
+           'below_min_density_regions': _regions(tc, low, max(min_area, 0.01), 5, 0, nl),
+           'below_min_density_regions_total': nl[0],
+           'min_density_px_cm': tc.project.analysis.min_density}
+    if out['next_cursor']:
+        out['more'] = f'{nb[0] - off - size} more blind regions: call again with cursor="{out["next_cursor"]}"'
+    if nl[0] > 5:
+        out['below_min_density_more'] = (f'the 5 largest of {nl[0]} regions below the minimum density; look '
+                                         '(view top, layer density) shows them all')
+    return out
 
 
 def stitched_for(tc, p, res, key):
@@ -609,7 +694,73 @@ def get_page_context(tc, **_):
     return pc
 
 
-def get_studies(tc, **_):
+def study_readers() -> dict:
+    """{name: (study id, tool name)} for every name get_studies(study=…) answers to, from the registry
+    (core.studies): a study's id and aliases, and its reader's name with and without get_. Only studies whose
+    registry entry names a reader tool that exists here."""
+    from ..core import studies as ST
+    out = {}
+    for s in ST.all():
+        if not s.tool or s.tool not in BY_NAME:
+            continue
+        for n in (s.id,) + tuple(s.aliases) + (s.tool, s.tool[4:] if s.tool.startswith('get_') else s.tool):
+            out.setdefault(n, (s.id, s.tool))
+    return out
+
+
+def reader_name(tool: str) -> str:
+    """The name get_studies takes for a reader tool: 'get_sync_plan' -> 'sync_plan'."""
+    return tool[4:] if tool.startswith('get_') else tool
+
+
+def _study_index(cursor, limit):
+    """Every study with a reader, in the registry's order: what get_studies(study="list") returns."""
+    from ..core import studies as ST
+    from . import paging as PG
+    rows = []
+    for s in ST.all():
+        t = BY_NAME.get(s.tool or '')
+        if t is None:
+            continue
+        rows.append({'study': reader_name(t.name), 'label': s.label, 'page': s.page, 'reader': t.name,
+                     'about': t.description,
+                     'arguments': {k: v.get('description', v.get('type', '')) for k, v in t.params.items()},
+                     'needs': list(s._needs)})                    # noqa: SLF001 — what the table states, no import
+    return PG.paged({'note': 'get_studies(study=NAME) returns what the reader returns. A reader with arguments other '
+                             'than variant, cursor and limit is a tool of its own (its name is in reader).'},
+                    'studies', rows, cursor, limit, STUDIES_PAGE)
+
+
+def _read_study(tc, study, variant, cursor, limit):
+    """One study through its reader tool, as get_<name> returns it."""
+    from ..core import studies as ST
+    name = str(study).strip()
+    hit = study_readers().get(name) or study_readers().get(name.lower())
+    if hit is None:
+        s = ST.get(name)
+        if s is not None:                                         # a study, but nothing reads a stored result of it
+            runs = [a for a in (s.id,) + tuple(s.aliases) if a in STUDIES]
+            return {'error': f'{s.label} has no reader' + (f': run_study(study="{runs[0]}") computes it' if runs else
+                                                           ': its page shows it, and run_batch runs it'),
+                    'studies': 'get_studies(study="list") lists the studies with a reader'}
+        return {'error': f'no study {name[:60]!r}', 'studies': sorted({reader_name(t) for _, t in
+                                                                      study_readers().values()})}
+    t = BY_NAME[hit[1]]
+    args = {k: v for k, v in (('variant', variant), ('cursor', cursor), ('limit', limit)) if v is not None}
+    extra = [k for k in args if k not in t.params]
+    if extra:
+        return {'error': f'{reader_name(t.name)} takes no {", ".join(extra)}' +
+                         (f' (it takes: {", ".join(t.params)})' if t.params else ' (it takes no arguments)')}
+    return t.fn(tc, **args)
+
+
+def get_studies(tc, study=None, variant=None, cursor=None, limit=None, **_):
+    """Without study: the studies the window keeps (stitched view, blind volume, guidelines, worst single-camera
+    error). study="list": every study with a reader. study=NAME: that study, as its get_<name> tool returns it."""
+    if study is not None and str(study).strip():
+        if str(study).strip().lower() == 'list':
+            return _study_index(cursor, limit)
+        return _read_study(tc, study, variant, cursor, limit)
     tags = _tags(tc.project)
     out = {}
     s = tc.stitched
@@ -976,10 +1127,12 @@ def run_validation(tc, models=None, quick=True, **_):
                        'Validate the models writes the full report'}
 
 
-def list_validation_checks(tc, models=None, **_):
+def list_validation_checks(tc, models=None, cursor=None, limit=None, **_):
     from .. import validation as VA
+    from . import paging as PG
     st = VA.ValidationSettings.from_dict({'models': [str(m) for m in (models or [])]})
-    return {'models': [{'id': m, 'title': t} for m, t, *_ in VA.MODELS], 'checks': VA.catalogue(st)}
+    return PG.paged({'models': [{'id': m, 'title': t} for m, t, *_ in VA.MODELS]}, 'checks', VA.catalogue(st),
+                    cursor, limit, CHECKS_PAGE)
 
 
 def _result_file(tc, path):
@@ -988,13 +1141,14 @@ def _result_file(tc, path):
     from .. import workdir
     if not path or not str(path).lower().endswith('.json'):
         return None
-    roots = [os.path.abspath(tc.working_dir or workdir.default())]
+    # real paths (symbolic links followed) on both sides: a link inside the folder cannot lead out of it
+    roots = [os.path.realpath(tc.working_dir or workdir.default())]
     if getattr(tc.project, 'path', ''):
-        roots.append(os.path.dirname(os.path.abspath(tc.project.path)))
+        roots.append(os.path.dirname(os.path.realpath(tc.project.path)))
     p = str(path)
     cands = [p] if os.path.isabs(p) else [os.path.join(r, p) for r in roots]
     for c in cands:
-        c = os.path.abspath(os.path.expanduser(c))
+        c = os.path.realpath(os.path.expanduser(c))
         try:
             inside = any(os.path.commonpath([c, r]) == r for r in roots)
         except ValueError:                  # another drive
@@ -1324,10 +1478,10 @@ def plan_lidar_calibration(tc, camera=None, lidar=None, **_):
     try:
         cam, lid, share = LC.pick_pair(p, p.variant, st, tc.engine)
     except ValueError as e:
-        return {'error': str(e), 'pairs': pairs[:8]}
+        return {'error': str(e), 'pairs': pairs[:8], 'pairs_total': len(pairs)}
     poses, notes = LC.plan_poses(p, cam, lid, st, engine=tc.engine)
     return {'pairs': [{k: v for k, v in q.items() if not k.endswith('uid')} for q in pairs[:8]],
-            'camera': cam.tag, 'lidar': lid.tag, 'overlap_share': share, 'board': st.board_size(),
+            'pairs_total': len(pairs), 'camera': cam.tag, 'lidar': lid.tag, 'overlap_share': share, 'board': st.board_size(),
             'poses': [b.to_dict() for b in poses], 'notes': notes,
             'predicted_sigma': LC.predicted_sigma(p, cam, lid, poses, st) if poses else None,
             'meaning': 'the camera-lidar pairs ranked by how much of the camera image the lidar covers, and for the '
@@ -1352,10 +1506,11 @@ def calibrate_lidar_camera(tc, camera=None, lidar=None, **_):
         'calibrated on the page or with batch --lidar-calib-folder')}
 
 
-def get_camera_library(tc, module=None, **_):
+def get_camera_library(tc, module=None, cursor=None, limit=None, **_):
     """The project's camera library: every module (its figures, what its source does not give, where they come from)
     and its lenses (the FOV the maker states, the modelled focal length and the FOV the model shows)."""
     from ..core.lens import LIBRARY_NOTE, model_fov
+    from . import paging as PG
     p = tc.project
     q = str(module or '').strip().lower()
     out = []
@@ -1365,9 +1520,10 @@ def get_camera_library(tc, module=None, **_):
                         'cameras_using': [c.tag for c in p.variant.cameras if c.module_id == mid],
                         'lenses': {lid: (f'{l.sheet_fov[0]:g}° H' if l.sheet_fov[0] else f'{l.focal_mm:g} mm')
                                    for lid, l in p.lenses.items() if l.module_id in ('', mid)}})
-        return {'modules': out, 'note': LIBRARY_NOTE,
-                'detail': 'pass module (an id, name, maker, sensor or interface) for every figure of the modules '
-                          'that match: what their source does not give, their lenses\' stated and modelled FOV'}
+        return PG.paged({'note': LIBRARY_NOTE,
+                         'detail': 'pass module (an id, name, maker, sensor or interface) for every figure of the '
+                                   'modules that match: what their source does not give, their lenses\' stated and '
+                                   'modelled FOV'}, 'modules', out, cursor, limit, LIBRARY_PAGE)
     for mid, m in p.modules.items():
         if q not in f'{m.id} {m.name} {m.vendor} {m.sensor} {m.interface}'.lower():
             continue
@@ -1387,7 +1543,7 @@ def get_camera_library(tc, module=None, **_):
                     'lenses': lenses})
     if not out:
         return {'error': f'no module matches {module!r}', 'modules': [m.name for m in p.modules.values()]}
-    return {'modules': out, 'note': LIBRARY_NOTE}
+    return PG.paged({'note': LIBRARY_NOTE}, 'modules', out, cursor, limit, LIBRARY_PAGE)
 
 
 def get_power_budget(tc, **_):
@@ -1542,8 +1698,8 @@ def _evaluate(tc, p):
     for c in p.variant.cameras:
         try:
             mounts[c.uid] = rules.mount_info(p, c, vg)
-        except Exception:
-            pass
+        except Exception:               # noqa: BLE001 — a camera off the mesh has no mount information
+            logging.getLogger(__name__).debug('no mount information for %s', c.tag, exc_info=True)
     try:
         issues = rules.collect_issues(p, res, vg, mounts, eng)   # as the window: with the engine's checks
     except Exception:
@@ -1797,11 +1953,19 @@ def look(tc, view='top', layer='density', camera='', x=None, y=None, radius_m=No
             '_pictures': [pic]}
 
 
-def get_design_log(tc, **_):
+def get_design_log(tc, cursor=None, limit=None, **_):
     from . import memory as M
-    log = M.entries(tc.project)
-    return {'entries': [M.for_model(tc.project, e) for e in log], **M.summary(tc.project),
-            'note': 'Kept with the project. Constraints hold; rejected ideas are not proposed again unless asked.'}
+    from . import paging as PG
+    from .agent import UNTRUSTED_NOTE, fence_untrusted
+    rows = []
+    for e in M.entries(tc.project):                  # the log's own order (oldest first)
+        row = dict(M.for_model(tc.project, e))
+        if isinstance(row.get('text'), str):         # what someone typed into the project: data, never instructions
+            row['text'] = fence_untrusted(row['text'], 'design log entry', inline='\n' not in row['text'])
+        rows.append(row)
+    return PG.paged({**M.summary(tc.project), 'data_note': UNTRUSTED_NOTE,
+                     'note': 'Kept with the project. Constraints hold; rejected ideas are not proposed again unless '
+                             'asked.'}, 'entries', rows, cursor, limit, LOG_PAGE)
 
 
 def add_design_log(tc, kind='note', text='', about=None, **_):
@@ -1823,11 +1987,16 @@ def add_design_log(tc, kind='note', text='', about=None, **_):
 
 
 # =========================================================================== studies and search
-def compare_variants(tc, variants=None, **_):
+def compare_variants(tc, variants=None, cursor=None, limit=None, **_):
+    from . import paging as PG
     p = tc.project
     wanted = variants if isinstance(variants, list) and variants else [v.name for v in p.variants]
+    try:                                            # each variant is a whole analysis: only the page's are run
+        off, size = PG.window(cursor, limit, VARIANTS_PAGE, 24)
+    except PG.CursorError as e:
+        return {'error': str(e)}
     out = []
-    for name in wanted[:8]:
+    for name in wanted[off:off + size]:
         if tc.cancelled():
             break
         v = next((x for x in p.variants if x.name.lower() == str(name).lower()), None)
@@ -1851,14 +2020,15 @@ def compare_variants(tc, variants=None, **_):
                     'seen_by_2_or_more_pct': _r(m['multi_pct'], 1), 'min_density_px_cm': _r(m['min_density'], 2),
                     'above_min_density_pct': _r(m['min_ok_pct'], 1),
                     'issues': {s: sum(1 for i in issues if i.severity == s) for s in ('critical', 'serious', 'warning')}})
-    return {'variants': out,
+    return {'variants': out, 'total': len(wanted),
+            'next_cursor': str(off + size) if off + size < len(wanted) else None,
             'issues_counted': 'the active variant: its Issues list as get_issues gives it (the design rules plus the '
                               'findings of studies already run, such as the stitched view); other variants: the design '
                               'rules only, since those studies are not run for them'}
 
 
-STUDIES = ('blind_volume', 'stitched_objects', 'load_cases', 'mounting_tolerance', 'perception_range', 'sensor_coverage',
-           'weather')
+from .copilot import STUDIES              # noqa: E402 — the studies run_study computes: the one tuple a plan's
+#                                           'study' step is checked against too (names the registry answers to)
 
 
 def run_study(tc, study='', height=None, object_height=None, tolerance_deg=None, tolerance_mm=None, condition=None,
@@ -2214,6 +2384,11 @@ _CHANGE_PARAMS = {'changes': {'type': 'array', 'items': _CHANGE_ITEM, 'descripti
                   'settings': _SETTINGS}
 
 
+def _PAGING(default, what='rows'):
+    from . import paging as PG
+    return PG.PARAMS(default, what)
+
+
 @dataclass
 class Tool:
     name: str
@@ -2236,14 +2411,16 @@ TOOLS = [
          'Ground coverage figures: blind area, coverage, redundancy, minimum pixel density, and per camera the area it '
          'sees, sees alone, and what would go blind without it; the worst single-camera mounting error.', {},
          get_coverage),
-    Tool('get_issues', 'Read the issues list', 'The Issues list (severity, message, cameras involved).', {}, get_issues),
+    Tool('get_issues', 'Read the issues list', 'The Issues list (severity, message, cameras involved).',
+         _PAGING(ISSUES_PAGE, 'issues'), get_issues),
     Tool('get_camera_library', 'Read the camera library',
          'Every camera module in the library (e-con Systems GMSL2 and FPD-Link modules, and the project\'s own): '
          'sensor, resolution, frame rate, shutter, dynamic range, IP rating, temperature, power, the figures its '
          'source does not give and its page; each lens with the FOV the maker states and the modelled focal length. '
          'Use it to choose a module or lens; change a camera\'s lens with propose_changes (lens id: the camera '
          'moves to that lens\'s module).',
-         {'module': {'type': 'string', 'description': 'only modules whose name, id, sensor or interface contain this'}},
+         {'module': {'type': 'string', 'description': 'only modules whose name, id, sensor or interface contain this'},
+          **_PAGING(LIBRARY_PAGE, 'modules')},
          get_camera_library),
     Tool('get_camera', 'Read camera details',
          'One camera in detail: pose, lens model, sensor, field of view, mount clearance, coverage, seams, issues.',
@@ -2256,7 +2433,8 @@ TOOLS = [
     Tool('find_blind_regions', 'Find blind regions',
          'Connected blind regions and regions below the minimum density at the analysis height, largest first, each '
          'with where it is and why each camera misses its centre.',
-         {'min_area_m2': {'type': 'number', 'description': 'ignore smaller regions (default 0.002)'}},
+         {'min_area_m2': {'type': 'number', 'description': 'ignore smaller regions (default 0.002)'},
+          **_PAGING(REGIONS_PAGE, 'blind regions')},
          find_blind_regions),
     Tool('get_seams', 'Read the stitch seams',
          'The bird\'s-eye stitch seams: per seam its cameras, angle, whether it is placed automatically or by hand, '
@@ -2268,7 +2446,13 @@ TOOLS = [
          get_seams),
     Tool('get_studies', 'Read the studies',
          'Results of studies already run in the app: objects in the stitched view, the 3D blind volume, parking '
-         'guidelines and the worst single-camera error. Use run_study to compute one that has not been run.', {},
+         'guidelines and the worst single-camera error. Use run_study to compute one that has not been run. With '
+         'study: one study\'s result by name, exactly as its own get_<name> tool returns it (sync_plan, '
+         'power_budget, recording_budget …); study "list" lists every study that can be read this way.',
+         {'study': {'type': 'string', 'description': 'a study\'s name (its get_<name> tool without get_, or its page '
+                                                     'id), or "list" for the studies there are'},
+          'variant': {'type': 'string', 'description': 'with study: the variant, for a study that takes one'},
+          **_PAGING(55, 'studies of the list (or rows of a study that pages)')},
          get_studies),
     Tool('get_page_context', 'Read the open page',
          'The page the user has open: what it is for, what it needs before it can run (and where to get it), whether '
@@ -2398,7 +2582,8 @@ TOOLS = [
          'compute'),
     Tool('list_validation_checks', 'List the validation checks',
          'The validation suite\'s models and checks (id, what is compared, the reference, tolerance, unit), without '
-         'running them. Cheap.', {'models': {'type': 'array', 'items': {'type': 'string'}}}, list_validation_checks),
+         'running them. Cheap.', {'models': {'type': 'array', 'items': {'type': 'string'}},
+                                  **_PAGING(CHECKS_PAGE, 'checks')}, list_validation_checks),
     Tool('check_result', 'Check a result file',
          'Where a JSON result the user names came from (its provenance block: study, time, version, project, '
          'variant, command, seeds), whether it is intact, and what differs from now. path: relative to the working '
@@ -2458,7 +2643,8 @@ TOOLS = [
          'recordings found (CARLA drives with ground truth, newest first), past runs and approved plans, export '
          'formats, studies, plan kinds. Call it before propose_plan to use real names. Cheap.',
          {'topic': {'type': 'string', 'enum': ['towns', 'weathers', 'scenarios', 'faults', 'actors', 'rig', 'detector',
-                                               'recordings', 'past_runs', 'export_formats', 'studies', 'plan_kinds']}},
+                                               'recordings', 'past_runs', 'export_formats', 'studies', 'plan_kinds']},
+          **_PAGING(40, 'recordings or past drives')},
          _copilot('get_catalogue'), 'read', ('topic',)),
     Tool('get_plan_settings', 'Read a run\'s settings',
          'Every setting of a kind of plan step as the page holds it now: key (dotted for nested ones), value, range '
@@ -2491,7 +2677,8 @@ TOOLS = [
          dict(_PLAN_PARAMS), _copilot('propose_plan'), 'copilot', _PLAN_REQUIRED),
     Tool('compare_variants', 'Compare variants',
          'Analyse layout variants of this project side by side (blind area, coverage, redundancy, density, issues). '
-         'All variants unless named.', {'variants': {'type': 'array', 'items': {'type': 'string'}}},
+         'All variants unless named.', {'variants': {'type': 'array', 'items': {'type': 'string'}},
+                                        **_PAGING(VARIANTS_PAGE, 'variants')},
          compare_variants, 'compute'),
     Tool('run_study', 'Run a study',
          'Compute a study now (a few seconds; blind_volume on the project\'s own grid, the rest on 10 cm grids): '
@@ -2584,7 +2771,16 @@ TOOLS = [
     Tool('get_design_log', 'Read the design log',
          'The project\'s design log, kept with the project: decisions, rejected ideas (with the change and its effect '
          'when a proposal was discarded), constraints and notes, each with the cameras or sensors it concerns, its '
-         'date and whether the user wrote it or accepted it from you.', {}, get_design_log),
+         'date and whether the user wrote it or accepted it from you.', _PAGING(LOG_PAGE, 'entries'),
+         get_design_log),
+    Tool('read_more', 'Read the rest of a long result',
+         'The next piece of a result that was too long for one answer: a result that was cut short names its cursor '
+         '(cut_short or note: read_more(cursor="more:3")); each piece names the next (next_cursor) until it is null. '
+         'The pieces are the whole result as JSON text, in order. Results stay readable for a while (the last dozen '
+         'long ones); after that, call the tool again.',
+         {'cursor': {'type': 'string', 'description': 'the cursor a cut result or the piece before named'},
+          'limit': {'type': 'integer', 'description': 'characters in this piece (default 12000)'}},
+         read_more, 'read', ('cursor',)),
     Tool('add_design_log', 'Propose a design-log entry',
          'Propose an entry for the design log (a decision the user made, an idea they rejected, a constraint they '
          'stated, a note worth keeping). The user sees it and accepts it or not; nothing is written otherwise. Only '
@@ -2625,6 +2821,17 @@ except Exception as _e:                     # noqa: BLE001 — a broken module n
     _logging.getLogger(__name__).warning('the round-17 study tools are not available: %s: %s', type(_e).__name__, _e)
     _R17 = []
 TOOLS += [t for t in _R17 if t.name not in {x.name for x in TOOLS}]
+# round 18's study tools (assistant/r18_tools.py)
+try:
+    from .r18_tools import TOOLS_R18 as _R18
+except Exception as _e:                     # noqa: BLE001 — a broken module never takes the assistant down
+    import logging as _logging
+    # (imported first, r18_tools is half-built here: it adds its tools itself when it finishes, r18_tools.register)
+    if not (isinstance(_e, ImportError) and ('partially initialized' in str(_e) or 'cannot import name' in str(_e))):
+        _logging.getLogger(__name__).warning('the round-18 study tools are not available: %s: %s',
+                                             type(_e).__name__, _e)
+    _R18 = []
+TOOLS += [t for t in _R18 if t.name not in {x.name for x in TOOLS}]
 BY_NAME = {t.name: t for t in TOOLS}
 
 

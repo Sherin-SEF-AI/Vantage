@@ -51,16 +51,16 @@ import itertools
 import json
 import math
 import os
-import threading
 import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import housings as H
 from .lens import resolve
-from .mathutil import BODY_TO_OPTICAL, rot_zyx
+from .mathutil import BODY_TO_OPTICAL, rot_zyx, rot_zyx_deg
 
 SCHEMA = 'vantage.critical_targets/1'
 FRAME = 'vehicle (ISO 8855, rear axle)'
@@ -491,21 +491,8 @@ class Occluders:
 
 # =========================================================================== measuring
 def _rot_batch(yaw, pitch, roll) -> np.ndarray:
-    """rot_zyx for arrays of angles (degrees): (M, 3, 3)."""
-    y, p, r = (np.radians(np.atleast_1d(np.asarray(a, float))) for a in (yaw, pitch, roll))
-    y, p, r = np.broadcast_arrays(y, p, r)
-    cy, sy, cp, sp, cr, sr = np.cos(y), np.sin(y), np.cos(p), np.sin(p), np.cos(r), np.sin(r)
-    R = np.empty(y.shape + (3, 3))
-    R[..., 0, 0] = cy * cp
-    R[..., 0, 1] = cy * sp * sr - sy * cr
-    R[..., 0, 2] = cy * sp * cr + sy * sr
-    R[..., 1, 0] = sy * cp
-    R[..., 1, 1] = sy * sp * sr + cy * cr
-    R[..., 1, 2] = sy * sp * cr - cy * sr
-    R[..., 2, 0] = -sp
-    R[..., 2, 1] = cp * sr
-    R[..., 2, 2] = cp * cr
-    return R
+    """rot_zyx for arrays of angles (degrees): (M, 3, 3) (mathutil.rot_zyx_deg, where this code now lives)."""
+    return rot_zyx_deg(yaw, pitch, roll)
 
 
 @dataclass
@@ -1111,10 +1098,7 @@ def run(project, engine=None, settings: CriticalSettings | None = None, variant=
                    'resolved': sum(r.met for r in results), 'cameras': len(cams),
                    'tight': sum(len(c.tight) > 0 for c in cam_env)}
     prog(1.0)
-    with _lock:
-        _RESULTS[_key(p, v, st, vg)] = res
-        while len(_RESULTS) > 4:
-            _RESULTS.popitem(last=False)
+    _RESULTS.put(_key(p, v, st, vg), res)
     return res
 
 
@@ -1216,11 +1200,10 @@ def _findings(res: CriticalResult) -> list:
 
 
 # =========================================================================== the Issues list (cached)
-_lock = threading.Lock()
-_NOMINAL = OrderedDict()
-_RESULTS = OrderedDict()
-_LIDAR = OrderedDict()
-_LOOKS = OrderedDict()
+_NOMINAL = ResultCache(16, 'critical issues checks')
+_RESULTS = ResultCache(4, 'critical full runs')
+_LIDAR = ResultCache(8, 'critical lidar checks')
+_LOOKS = ResultCache(1024, 'critical looks')
 
 
 class _LazyCubes:
@@ -1250,8 +1233,7 @@ def _key(project, variant, st: CriticalSettings, vg) -> str:
 def cached(project, variant=None, vg=None) -> CriticalResult | None:
     """The last full run's result for exactly this design and these settings, if any."""
     v = variant or project.variant
-    with _lock:
-        return _RESULTS.get(_key(project, v, settings_of(project), vg))
+    return _RESULTS.get(_key(project, v, settings_of(project), vg))
 
 
 def latest(project, vg=None) -> CriticalResult | None:
@@ -1259,8 +1241,7 @@ def latest(project, vg=None) -> CriticalResult | None:
     None when neither is cached (the main views draw the targets without verdicts then)."""
     v = project.variant
     key = _key(project, v, settings_of(project), vg)
-    with _lock:
-        return _RESULTS.get(key) or _NOMINAL.get(key)
+    return _RESULTS.get(key) or _NOMINAL.get(key)
 
 
 def issues(project, vg=None) -> list:
@@ -1274,8 +1255,7 @@ def issues(project, vg=None) -> list:
         return []
     v = project.variant
     key = _key(project, v, st, vg)
-    with _lock:
-        res = _RESULTS.get(key) or _NOMINAL.get(key)
+    res = _RESULTS.get(key) or _NOMINAL.get(key)
     if res is None:
         occ = None
         cams = [c for c in v.cameras if c.visible and _finite_cam(c)]
@@ -1285,17 +1265,16 @@ def issues(project, vg=None) -> list:
         for t in targets:
             looks = []
             tk = json.dumps(t, sort_keys=True)
-            for c in cams:                        # one camera moved: only its looks are measured again
+            # Without housings (hk is None) a moved camera has only its own looks measured again. With housings on
+            # the housings' key holds every camera's and sensor's place (a housing can stand in any camera's view),
+            # so after any move every look is measured again.
+            for c in cams:
                 lkey = (H._cam_key(project, c), tk, hk, getattr(vg, 'version', None))
-                with _lock:
-                    lk = _LOOKS.get(lkey)
+                lk = _LOOKS.get(lkey)
                 if lk is None:
                     occ = occ or Occluders(vg, project, v)
                     lk = _look(_Cam(project, c), occ, t)[0]
-                    with _lock:
-                        _LOOKS[lkey] = lk
-                        while len(_LOOKS) > 1024:
-                            _LOOKS.popitem(last=False)
+                    _LOOKS.put(lkey, lk)
                 looks.append(copy.copy(lk))
             results.append(TargetResult(t, looks, place=describe_place(project, t, box)))
         if any(t['min_points'] > 0 for t in targets):
@@ -1305,23 +1284,16 @@ def issues(project, vg=None) -> list:
                                                               'base', 'length', 'radius', 'min_points')}
                                            for t in targets],
                                'vg': getattr(vg, 'version', None), 'lidars': st.lidars}, sort_keys=True, default=str)
-            with _lock:
-                lid = _LIDAR.get(lkey)
+            lid = _LIDAR.get(lkey)
             if lid is None:
                 lid = _lidar_radar(project, None, vg, v, targets, CriticalSettings.from_dict(
                     dict(st.to_dict(), radars=False)))[0]
-                with _lock:
-                    _LIDAR[lkey] = lid
-                    while len(_LIDAR) > 8:
-                        _LIDAR.popitem(last=False)
+                _LIDAR.put(lkey, lid)
             for r in results:
                 r.lidar = lid.get(r.target['uid'])
         res = CriticalResult(st, install_tolerance(project, st), results, [], [], {}, v.name, v.uid, False)
         res.findings = _findings(res)
-        with _lock:
-            _NOMINAL[key] = res
-            while len(_NOMINAL) > 16:
-                _NOMINAL.popitem(last=False)
+        _NOMINAL.put(key, res)
     out = []
     for f in res.findings:
         if f['severity'] == 'good' or f['kind'] == 'tight_shared':      # another camera covers those targets
@@ -1334,11 +1306,10 @@ def issues(project, vg=None) -> list:
 
 
 def clear_cache():
-    with _lock:
-        _NOMINAL.clear()
-        _RESULTS.clear()
-        _LIDAR.clear()
-        _LOOKS.clear()
+    _NOMINAL.clear()
+    _RESULTS.clear()
+    _LIDAR.clear()
+    _LOOKS.clear()
 
 
 # =========================================================================== the optimiser

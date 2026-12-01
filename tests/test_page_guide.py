@@ -61,6 +61,7 @@ def _win(pages=None, **ctx):
 
 
 # ============================================================================================ the guide
+@pytest.mark.gui
 def test_every_page_has_a_guide_with_the_windows_label():
     from vantage.ui.assistant import PAGES
     ids = _page_ids()
@@ -104,6 +105,7 @@ def test_the_checks_say_what_is_missing_on_each_kind_of_project():
     assert PG.page_state('requirements', samples.tigor_sample_project())['missing'][0]['id'] == 'items'
 
 
+@pytest.mark.gui
 def test_page_state_is_cheap_jsonable_and_has_no_paths():
     p = _data_rig()
     ids = _page_ids()
@@ -316,7 +318,9 @@ def _fake_carla(tmp_path):
     return str(root)
 
 
-def test_every_page_in_the_window_its_targets_strip_and_header(app, win, monkeypatch, capsys):
+@pytest.mark.gui
+@pytest.mark.perf
+def test_every_page_in_the_window_its_targets_strip_and_header(app, win, monkeypatch, capsys, perf_factor):
     """Opens every page offscreen: every focus target the guide names is an attribute of the real page widget (a
     button with text), every estimate label exists; switching shows that page's items and its "On <page>:" line
     within the budget, with no exception anywhere."""
@@ -368,11 +372,12 @@ def test_every_page_in_the_window_its_targets_strip_and_header(app, win, monkeyp
         t0 = time.perf_counter()
         win.set_page(pid)
         while not panel.strip.purpose.text().startswith(f'On {PG.GUIDES[pid].label}:') and \
-                time.perf_counter() - t0 < 3:
+                time.perf_counter() - t0 < 3 * perf_factor:
             pump(app, 0.005)
-        assert (time.perf_counter() - t0) * 1000 < 400, pid
+        assert (time.perf_counter() - t0) * 1000 < 400 * perf_factor, pid
 
 
+@pytest.mark.gui
 def test_a_page_items_open_points_at_the_button_and_runs_nothing(app, win):
     win.show_assistant()
     panel = win.assistant_panel
@@ -388,6 +393,7 @@ def test_a_page_items_open_points_at_the_button_and_runs_nothing(app, win):
     assert win.store.undo.index() == n and win.store.revision == rev
 
 
+@pytest.mark.gui
 def test_the_models_context_carries_the_page_with_groq(app, win, monkeypatch):
     from fake_groq import FakeGroq
     from vantage.assistant import secrets as K

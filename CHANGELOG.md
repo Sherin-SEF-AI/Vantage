@@ -5,6 +5,343 @@ Versions follow [semantic versioning](https://semver.org). The top entry is what
 **Linux only since 2026-11-24.** Vantage is released for Linux (x86_64, and arm64 for NVIDIA Jetson). The Windows and
 macOS packages were withdrawn from every release; their code stays in the source but is no longer built or tested.
 
+## 0.11.0 — 2026-11-25
+
+A release from a review of the whole code base: security fixes, a common foundation under every study page, a faster
+and more exact occlusion engine, five new studies that ask harder questions of a rig (what it resolves, what it keeps
+at speed, what traffic hides), a compute model that is no longer one Jetson with eight ports, and a window that tells
+you what is out of date. The feature freeze of 0.10.0 ended with it.
+
+**What changes for you** (read this before upgrading)
+
+- **Published sample figures moved by a few 5 cm cells.** The body's outline on the ground grid is now exact; the old
+  one marked cells the body does not touch (19 of 2,808 on the sample). On the sample: ROI 34.46 → 34.51 m², blind
+  0.010 → 0.005 m², covered 99.97 → 99.99 %. `VANTAGE_OCCLUSION=painter` brings the old rasterisers back for
+  comparison.
+- **Plan approvals must be given once more.** An approval is now signed with a key of this machine and names the plan
+  and the project file; approvals from 0.10.0 show **Approve here** on the plan card and in the Plans window. A plan
+  approved before the project's first save, or in a project since moved, copied or saved under another name, asks once
+  more too. `vantage --run-plan` exits 10 for a plan approved elsewhere, for another project, or edited since.
+- **The MCP server reads and writes only inside allowed folders:** your home and the temporary folder by default, plus
+  the project's folder; `--root DIR` (repeatable) or `VANTAGE_MCP_ROOTS` replaces the default list. A path outside
+  them is refused, and so is an export, render or batch run whose default place lies outside them (give a path).
+  `read_requirements` reads documents only there too.
+- **The MCP server lists 95 of its 126 tools by default.** Plain study readers are read through
+  `get_studies(study=…)`; every old tool name still works when called; `--tools all` lists everything.
+- **MCP result shapes:** long lists are paged (`cursor`, `limit`, `total`, `next_cursor`); a result that is cut names
+  a `read_more` cursor; text that came from a file, a note or a colleague is wrapped as `<<<UNTRUSTED …>>>`.
+- **`run_batch` over MCP accepts only listed options**; anything that starts a process, a download or a server is
+  refused there, and so are a lab server, writing into your own record stores, and watchers (run those from the
+  command line or approve a plan in the window).
+- **The lab client sends its token only to the server it was issued for**, and refuses plain http to anything but
+  localhost unless `VANTAGE_LAB_ALLOW_HTTP=1`. In the app and Claude's lab tools `VANTAGE_LAB_TOKEN` needs
+  `VANTAGE_LAB_URL` beside it (the batch `--lab-*` options use it for the URL they are given).
+- **Project format 2.** Older files are migrated on reading; a file from a newer Vantage is refused with a clear
+  message. A hand-edited file with a wrong-shaped part, or text where a number belongs, is refused naming the field
+  (it used to fail with an internal error).
+- **The library's KITTI lens is the calibrated one** (4.33 / 4.59 mm with barrel distortion, 88° / 83° horizontal in
+  place of a 4 mm pinhole's 78°): a project using `kitti_4mm` or `kitti_4mm_mono` gets a wider field.
+- **A compute record whose port count is not 8** is laid out in deserializers of four (ports 9–12 are board C, where
+  they used to count on B).
+- **The Jetson camera config is not written for a project whose computer is not a Jetson** (x86 IPC, DRIVE AGX): the
+  export says why, and `--export` without `--formats` leaves it out.
+- **Importing KITTI's raw calibration** gives a rectilinear lens with KITTI's own plumb-bob terms, exactly, where it
+  was a Kannala–Brandt fit to 0.3 px.
+- **A polygon ROI is filled without Qt:** a cell whose centre lies within 1/128 of a cell of the polygon's outline can
+  differ from before.
+- **Study pages:** Run is disabled while a run is in progress; a failed run shows a red line with the error and Copy
+  in place of a message box; a study's own settings no longer re-run the coverage analysis.
+
+**Security**
+
+- Lab: the token is bound to its server's origin and never follows a redirect elsewhere; plain http is refused except
+  to localhost; files belong to the team that uploaded them, and knowing a file's SHA-256 is not enough to read or
+  reuse another team's file.
+- Lab server: HTTPS (`--cert`, `--key`), a request timeout (`--timeout`), a rate limit (`--rate-limit`, 429 with
+  Retry-After), size limits (413, 414), tokens that expire (`--days N`) and can be revoked.
+- `vantage diff path@REV` and the `diff_projects` tool refuse a revision that starts with `-`.
+- MCP: every path a tool takes is confined to the allowed folders (`--root`, `VANTAGE_MCP_ROOTS`); every tool states
+  what it does (reads, edits, runs, exports) by an explicit entry, and a test fails for a tool without one;
+  `run_batch` goes through an allow-list.
+- MCP: `vantage --mcp --read-only` offers and runs only tools that read. `--allow` and `--deny` choose among five
+  groups (read, simulate, edit, run, export); `--save-consent` stores the choice and `--show-consent` prints it, the
+  window enforces it for every client, and Preferences shows it as checkboxes. Clients are told when the list changes.
+- Plan approvals are signed (HMAC with a key of this machine) over the plan and its project; a copied, edited or
+  foreign record is not an approval.
+- Text from outside (notes, requirement documents, file names, lab comments, design-log entries, tool results, the
+  page state) reaches a model only as fenced data, and a forged fence terminator cannot close the fence. 29
+  prompt-injection cases run offline in the tests and as an opt-in benchmark category (`--category injection`).
+- `docs/security.md` describes the model and what it does not protect against; `SECURITY.md` says how to report.
+
+**New studies**
+
+- **Effective resolution** (Analysis ▸ Effective resolution; `--effective-resolution`, export `effective_resolution`,
+  tool `get_effective_resolution`): beside the pixel density on a target facing the camera, the density along and
+  across the ground and on a vertical surface, and what the lens and pixels resolve (MTF50 and MTF10 against Nyquist:
+  diffraction, pixel aperture, defocus, motion), every input marked datasheet or assumed. On the sample 100 % of the
+  ROI passes 3 px/cm facing the camera and 45 % along the ground.
+- **Motion and shutter** (Analysis ▸ Motion and shutter; `--motion`, export `motion_and_shutter`, tool
+  `get_motion_and_shutter`): motion blur per camera at a speed and yaw rate, the longest exposure and the top speed at
+  which each camera still meets the minimum density, and for rolling shutters the row times, the skew and the error of
+  an uncompensated lidar point. The page raises no findings until you set or confirm the speed and the exposure, and
+  marks the readout time as assumed until you enter your sensor's.
+- **Lidar scan patterns** (Analysis ▸ Lidar scan patterns; `--lidar-patterns`, export `lidar_scan_patterns`, tool
+  `get_lidar_scan_patterns`): a lidar model can describe its scan as data (per-channel azimuth offsets, a two-prism
+  rosette, a raster); the study reports points on a target against integration time, line gaps and field coverage
+  after N frames. Lidar and radar coverage, occupancy, the FMCW study, the simulated sweeps and the lidar–camera
+  calibration planner count such a lidar by its pattern. A pattern is attached to a lidar model on the page or with
+  `edit_project`; four generic patterns can be tried on a project's lidars (`--lidar-patterns-as`, "Try as"); they are
+  not products. Lidars without a description are unchanged.
+- **Traffic occlusion** (Analysis ▸ Traffic occlusion; `--traffic-occlusion`, export `traffic_occlusion`, tool
+  `get_traffic_occlusion`): five fixed traffic scenes (a car ahead, a truck alongside, a bus at a junction, parked
+  cars, stop-and-go) and your own neighbours stand around the car as occluders; per scene the ground and the range per
+  class that remain against the empty road, per camera and lidar; the picked scene's neighbours can be drawn in the 3D
+  view (View ▸ Overlays ▸ Traffic neighbours). On the sample, stop-and-go takes 74 % of the seen ground; a roof lidar
+  keeps 91 % of its ground beside a truck (the sample's Data rig variant). The page has the **By extent** switch too.
+- **Extent occlusion** (a **By extent** switch on Perception range, Risk-weighted coverage and Traffic occlusion, and
+  **Cameras: by extent** on Lidar and radar coverage; off by default; `--extent-occlusion`, tool
+  `get_object_visibility`): an object is hidden by its extent, not its centre: seen when at least half of it shows (an
+  assumed share), and its pixel height is the visible part's.
+- **Compute platforms and Compute and links** (Analysis ▸ Compute and links, and Choose the platform… in the Compute
+  inspector; `--compute-links`, `--compute-platform`, export `compute_links`, tool `get_compute_links`): the rig's
+  computer is data (deserializers, link type and rate, CSI-2 lanes, Ethernet, power, NVMe) from a library of seven
+  platforms or your own, and a project can hold several units. The camera limit, port checks, link budget, clock tree,
+  sync plan, cable routes and harness (to each sensor's own unit), power and recording budgets and the Jetson camera
+  config follow it. On the page you choose each unit's platform, add or remove units (one undo step each) and try a
+  platform without changing the project. Projects without a platform behave exactly as before.
+- **Lenses can carry OpenCV's radial and tangential terms** (`radtan`: k1, k2, p1, p2, k3), read wherever a camera is
+  projected or exported: the simulator rig and its ground truth, log replay, gradient refinement, the edge watchdog,
+  USD and NCore, Foxglove and Rerun, NAVSIM and the stack exports. Files of lenses without terms are unchanged.
+
+**The engine**
+
+- Occlusion cube maps are built with a depth buffer in numpy in place of QPainter's painter's order: about twice as
+  fast per map, with no global lock, so experiments and the optimiser run 2 to 3.5 times faster. Triangles that cross
+  are ordered correctly (the painter stored a farther surface in up to 0.5 % of a camera's texels).
+- An experiment's results no longer depend on the number of workers (a cube map built within a millimetre of a
+  position used to answer for it).
+- The coverage analysis runs without PyQt6.
+- One result cache and one registry of the 65 studies replace the private caches of 27 modules; the same seed gives
+  the same relit frames in every process (a salted `hash()` had made them differ run to run).
+
+**The window**
+
+- **Out-of-date results are marked.** Every study page shows a badge on a result that belongs to an earlier state of
+  the design ("For Data rig: run again") until it is run again; an undo back to that design clears it. All 57 pages
+  are on one base or its job manager; pages have Cancel, scroll in a small window in place of squeezing their widgets,
+  and drop a result that arrives after another project was opened.
+- **Studies dashboard** (Window ▸ Studies…, Ctrl+Shift+D): every study with its state for the design as it is, a
+  one-line summary, how long its last run took, and Open / Run / Cancel. Run out of date and Run all start what needs
+  nothing from you, two at a time; the rest say what they need. Opening it runs nothing.
+- **Job centre** (Window ▸ Jobs, Ctrl+Shift+J): running, queued and recent jobs with progress, the page that started
+  each, Cancel per job and Cancel all, and a failed job's error with Copy.
+- **Layout ▸ Compare variants ▸ Side by side:** two variants with their coverage maps at one scale, a difference map,
+  every metric with the difference and the better variant, camera pose differences, and the studies both have a result
+  for.
+- **Compact layout** for small screens (automatic when the window is smaller than 1280 × 720; View ▸ Compact layout).
+- **First-run tour:** six steps, skippable, never blocks the window; Help ▸ Show the tour.
+- **Preferences ▸ Claude (MCP):** a read-only switch and a box per tool group, with what is in force.
+- **Assistant:** a cost ledger of every paid API call (tokens and estimated cost per model, by UTC month), shown under
+  the conversation and by `vantage --assistant-ledger`; an optional monthly cap refuses further calls before they are
+  sent and warns at 80 %. Claude reads the same ledger over MCP (`assistant_spend`).
+
+**Fixed**
+
+- "wrapped C/C++ object of type QUndoStack has been deleted" when a window closes or is deleted.
+- The start window's list of recent projects failed with an error for every project file.
+- Vantage could not start on Python 3.10 and 3.11 (three modules used syntax that needs 3.12).
+- Results written into the wrong project: an installation check, a CARLA drive, a fleet-twin drive, a thermal sweep, a
+  board plan or a sample dataset that finished after another project was opened is now dropped or reported as the
+  earlier project's.
+- Closing the window, or deleting a page, while a background job was still running could crash Vantage: the job's
+  thread reported to an object being deleted at that moment. Jobs now report through one object that lives as long
+  as the application.
+- CARLA live rig: Stop live pressed while the rig is still starting, opening another project, or closing the page or
+  window now always stops the live server; it could be left running until the app quit.
+- Optimise placement: Stop stopped every running job of the window; a search that failed left the button on "Stop".
+- Lab: a publish never replaces a colleague's newer version silently (it stops, shows what was published since and
+  asks); the project list follows the server; a diff no longer lists cameras that did not change.
+- Perception range: picking another weather condition (back to Clear after night or fog) left the page on the old
+  condition's figures until Run.
+- Thermal cameras: "Add a thermal camera" placed the camera 28 mm ahead of the body; the thermal camera's bars sat
+  below the visible part of the range chart.
+- GNSS sky overlay and lidar points now show in rendered images, turntables and recordings.
+- Aerodynamics: Cd, frontal area and mass showed 0 where the model works them out; they show the figure used.
+- Foundation models: the page imported torch and transformers when it opened. Install guide: the coach read the API
+  key from the keyring when the page opened and every half second while running.
+- Imaging radar: empty panels on a rig without an array radar; the page now says what it needs and offers a try.
+- The nuScenes reference project's front camera sat 6 mm under the template's roof and saw nothing.
+- The Issues list's Ask and Show buttons could be drawn over each other; seam advice survived a variant switch; chart
+  axis labels overlapped on the event-camera and exposure pages; SOTIF names were cut off; trigger firmware, road and
+  body motion and several other pages squeezed their panes into each other in a short window.
+- Design agent: the camera limit was fixed at 8; it follows the compute platform.
+- Experiments: changing Workers marked a result out of date.
+- Map captions could print a blind area one thousandth off the metric beside it.
+- `requirements.json`'s inputs key changed between two identical runs (it hashed a memory address and the variants'
+  creation times).
+- Two lenses that differed only in their distortion terms could share cached rays (sample dataset, camera view,
+  relighting, thermal and vibration drift); a recording's scaled intrinsics dropped the terms.
+- A plan's result shown on its page (rig perception, foundation models, robust perception, risk coverage, design
+  agent, fleet twin) was marked out of date.
+- Failures that used to pass silently are logged, as warnings with the reason where a result is affected; the
+  assistant masks URL passwords even when the credentials module fails.
+
+**Validation**
+
+- 151 checks of 44 models (119 of 37 in 0.10.0), all passing; a full run takes about three minutes. New models: public
+  rigs (KITTI and nuScenes calibrations against the planner's own projection), effective resolution (seven checks, one
+  against OpenCV to a millionth of a pixel), motion and shutter, lidar scan patterns, extent occlusion, traffic
+  occlusion, compute links.
+- The technical reference has a method section for every model the suite checks (23 added).
+
+**For developers**
+
+- Tests are in tiers: `pytest -m "not slow and not gui and not subprocess"` runs about 2,600 of 3,700 tests in six
+  minutes; timing checks scale with `VANTAGE_PERF_FACTOR`. GitHub runs lint (ruff) and the fast tier on every push and
+  pull request, and the whole suite nightly.
+- `vantage/batch.py`, `vantage/sim/carla_bridge.py`, `vantage/ui/assistant.py`, `vantage/core/exporters.py` and
+  `vantage/assistant/copilot.py` (between 3,200 and 5,600 lines each) were split into parts by what changes together;
+  every name is still importable from the original module, and outputs, the command line and the order of the export
+  formats are unchanged.
+- `vantage.core` imports without the UI, the assistant, the MCP server or Qt (test-enforced).
+- `packaging/make_site.py` builds the website's guide from `docs/user-guide.md` and checks that the documents agree on
+  the facts they share; `docs/development.md` describes the page base, the study registry, the cache, the tiers and
+  the split modules.
+- CONTRIBUTING, SECURITY, a code of conduct, issue and pull-request templates, dependabot, pre-commit,
+  `constraints.txt`; dependencies carry upper bounds on the major version.
+
+**Limits of what is new**
+
+- The compute platforms' datasheet figures and several paper citations were entered without network access and are
+  marked where they are from memory or assumed; check them against your hardware's documents.
+- Effective resolution: no library lens has an off-axis MTF figure, so the field edge uses the centre MTF; defocus
+  rests on a focus distance derived from the stated focus range.
+- Motion and shutter: readout time and exposure default to the sync study's assumed values.
+- Lidar scan patterns: no vendor pattern is in the built-in library (figures could not be sourced offline); the ground
+  density map, occupancy and simulated scans use the pattern only where docs/lidar-scan-patterns.md says.
+- Traffic occlusion runs in clear weather on flat ground; a neighbour's shadow edge is placed to about half a texel of
+  the occlusion map (about 1.2 m at 20 m from a camera 2.5 m up).
+- The USD lens-distortion attribute names and the NCore OpenCV-pinhole coefficient layout were written without the
+  vendors' documents at hand; the terms are also written under `vantage:lens:radtan`.
+- The prompt-injection benchmark questions have not been run against a real model here (they cost API calls).
+- CI's parallel run (`pytest -n auto`) and Python 3.10 were checked by syntax only before the first push.
+
+**What it does**
+
+Place cameras (visible, thermal, event), lidars (time-of-flight and FMCW), radars (including 4D imaging), GNSS
+antennas and IMUs on the vehicle and the rig; prove what they record, through every study from coverage to timing,
+heat, vibration and perception in the loop; design the frame, brackets, trigger firmware and cleaning around them;
+calibrate and check them against recordings; hand the calibration to the data pipeline; drive the rig in CARLA with
+ground truth, faults, detection quality and campaigns; keep the project in git and share it through a lab server;
+and let the Copilot, or Claude over MCP, do the work with you, every change an undo step and every run your
+approval. Free software under the GNU General Public License,
+version 3 or later; the reference stitchers are Apache-2.0.
+
+**Downloads**
+
+| System | File | Needs |
+|---|---|---|
+| Linux x86_64 | `Vantage-0.11.0-linux-x86_64.tar.gz` | glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) |
+| Linux arm64 | `Vantage-0.11.0-linux-arm64.tar.gz` | glibc 2.35 or later: NVIDIA Jetson Orin with JetPack 6, Ubuntu 22.04 arm64 and newer |
+
+`SHA256SUMS.txt` lists each file's SHA-256. Every bundle carries its own Python and libraries and can check itself
+on your machine: `vantage --self-test` once installed. On a Jetson, GStreamer
+camera pipelines need `gst-launch-1.0` (JetPack installs it; else `sudo apt install gstreamer1.0-tools`).
+
+**Unsigned builds**
+
+The downloads are not code-signed; Linux asks nothing to approve: check the download against `SHA256SUMS.txt`.
+
+**Known limits**
+
+- **Not yet validated on a real fitted rig.** Every figure comes from models, simulation (CARLA) and synthetic
+  captures. The validation suite shows the models compute what their methods say against independent references; it
+  does not show that they match your vehicle. The as-built check and the drive-log check are ready for the first
+  recording of a fitted rig, which will tell how close the plan comes in practice.
+- Library figures are the makers' stated values (see the library's sources), not measurements of your units.
+- The drift indicator of the live rig health is an indicator, not a measurement: it misses a rotation along a body
+  edge (a mirror camera's yaw) and featureless edges, and frame times are when frames reached Vantage, not sensor time.
+- STEP import needs the optional gmsh package, which the downloads do not include: run from source with
+  `pip install .[step]` for it.
+- The Linux arm64 bundle needs glibc 2.35 or later: JetPack 6 on a Jetson (Ubuntu 22.04), not JetPack 5 (Ubuntu
+  20.04; run from source there). It carries Qt 6.7 rather than 6.11, because PyQt6's later arm64 builds need Ubuntu
+  24.04; the whole test suite passes on both. The bundle was built and self-tested on GitHub's arm64 machines, not yet on
+  a Jetson; on a Jetson, OpenGL comes from NVIDIA's driver. Running from source on a Jetson AGX Orin with JetPack 7
+  was tested on the device ([docs/install.md](docs/install.md)).
+- Without OpenGL 2.1 the 3D view falls back to a slower software renderer.
+- ROS 2 bags: rosbag2's whole-file compression (`.mcap.zstd`) is not read (`ros2 bag decompress` first), nor XCDR2
+  messages.
+- The assistant sends what it reads of the design (figures, issues, the project brief) to the provider you choose
+  (Groq or Anthropic); it is off until you give it a key, and it proposes design changes for you to apply rather
+  than making them.
+- Since 0.2.0: the road surface is used by the coverage analysis and the road study; the optimiser, tolerance study,
+  perception range, stitched-objects study, installation check and critical targets still assume flat ground. The
+  material, weather, headlamp and cable figures are typical values with their sources stated, not measurements of your
+  vehicle, parts or units. The automation command runs with your own permissions, unsandboxed.
+- Since 0.3.0: CARLA's cameras need a GPU. CARLA's lidar has no reflectivity and its radar no cross-section.
+- Since 0.4.0:
+  - CARLA renders a fisheye's views one after another: all six live fisheyes reach about 2.8 fps. One camera at a small
+    size keeps real time.
+  - **CARLA's car is not your vehicle's body.** The as-built check cannot judge mounts on a CARLA drive. The cameras
+    share a small common pitch of −0.04 to −0.10° there.
+  - **CARLA's lidar and radar ignore weather.**
+  - **Ground truth at full image size** exceeds the render budget, so use image scale 0.5.
+  - **The fog calibration** covers one town and CARLA 0.9.16.
+  - **Detector:** YOLOX sees fisheye images as they are; pinhole views cut from them find more cars.
+- Since 0.5.0:
+  - Groq's prices are not bundled: a Groq conversation shows a cost only once you enter Groq's prices in Preferences.
+  - An estimate is an estimate: CARLA minutes come from this machine's earlier drives (the development machine's
+    figures before the first one), the disk from the sample dataset's estimator for the same rig with the ground truth
+    as uncompressed PNG (an upper bound).
+  - In batch mode a CARLA step needs a server already running (`--run-plan` never starts one), and a live-rig step with
+    no duration watches until 5 s after its last fault (10 s without faults).
+  - Claude's effort changes between a planning turn and a question; Anthropic documents that a change of the top-level
+    effort invalidates the prompt cache of the conversation's messages, so such a turn reads fewer cached tokens.
+  - Tested against Groq's real API in a recorded session and against a local stand-in of Anthropic's API: the first
+    real Claude request (its betas, strict tools and streamed tool input) has not been made in development.
+- New in 0.6.0:
+  - The pitch suggestion for a selected camera tries only ±2° and ±4° of pitch, and only while the assistant panel is
+    open.
+  - Whether the last CARLA drive was checked or scored is known for the current session only, and the CARLA server's
+    state only once the CARLA page has been opened.
+  - The perception-range and requirements recommendations use those pages' last results; they do not run the studies.
+- New in 0.7.0:
+  - **Gradient refinement and log replay need PyTorch**, which the downloads leave out: they say so when started. Run
+    Vantage from source with `pip install torch` for them; log replay is practical only on an NVIDIA GPU with CUDA.
+  - **Log replay** compares rigs on re-rendered images, not real ones. It scores only what the lidar rebuilt, so its
+    absolute recall reads higher than real frames give; traffic lights are mostly not rebuilt and are not assessed; a
+    narrower lens cannot be credited with detail the recording never held.
+  - **Online self-calibration** uses depth edges by default; its outline and ground factors are off because they gave
+    false readings on CARLA drives. It has been checked on CARLA drives only.
+  - **SUMO traffic** needs SUMO (`eclipse-sumo`) in the Python that runs the CARLA bridge. The road networks CARLA ships
+    for Town01, Town04 and Town05 have no traffic lights (choose *generate*); SUMO's pedestrians are not synchronised.
+    CARLA's radar gives every point of a vehicle the vehicle's own velocity, so a turning vehicle's yaw rate is not in
+    its radial velocities.
+  - The clock-tree, exposure and thermal-vibration figures are typical values with their sources, not measurements of
+    your units.
+  - A busy camera frame with no calibration board takes up to about 1.5 s to reject in the lidar–camera board
+    search (about 2 s in the lens calibration's).
+- New in 0.7.1:
+  - Saved projects whose sensor mast passes through a roof rack are not changed on load; move the mast, or remove
+    and re-add it, to stand it on the rack.
+  - The C++ bird's-eye stitcher still clips exposure gains to 0.4–2.5 without saying so.
+- New in 0.8.0:
+  - The Claude Code terminal needs a pseudo-terminal: Linux and macOS (Windows runs the MCP server, not the
+    terminal panel). From source it needs the optional `pyte` package (`sudo apt install python3-pyte` or
+    `pip install pyte`); the Linux downloads include it.
+  - Claude Code itself is not part of Vantage: install it and sign in with your Claude account. Claude's answers
+    and changes can be wrong; each change is an undo step, and runs still need your approval.
+  - Tested with Claude Code 2.1. The terminal covers what Claude Code, shells and common tools use; other
+    full-screen programs may draw imperfectly.
+  - A conversation continued from the history carries a summary of the old one, not the old conversation itself.
+- The validation suite checks the models on the cases it builds against independent references; it does not
+  replace measuring a fitted rig.
+- New in 0.9.0: the limits of perception in the loop and of the library and the bridges are in the 0.9.0 entry
+  below.
+- New in 0.10.0: the limits of the new sensors, hardware and lab are in the 0.10.0 entry below.
+
+- New in 0.11.0: the limits of what is new are in their own section above.
+
 ## 0.10.0 — 2026-11-14
 
 A large release, and the last before a feature freeze: the next releases fix, harden and validate what exists. New

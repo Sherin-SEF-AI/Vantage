@@ -777,6 +777,7 @@ def _until(app, cond, timeout=120):
     return cond()
 
 
+@pytest.mark.gui
 def test_page_preview_settings_generate_and_cancel(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

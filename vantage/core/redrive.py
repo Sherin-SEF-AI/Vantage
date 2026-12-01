@@ -1990,7 +1990,9 @@ def _write_export(p, v, drive, scene, ev, calib, sst, ssr, st, plan, scale, ts, 
                              'lens': {'model': 'lens', 'projection': intr.projection, 'f_px': float(intr.f_px),
                                       'kb': [float(x) for x in intr.kb], 'cx': float(intr.cx), 'cy': float(intr.cy),
                                       'aspect': float(intr.aspect), 'max_theta_deg': math.degrees(intr.max_theta),
-                                      'sensor_size': [int(intr.width), int(intr.height)], 'image_size': [w, h]},
+                                      'sensor_size': [int(intr.width), int(intr.height)], 'image_size': [w, h],
+                                      # (k1 k2 p1 p2 k3 of a rectilinear lens that has them, as core.simrig writes)
+                                      **({'radtan': [float(x) for x in intr.radtan]} if intr.distorted else {})},
                              'readout_ms': round(spec.readout_s * 1000.0, 4),
                              'module': p.module_for(cam).name, 'lens_name': p.lens_for(cam).name})
         else:

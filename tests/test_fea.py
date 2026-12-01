@@ -87,6 +87,7 @@ def test_member_block_cantilever():
     assert M.sum() / 3 == pytest.approx(pr.kg_m * 0.6, rel=1e-6)
 
 
+@pytest.mark.slow
 def test_tied_post_and_plate_against_rayleigh():
     """A post with its top plate tied on, fixed at its foot: the FE frequency sits just under Rayleigh's upper bound
     (a tie that locked the plate's rotation would double the stiffness)."""
@@ -123,6 +124,7 @@ def frame_res():
     return p, FE.run(p, settings=FE.FEASettings(mesh_mm=60, plate_cells_mm=40, modes=6), wind=wind)
 
 
+@pytest.mark.slow
 def test_frame_modes(frame_res):
     p, r = frame_res
     f = [m['f_hz'] for m in r.modes]
@@ -137,6 +139,7 @@ def test_frame_modes(frame_res):
     assert len(r.stats['ties']) == 8 and all(t['nodes'] > 0 for t in r.stats['ties'])
 
 
+@pytest.mark.slow
 def test_frame_road_jitter_beside_beam(frame_res):
     p, r = frame_res
     d = next(x for x in r.devices if x['tag'] == 'L1')
@@ -145,6 +148,7 @@ def test_frame_road_jitter_beside_beam(frame_res):
     assert r.beams and r.beams[0]['beam_f1_hz'] > 0
 
 
+@pytest.mark.slow
 def test_frame_wind_case(frame_res):
     p, r = frame_res
     w = r.wind['devices']['L1']
@@ -153,6 +157,7 @@ def test_frame_wind_case(frame_res):
     assert w['move_mm'][0] < 0 and w['move_mm'][1] < 0
 
 
+@pytest.mark.slow
 def test_static_load_linear(frame_res):
     p, r = frame_res
     fr = FR.synthesise(p)
@@ -163,6 +168,7 @@ def test_static_load_linear(frame_res):
     assert b['move_mm'][0] == pytest.approx(2 * a['move_mm'][0], rel=1e-6) and a['move_mm'][0] > 0
 
 
+@pytest.mark.slow
 def test_outputs(frame_res, tmp_path):
     p, r = frame_res
     paths = FE.export(r, p, str(tmp_path))
@@ -185,6 +191,7 @@ def test_cancel_and_empty():
     assert r.modes == [] and r.findings[0]['kind'] == 'empty'
 
 
+@pytest.mark.slow
 def test_spring_feet_lower_the_modes():
     p = scene()
     fr = FR.synthesise(p)
@@ -213,6 +220,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page(app, win, tmp_path):
     from vantage.core.rig import apply_fit, fit_plan
     from vantage.ui.workspaces.fea_ws import FEAPage

@@ -1,25 +1,23 @@
 """Analysis ▸ GNSS and IMU: the sky each GNSS antenna sees (a polar plot per antenna, what blocks it, the expected
 satellites, near-field multipath), the dual-antenna heading baseline, the lever arms from the IMU to every antenna and
 sensor in both frames, and the pose error budget: how well each sensor's world pose will be known. Computed again after
-every edit while the page shows (each antenna's sky is cached, so most edits cost nothing); a slow first run goes to a
-worker thread."""
+every edit while the page shows (each antenna's sky is cached, so most edits cost nothing: ui.pagebase.SyncPage works
+them out on the spot); a slow first run, or one for a new body, goes to a worker through the window's job manager."""
 from __future__ import annotations
 
 import math
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QScrollArea, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                             QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QScrollArea,
+                             QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import gnss as G
 from .. import icons
 from ..gnssview import SkyPlot, blocker_color
+from ..pagebase import PageBase, SyncPage, Section as S
 from ..theme import THEME, STATUS, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, StatusLine, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, StatusLine, ToggleSwitch, button, label
 from .recording_ws import Tile
 
 QUICK_S = 0.15                       # a study expected to take longer runs on a worker thread
@@ -136,65 +134,53 @@ def _geo_key(p):
             tuple(x.role for x in m.parts) if m is not None else ())
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
+class GnssPage(SyncPage):
+    title = 'GNSS and IMU'
+    subtitle = 'sky, heading, lever arms'
+    blurb = ('What sky each GNSS antenna sees past the body, the rig and the other sensors, the dual-antenna heading '
+             'baseline, the lever arms the INS needs, and how well each sensor\'s world pose will be known. Azimuths '
+             'counter-clockwise from forward.')
+    # the antennas, IMUs and everything that can stand in their sky (the body, the rig, the other sensors and the
+    # cameras with their modules' sizes); the settings are added by the base
+    depends = {S.VARIANT, S.VEHICLE, S.RIG, S.LIBRARY}
+    study_id = 'gnss'
+    job_title = 'GNSS and IMU'
+    export_tip = ('The sky views, baseline, lever arms, error budget and findings as JSON, the INS lever arms as text '
+                  'and the sky plots as PNG')
+    export_caption = 'Export the GNSS and IMU study into'
+    exported_text = 'Exported the GNSS and IMU study to {folder}'
+    side_min_width = 290
+    split_sizes = (310, 1290)
 
-
-class GnssPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: G.GnssResult | None = None
+    def init_state(self):
         self.sel_uid = None                 # the antenna picked on the page
-        self.busy = False
-        self._dirty = True
-        self._pending = False
-        self._gen = 0
         self._estimate = None               # seconds an uncached run took last time
         self._geo = None                    # the vehicle body that run was made for
         self._eng = None
-        self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+        self.fields = {}
+        self.combos = {}
+        self.plots: list[SkyPlot] = []
+        self.findings: list[StatusLine] = []
+        self.listen(self.ctx.store.selection_changed, self._on_selection)
+
+    @property
+    def _dirty(self) -> bool:
+        """Nothing worked out yet, or what is held is older than the project (worked out when the page shows)."""
+        return self.result is None or self.is_stale()
+
+    # ------------------------------------------------------------------ layout
+    def build_main(self):
         self.stack = QStackedWidget()
         self.stack.addWidget(self._content())
         self.stack.addWidget(self._empty())
-        split.addWidget(self.stack)
-        split.setSizes([310, 1290])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        ctx.store.selection_changed.connect(self._on_selection)
-        THEME.changed.connect(self._on_theme)
-        self._sync_fields()
+        return self.stack
 
-    # ------------------------------------------------------------------ layout
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
         w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('GNSS and IMU'))
-        top.addStretch(1)
-        top.addWidget(label('sky, heading, lever arms', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('What sky each GNSS antenna sees past the body, the rig and the other sensors, the '
-                           'dual-antenna heading baseline, the lever arms the INS needs, and how well each sensor\'s '
-                           'world pose will be known. Azimuths counter-clockwise from forward.', muted=True, small=True,
-                           wrap=True))
-        self.fields = {}
-        self.combos = {}
         group = grid = None
         for g, key, text, unit, dec, step, tip in FIELDS:
             if g != group:
@@ -229,26 +215,12 @@ class GnssPage(QWidget):
         ll.addLayout(grid)
         self.inputs = label('', muted=True, small=True, wrap=True)
         ll.addWidget(self.inputs)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         b_def = self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default GNSS and IMU settings')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export',
-                               'The sky views, baseline, lever arms, error budget and findings as JSON, the INS lever '
-                               'arms as text and the sky plots as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(290)
-        return sc
+        row.addWidget(b_def)
 
     def _heading_group(self, ll):
         ll.addSpacing(6)
@@ -280,6 +252,7 @@ class GnssPage(QWidget):
     def _content(self):
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
+        split.setChildrenCollapsible(False)
         # ---------------- centre: tiles, sky plots, antennas, the picked antenna's blocked sectors
         cw = QWidget()
         cw.setObjectName('panel')
@@ -305,7 +278,6 @@ class GnssPage(QWidget):
         self.plots_lay = QHBoxLayout(self.plots_host)
         self.plots_lay.setContentsMargins(0, 0, 0, 0)
         self.plots_lay.setSpacing(8)
-        self.plots: list[SkyPlot] = []
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -325,11 +297,15 @@ class GnssPage(QWidget):
         cl.addWidget(self.sec_head)
         self.secs = _table(SEC_COLS)
         self.secs.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.secs.setMinimumHeight(3 * ROW_H)
         cl.addWidget(self.secs, 1)
+        cw.setMinimumWidth(420)                 # narrower than this the page scrolls: the tiles are never squeezed
         split.addWidget(cw)
         # ---------------- right: baseline, lever arms, the error budget, findings
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
+        right.setChildrenCollapsible(False)
+        right.setMinimumWidth(360)
         rw = QWidget()
         rw.setObjectName('panel')
         rl = QVBoxLayout(rw)
@@ -343,12 +319,14 @@ class GnssPage(QWidget):
         rl.addWidget(self.lever_head)
         self.levers = _table(LEVER_COLS)
         self.levers.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.levers.setMinimumHeight(4 * ROW_H)
         rl.addWidget(self.levers, 1)
         rl.addWidget(label('Pose error budget', bold=True))
         self.budget_note = label('', muted=True, small=True, wrap=True)
         rl.addWidget(self.budget_note)
         self.budget = _table(BUDGET_COLS)
         self.budget.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.budget.setMinimumHeight(4 * ROW_H)
         rl.addWidget(self.budget, 1)
         right.addWidget(rw)
         fw = QWidget()
@@ -366,7 +344,7 @@ class GnssPage(QWidget):
         fsc.setWidgetResizable(True)
         fsc.setWidget(self.find_host)
         fl.addWidget(fsc, 1)
-        self.findings: list[StatusLine] = []
+        fw.setMinimumHeight(90)
         right.addWidget(fw)
         right.setSizes([620, 260])
         split.addWidget(right)
@@ -384,9 +362,9 @@ class GnssPage(QWidget):
         row = QHBoxLayout()
         row.addStretch(1)
         self.b_add_gnss = button('Add GNSS antenna', None, 'sensor', 'A GNSS antenna on the roof')
-        self.b_add_gnss.clicked.connect(lambda: self._add('gnss'))
+        self.b_add_gnss.clicked.connect(self._add_gnss)
         self.b_add_imu = button('Add IMU', None, 'sensor', 'A dual-antenna GNSS/INS above the rear axle')
-        self.b_add_imu.clicked.connect(lambda: self._add('imu'))
+        self.b_add_imu.clicked.connect(self._add_imu)
         row.addWidget(self.b_add_gnss)
         row.addWidget(self.b_add_imu)
         row.addStretch(1)
@@ -397,6 +375,12 @@ class GnssPage(QWidget):
     def _add(self, kind):
         from ..sensorview import add_sensor
         add_sensor(self.ctx, kind)
+
+    def _add_gnss(self, *_):
+        self._add('gnss')
+
+    def _add_imu(self, *_):
+        self._add('imu')
 
     # ------------------------------------------------------------------ settings
     @property
@@ -415,10 +399,7 @@ class GnssPage(QWidget):
             self._sync_fields()                # a clamped value: show what is stored
             return False
 
-        def fn(p):
-            p.analysis.gnss = new
-        self.ctx.store.edit('analysis', fn, f'GNSS and IMU · {text}')
-        return True
+        return self.edit_settings(new, f'GNSS and IMU · {text}')
 
     def _commit(self, key, value, text):
         if key == 'mask_deg':
@@ -427,12 +408,13 @@ class GnssPage(QWidget):
 
     def _defaults(self):
         if self.ctx.store.project.analysis.gnss:
-            def fn(p):
-                p.analysis.gnss = {}
-            self.ctx.store.edit('analysis', fn, 'GNSS and IMU · defaults')
+            self.edit_settings({}, 'GNSS and IMU · defaults')
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             st = self.settings.to_dict()
             for key, f in self.fields.items():
@@ -456,7 +438,7 @@ class GnssPage(QWidget):
                 cb.setCurrentIndex(max(i, 0))
                 cb.blockSignals(False)
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ state
     def _engine(self):
@@ -464,76 +446,13 @@ class GnssPage(QWidget):
             self._eng = self.ctx.analysis.engine.share()
         return self._eng
 
-    def _on_change(self, *_):
-        if self.isVisible():
-            self.refresh()
-        else:
-            self._dirty = True                 # computed when the page shows again
+    def engine_for(self, snapshot):
+        return self._engine()                  # one share kept: the body it simplified is reused by every run
 
-    def _on_replaced(self, *_):
-        self._gen += 1                         # a run still going is for the old project
-        self.busy = False
-        self.result = None
-        self.sel_uid = None
-        self._estimate = self._geo = None
-        self._on_change()
-
-    def _on_theme(self, *_):
-        if self.result is not None:
-            self._show(self.result)
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
-
-    def activate(self):
-        if self._dirty:
-            self.refresh()
-
-    def refresh(self):
-        """Compute the study for the project as it is now: at once when it is quick, else on a worker thread."""
-        p = self.ctx.store.project
-        self._dirty = False
-        self._sync_fields()
-        if not G.has_inputs(p):
-            self._gen += 1
-            self.busy = False
-            self.result = None
-            self.stack.setCurrentIndex(1)
-            self.status.setText(EMPTY)
-            self.b_export.setEnabled(False)
-            return
-        self.stack.setCurrentIndex(0)
-        if self._estimate is not None and self._estimate < QUICK_S and self._geo == _geo_key(p):
-            self._gen += 1
-            self.busy = False
-            res = G.run(p, self._engine())
-            self._learn(res, _geo_key(p))
-            self._show(res)
-            return
-        if self.busy:
-            self._pending = True               # run again with the latest edits when this run ends
-            return
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self._pending = False
-        self.status.setText('Tracing the antennas\' sky…')
-        snap, eng, geo = p.snapshot(), self._engine(), _geo_key(p)
-
-        def work():
-            try:
-                res = G.run(snap, eng, cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, (p, geo, res))
-            except RuntimeError:               # the page went while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=work, daemon=True).start()
+    def _quick(self, p) -> bool:
+        """A run for this body is expected to take no time worth a thread (every sky comes from the cache, or is
+        traced in milliseconds)."""
+        return self._estimate is not None and self._estimate < QUICK_S and self._geo == _geo_key(p)
 
     def _learn(self, res, geo):
         """How long a run that misses the sky cache takes, and the vehicle body it was made for (a new body is
@@ -542,27 +461,73 @@ class GnssPage(QWidget):
             self._estimate = sum(a.ms for a in res.antennas) / 1000.0 + 0.01
             self._geo = geo
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        p, geo, res = out
-        if res is None or p is not self.ctx.store.project:
-            return
-        self._learn(res, geo)
-        if self._pending or not self.isVisible():
-            self._pending = False
-            self._on_change()                  # edits arrived while it ran: once more with them
-            if not self.isVisible():
-                self._show(res)
-            return
-        self._show(res)
+    def _forget(self):
+        """Hold nothing: the variant has no antenna and no IMU any more, so there is no study to show (the base
+        keeps a result until the project is replaced; this is the one other case)."""
+        if self.busy:
+            self.cancel()
+        self._gen += 1
+        self.result, self._result_key, self._result_for = None, None, ('', '')
+        self.status_text = ''
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
+    def _on_maybe_stale(self):
+        super()._on_maybe_stale()
+        self.refresh_status()                  # an undo back to the design of what is held: the mark goes
+
+    def _project_replaced(self, *_):
+        self.sel_uid = None
+        self._estimate = self._geo = None
+        super()._project_replaced()
+
+    def refresh(self):
+        """Draw what is held; work it out first when nothing is held and the page shows (never while hidden: a first
+        run traces every antenna's sky)."""
+        if self.result is None and not self.isVisible():
+            PageBase.refresh(self)
             return
-        self.busy = False
-        self.status.setText('Failed: ' + msg.splitlines()[0])
+        super().refresh()
+
+    def run(self, quiet=True) -> bool:
+        """The study for the project as it is now: on the spot when it is quick, else on a worker."""
+        if self._shut:
+            return False
+        p = self.ctx.store.project
+        if not G.has_inputs(p):
+            self._forget()
+            PageBase.refresh(self)
+            return False
+        if self._quick(p):
+            if self.busy:
+                self.cancel()
+            return super().run(quiet)
+        if self.busy and self._running_key == self.current_key():
+            return True                        # this very design is being traced already
+        return PageBase.run(self, quiet)
+
+    def running_text(self, snapshot):
+        return 'Tracing the antennas\' sky…'
+
+    def compute(self, project, engine, progress, cancel):
+        return G.run(project, engine, cancel=cancel)
+
+    def on_current(self, res):
+        self._learn(res, _geo_key(self.ctx.store.project))
+
+    def describe(self, res):
+        bad = sum(f['severity'] in G.ISSUE_SEVERITIES for f in res.findings)
+        n_a, n_i = len(res.antennas), len(res.imus)
+        return (f'{res.variant}: {n_a} antenna{"s" * (n_a != 1)}, {n_i} IMU{"s" * (n_i != 1)} · '
+                + ('every check passes' if not bad else f'{bad} finding{"s" * (bad != 1)} to look at'))
+
+    def refresh_status(self):
+        if G.has_inputs(self.ctx.store.project):
+            super().refresh_status()
+            return
+        held, self.status_text = self.status_text, EMPTY        # nothing to study: say how to add it
+        try:
+            super().refresh_status()
+        finally:
+            self.status_text = held
 
     # ------------------------------------------------------------------ picking an antenna
     def pick(self, uid, select=True):
@@ -596,10 +561,12 @@ class GnssPage(QWidget):
             self.pick(sel[1], select=False)
 
     # ------------------------------------------------------------------ showing a result
-    def _show(self, res: G.GnssResult):
-        self.result = res
-        self._sync_fields()
-        self.b_export.setEnabled(True)
+    def show_result(self, res):
+        if res is None:
+            self.stack.setCurrentIndex(0 if G.has_inputs(self.ctx.store.project) else 1)
+            return
+        self.stack.setCurrentIndex(0)
+        self._sync_fields()                    # the lists say which IMU and antennas "Auto" picked
         if self.sel_uid is None or not any(a.uid == self.sel_uid for a in res.antennas):
             self.sel_uid = res.antennas[0].uid if res.antennas else None
         self._fill_tiles()
@@ -610,10 +577,6 @@ class GnssPage(QWidget):
         self._fill_levers()
         self._fill_budget()
         self._fill_findings()
-        bad = sum(f['severity'] in G.ISSUE_SEVERITIES for f in res.findings)
-        n_a, n_i = len(res.antennas), len(res.imus)
-        self.status.setText(f'{res.variant}: {n_a} antenna{"s" * (n_a != 1)}, {n_i} IMU{"s" * (n_i != 1)} · '
-                            + ('every check passes' if not bad else f'{bad} finding{"s" * (bad != 1)} to look at'))
 
     def _fill_tiles(self):
         res = self.result
@@ -818,15 +781,6 @@ class GnssPage(QWidget):
             self.findings.append(w)
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the GNSS and IMU study into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(G.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the GNSS and IMU study to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(G.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

@@ -152,8 +152,15 @@ def source_of(project, cam, st: EdgeSettings) -> tuple[str, str]:
     if s and not s.startswith('synthetic'):
         return s, 'live view'
     if getattr(cam, 'port', 0):
+        from . import platforms
         from .capture import default_spec
-        return default_spec(int(cam.port)), f'GMSL port {cam.port}'
+        # the device counts from 0 on the camera's own compute unit; the link is that deserializer's
+        lay = platforms.layout(project)
+        b = lay.board_of(cam.port)
+        where = f'{platforms.family(b.link) if b is not None else "GMSL"} port {cam.port}'
+        if b is not None and len(lay.units) > 1:
+            where += f' on {b.unit_name}'
+        return default_spec(int(cam.port), project), where
     return '', 'none'
 
 

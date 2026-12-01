@@ -114,6 +114,11 @@ With a Claude key (Preferences ▸ Assistant), Claude comments when:
 
 It comments at most every 20 s, and also answers questions.
 
+The key is not looked for when the page opens: nothing reads it (from the system keyring, where it is kept) until you
+ask the coach a question. Until then the coach is silent, with **On events** ticked or not, and the line under the
+conversation says "its key is read when you first ask". From your first question on it comments on events as above;
+if the key is missing, or the request is refused, it says so and stays quiet until you ask again.
+
 What it sees and does:
 - It reads the guide's state, and can look at a camera's current frame, sent as a JPEG at most 1024 px wide. That is
   for what the numbers cannot tell: glare, a covered lens, a bent or misplaced board.

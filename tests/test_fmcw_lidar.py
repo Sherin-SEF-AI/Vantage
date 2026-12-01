@@ -447,6 +447,7 @@ def test_empty_variant_and_cancel():
 
 
 # =========================================================================== the page
+@pytest.mark.gui
 def test_page(app, win, tmp_path, drive):  # noqa: F811
     from vantage.ui.workspaces.fmcw_ws import FmcwPage, cloud_colours
     store = win.ctx.store

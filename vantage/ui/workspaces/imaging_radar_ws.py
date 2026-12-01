@@ -6,24 +6,27 @@ zone model beside it.
 Left: the radar shown, the model it is evaluated as (a what-if that leaves the project alone, or a real swap you can
 undo), the taper, the road, the cavity and the link budget. Centre: tiles, the cuts, the beam map, the range chart, the
 virtual array and the lobe. Right: every radar in a table, the ghosts, the advice and the findings. The study takes
-about a second per imaging radar: it runs in a background thread after every edit while the page shows."""
+about a second per imaging radar: it runs in the background after every edit while the page shows
+(ui.pagebase.PageBase: the shell, the run, the out-of-date badge).
+
+When the page has nothing to draw it says what it needs, with one click to try it: a variant without a radar offers
+the project's variant that has some; radars that are zone models (no stated array, so no beam to draw) offer to be
+evaluated as an imaging radar of the library, a what-if that leaves the rig alone."""
 from __future__ import annotations
 
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                             QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QScrollArea,
+                             QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import imaging_radar as IR
 from ..charts import ChartBase, nice_ticks
+from ..pagebase import PageBase, Section as S, study
 from ..theme import SEQ, STATUS, THEME, mono, sans
-from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, StatusLine, button, label
 from .recording_ws import Tile
 
 AUTO_DELAY_MS = 400
@@ -42,12 +45,6 @@ FIELDS = (('taylor_sll_db', 'Taylor sidelobes', 0, 'dB', 1.0,
 FIELD_LABEL = {k: t for k, t, *_ in FIELDS}
 FIELD_LABEL.update(window='taper', road='road', polarisation='polarisation', swap_model='evaluated as')
 CLASS_COLORS = ('#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#9085e9')
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
 
 
 def _fin(v) -> bool:
@@ -95,7 +92,7 @@ class CutChart(ChartBase):
         if self.deg is None:
             p.setPen(THEME.color('muted'))
             p.setFont(sans(11))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, 'No array: a zone model states none.')
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, getattr(self, 'no_data', NO_ARRAY))
             p.end()
             return
         p.setFont(mono(10))
@@ -196,7 +193,7 @@ class BeamMap(QWidget):
         if self.img is None:
             p.setFont(sans(11))
             p.setPen(THEME.color('muted'))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, 'No array: a zone model states none.')
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, getattr(self, 'no_data', NO_ARRAY))
             p.end()
             return
         p.drawImage(r, self.img)
@@ -341,7 +338,7 @@ class ArrayChart(ChartBase):
         if b is None:
             p.setFont(sans(11))
             p.setPen(THEME.color('muted'))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, 'No array: a zone model states none.')
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, getattr(self, 'no_data', NO_ARRAY))
             p.end()
             return
         V = np.asarray(b['virtual'], float)
@@ -421,7 +418,7 @@ class LobeView(QWidget):
             p.setFont(sans(11))
             p.setPen(THEME.color('muted'))
             p.drawText(QRectF(0, 20, self.width(), self.height() - 20), Qt.AlignmentFlag.AlignCenter,
-                       'No array: a zone model states none.')
+                       getattr(self, 'no_data', NO_ARRAY))
             p.end()
             return
         cy, sy = math.cos(math.radians(self.yaw)), math.sin(math.radians(self.yaw))
@@ -468,63 +465,102 @@ def _table(cols):
     return t
 
 
+NO_ARRAY = 'No array: a zone model states none.'
+NO_RADAR = 'No radar to show.'
 RADAR_COLS = ('Radar', 'Model', 'Mount', 'Resolution', 'PSL', 'Car', 'Pedestrian', 'Cyclist', 'Ghosts')
 GHOST_COLS = ('Kind', 'Target', 'Ghost', 'Offset', 'Δ range', 'Level', 'Seen')
+TRY_MODELS = ('conti_ars548_rdi_mimo', 'arbe_phoenix')      # the imaging radars offered first for a what-if
+NAME_CHARS = 30                                             # a variant's name on the notice's button, at most
 
 
-class ImagingRadarPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: IR.ImagingRadarResult | None = None
-        self.busy = False
-        self.stale = False
-        self._gen = 0
-        self._for = None
-        self._syncing = False
+def _short(name) -> str:
+    return name if len(name) <= NAME_CHARS else name[:NAME_CHARS - 1].rstrip() + '…'
+
+
+def imaging_models(project) -> list:
+    """The library's radars that have an array to evaluate: [(model id, 'Vendor Name')], the ones worth trying
+    first in front."""
+    rows = [(m.id, f'{m.vendor} {m.name}') for m in project.sensor_models.values()
+            if m.kind == 'radar' and (m.ranging == 'mimo' or m.id in IR.ZONE_TO_ARRAY)]
+    first = {k: i for i, k in enumerate(TRY_MODELS)}
+    return sorted(rows, key=lambda r: first.get(r[0], len(first)))
+
+
+def what_it_needs(project, result) -> dict | None:
+    """Why the page has nothing (or no beam) to draw for this result, and the one step that gives it something:
+    {'text', 'button', 'variant' (uid to switch to, or ''), 'model' (id to evaluate every radar as, or '')}; None
+    when every panel has its figures."""
+    if result is None:
+        return None
+    models = imaging_models(project)
+    name = models[0][1] if models else ''
+    if not result.radars:
+        other = next((v for v in project.variants if v.uid != project.active_uid and
+                      any(x.kind == 'radar' and x.visible for x in v.sensors)), None)
+        if other is None:
+            return {'text': f'{result.variant} has no visible radar, and no other variant of this project has one: '
+                            'the page studies the radars of the rig. Add a radar to the variant (Rig ▸ Sensors)'
+                            + (f', for example the {name}, an imaging radar with a stated array' if name else '')
+                            + ', and the page fills in by itself.', 'button': '', 'variant': '', 'model': ''}
+        zone = not any(project.sensor_models.get(x.model_id) is not None and
+                       (project.sensor_models[x.model_id].ranging == 'mimo' or x.model_id in IR.ZONE_TO_ARRAY)
+                       for x in other.sensors if x.kind == 'radar' and x.visible)
+        as_model = models[0][0] if zone and models and not IR.settings_of(project).swap_model else ''
+        return {'text': f'{result.variant} has no visible radar: the page studies the radars of the rig. '
+                        f'"{other.name}" has some' + (f'; they are zone models, so they are evaluated as the {name} '
+                                                      'to draw a beam (the rig is not changed)' if as_model else '')
+                        + '.', 'button': f'Try it on {_short(other.name)}', 'variant': other.uid,
+                'model': as_model}
+    if all(r['beam'] is None for r in result.radars) and models:
+        return {'text': 'These radars are zone models: their makers state fields and ranges but no antenna array, '
+                        'so there is no beam, sidelobe or array to draw (the ranges, the ghosts and the advice '
+                        f'are shown). Evaluate them as an imaging radar, for example the {name}, to see what its '
+                        'array would resolve here; the rig is not changed.',
+                'button': f'Evaluate as {name}', 'variant': '', 'model': models[0][0]}
+    return None
+
+
+class ImagingRadarPage(PageBase):
+    title = 'Imaging radar'
+    subtitle = 'MIMO array, ghosts, ground'
+    blurb = ('Every radar as a 4D imaging radar: what its virtual array resolves, what its sidelobes hide, how far '
+             'each class is detected over the road, and the ghosts the bumper cavity and the road make. Figures '
+             'marked assumed are not the maker\'s.')
+    # what core.imaging_radar.cache_key reads: the visible radars and their models, the body, the rig parts and the
+    # materials settings, beside its own
+    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, S.VEHICLE, S.RIG, study('materials')}
+    study_id = 'imaging_radar'
+    settings_key = 'imaging_radar'
+    auto_delay_ms = AUTO_DELAY_MS
+    run_tip = 'Run the study again now'
+    export_tip = 'Every radar\'s array, beam, ranges, ghosts and advice as JSON, CSV and PNG'
+    export_caption = 'Export the imaging radar study into'
+    exported_text = 'Exported the imaging radar study to {folder}'
+    stale_suffix = 'out of date'
+    side_min_width = 290
+    split_sizes = (290, 620, 456)
+
+    def init_state(self):
         self.current = ''                          # the uid of the radar shown
-        self.status_text = ''
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._centre())
-        split.addWidget(self._right())
-        split.setSizes([300, 760, 560])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(AUTO_DELAY_MS)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
-        ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._replaced)
-        THEME.changed.connect(lambda *_: self.refresh())
-        self._sync_fields()
-        self.refresh()
+        self.fields, self.tiles = {}, {}
+        self.findings: list[StatusLine] = []
+        self._need = None                          # what_it_needs() of the result shown
 
     # ------------------------------------------------------------------ layout
-    def _left(self):
-        w = QWidget()
-        w.setObjectName('panel')
-        ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
-        ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Imaging radar'))
-        top.addStretch(1)
-        top.addWidget(label('MIMO array, ghosts, ground', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Every radar as a 4D imaging radar: what its virtual array resolves, what its sidelobes '
-                           'hide, how far each class is detected over the road, and the ghosts the bumper cavity and '
-                           'the road make. Figures marked assumed are not the maker\'s.', muted=True, small=True,
-                           wrap=True))
+    def build_side(self, ll):
+        # what the page needs when it has nothing (or no beam) to draw, and one click to try it: in the side panel,
+        # which is never scrolled out of view sideways, above the controls the step sets
+        self.need_box = QWidget()
+        nb = QVBoxLayout(self.need_box)
+        nb.setContentsMargins(8, 2, 8, 6)
+        nb.setSpacing(6)
+        self.need = StatusLine('warning', '')
+        nb.addWidget(self.need)
+        self.b_try = button('Try it', 'primary', None, 'One undo step; Ctrl+Z takes it back')
+        self.b_try.clicked.connect(lambda: self.try_it())
+        nb.addWidget(self.b_try, 0, Qt.AlignmentFlag.AlignLeft)
+        self.need_box.hide()
+        ll.addWidget(self.need_box)
         sec = Section('Radar')
         self.c_radar = QComboBox()
         self.c_radar.setToolTip('The radar the charts show')
@@ -553,7 +589,6 @@ class ImagingRadarPage(QWidget):
         self.seg_window.setToolTip('The taper over the array: lower sidelobes for a wider beam')
         self.seg_window.changed.connect(lambda k: self.set_option('window', k))
         sec.blay.addWidget(self.seg_window)
-        self.fields = {}
         for key, text, dec, unit, step, tip in FIELDS[:2]:
             self._field(sec, key, text, dec, unit, step, tip)
         ll.addWidget(sec)
@@ -581,32 +616,14 @@ class ImagingRadarPage(QWidget):
         sec.blay.addWidget(label('Used for products whose maker states the chip\'s power and noise figure instead of '
                                  'a range (the AWR2944EVM).', muted=True, small=True, wrap=True))
         ll.addWidget(sec)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(4)
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+
+    def build_footer(self, row):
         b = self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default imaging radar settings')
         b.clicked.connect(self._defaults)
-        bl.addWidget(b)
-        self.b_run = button('Run', None, 'refresh', 'Run the study again now')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'Every radar\'s array, beam, ranges, ghosts and advice as '
-                                                           'JSON, CSV and PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        sc.setMinimumWidth(290)
-        return sc
+        row.addWidget(b)
+
+    def build_main(self):
+        return [self._centre(), self._right()]
 
     def _field(self, sec, key, text, dec, unit, step, tip):
         f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=100)
@@ -625,7 +642,6 @@ class ImagingRadarPage(QWidget):
         cl.addWidget(self.head)
         tiles = QHBoxLayout()
         tiles.setSpacing(8)
-        self.tiles = {}
         for key, caption, tip in (
                 ('res', 'Resolution', 'The −3 dB beamwidth in azimuth × elevation with the taper (the stated figure '
                                       'in the note)'),
@@ -653,10 +669,7 @@ class ImagingRadarPage(QWidget):
         for r_ in range(3):
             grid.setRowStretch(r_, 1)
         cl.addLayout(grid, 1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        return sc
+        return w                                    # (the base puts each pane in a scroll area)
 
     def _right(self):
         w = QWidget()
@@ -687,11 +700,7 @@ class ImagingRadarPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
         rl.addWidget(sc, 2)
-        self.findings: list[StatusLine] = []
-        outer = QScrollArea()
-        outer.setWidgetResizable(True)
-        outer.setWidget(w)
-        return outer
+        return w
 
     # ------------------------------------------------------------------ settings
     @property
@@ -710,17 +719,42 @@ class ImagingRadarPage(QWidget):
             return False
         shown = new[key]
         shown = f'{shown:g}' if isinstance(shown, float) else (shown or 'own model')
-
-        def fn(p):
-            p.analysis.imaging_radar = new
-        self.ctx.store.edit('analysis', fn, f'Imaging radar · {FIELD_LABEL.get(key, key)} {shown}')
-        return True
+        return self.edit_settings(new, f'Imaging radar · {FIELD_LABEL.get(key, key)} {shown}')
 
     def _defaults(self):
         if self.ctx.store.project.analysis.imaging_radar:
-            def fn(p):
-                p.analysis.imaging_radar = {}
-            self.ctx.store.edit('analysis', fn, 'Imaging radar · defaults')
+            self.edit_settings({}, 'Imaging radar · defaults')
+
+    def try_it(self) -> bool:
+        """The step the notice offers, as one undo step: show the variant that has radars and, where they are zone
+        models, evaluate them as an imaging radar (a what-if: the rig's sensors are not changed)."""
+        need = self._need
+        if not need or not (need['variant'] or need['model']):
+            return False
+        uid, mid = need['variant'], need['model']
+        p = self.ctx.store.project
+        if uid and p.variant_by_uid(uid) is None:
+            return False
+
+        def fn(q):
+            if uid:
+                q.active_uid = uid
+            if mid:
+                st = IR.settings_of(q)
+                st.swap_model = mid
+                q.analysis.imaging_radar = st.to_dict()
+        name = p.variant_by_uid(uid).name if uid else ''
+        model = next((t for k, t in imaging_models(p) if k == mid), mid)
+        text = 'Imaging radar · ' + ' · '.join(x for x in (f'switched to {name}' if uid else '',
+                                                           f'evaluated as {model}' if mid else '') if x)
+        keys = ([S.VARIANTS] if uid else []) + ([study('imaging_radar')] if mid else [])
+        self.ctx.store.edit(keys, fn, text)
+        win = getattr(self.ctx, 'window', None)
+        if uid and win is not None and hasattr(win, '_fill_variant_combo'):
+            cams = self.ctx.store.project.variant.cameras
+            self.ctx.store.select_cams([cams[0].uid] if cams else [])
+            win._fill_variant_combo()               # (as MainWindow.switch_variant does after its own edit)
+        return True
 
     def swap(self, all_radars=False) -> bool:
         """Put the model chosen under 'Evaluate as' on the radar shown (or every visible radar): one undo step."""
@@ -744,12 +778,15 @@ class ImagingRadarPage(QWidget):
             st.swap_model = ''                    # now the project holds it
             q.analysis.imaging_radar = st.to_dict()
         tags = ', '.join(s.tag for s in p.variant.sensors if s.uid in uids)
-        self.ctx.store.edit(['variant', 'analysis'], fn, f'{tags} → {m.vendor} {m.name}')
+        self.ctx.store.edit([S.VARIANT, study('imaging_radar')], fn, f'{tags} → {m.vendor} {m.name}')
         return True
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             d = st.to_dict()
             for k, f in self.fields.items():
@@ -759,9 +796,8 @@ class ImagingRadarPage(QWidget):
             i = self.c_road.findData(st.road)
             self.c_road.setCurrentIndex(max(i, 0))
             p = self.ctx.store.project
-            want = [('', 'Each radar\'s own model')] + [
-                (m.id, f'{m.vendor} {m.name}') for m in p.sensor_models.values() if m.kind == 'radar' and
-                (m.ranging == 'mimo' or m.id in IR.ZONE_TO_ARRAY)]
+            want = [('', 'Each radar\'s own model')] + sorted(imaging_models(p), key=lambda r: list(
+                p.sensor_models).index(r[0]))               # in the library's order, as before
             have = [(self.c_model.itemData(i), self.c_model.itemText(i)) for i in range(self.c_model.count())]
             if want != have:
                 self.c_model.clear()
@@ -769,107 +805,27 @@ class ImagingRadarPage(QWidget):
                     self.c_model.addItem(t, k)
             self.c_model.setCurrentIndex(max(self.c_model.findData(st.swap_model), 0))
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ running
-    def _key(self):
-        return IR.cache_key(self.ctx.store.project)
+    def key(self):
+        return IR.cache_key(self.ctx.store.project)           # the core's own key
 
-    def _engine(self):
-        win = getattr(self.ctx, 'window', None)
-        try:
-            if win is not None and hasattr(win, '_shared_engine'):
-                return win._shared_engine()
-            return self.ctx.analysis.engine.share()
-        except Exception:                                        # noqa: BLE001 — the study builds its own
-            return None
-
-    def _on_store(self, *_):
-        self._sync_fields()
-        if self.result is not None or self.isVisible():
-            if self._for != self._key():
-                self.stale = True
-                self.refresh_status()
-                if self.isVisible():
-                    self.timer.start()
-
-    def _replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.stale, self.busy = None, None, False, False
+    def _project_replaced(self, *_):
         self.current = ''
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self.timer.start()
+        super()._project_replaced(*_)
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self.result is None or self.stale:
-            self.timer.start()
+    def running_text(self, snapshot):
+        return 'Forming the beams and tracing the road and the fascia…'
 
-    def activate(self):
-        if self.result is None or self.stale:
-            self.run(quiet=True)
+    def compute(self, snapshot, engine, progress, cancel):
+        return IR.run(snapshot, engine, settings=IR.settings_of(snapshot), progress=progress, cancel=cancel)
 
-    def run(self, quiet=False) -> bool:
-        project = self.ctx.store.project.snapshot()
-        key = self._key()
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Forming the beams and tracing the road and the fascia…'
-        self.bar.setValue(0)
-        self.refresh_status()
-        eng = self._engine()
-
-        def thread():
-            try:
-                res = IR.run(project, eng, settings=IR.settings_of(project),
-                             progress=lambda f: self.sig.progress.emit(gen, f), cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, res))
-            except RuntimeError:
-                pass
-            except Exception as e:                               # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out
-        if res is None:
-            self.status_text = 'Cancelled'
-            self.refresh_status()
-            return
-        self.result, self._for = res, key
-        self.stale = key != self._key()
-        self.status_text = f'{res.variant}: {len(res.radars)} radar{"s" if len(res.radars) != 1 else ""} · ' \
-                           f'{res.metrics["seconds"]:.1f} s'
-        self.bar.setValue(1000)
-        self.refresh()
-        if self.stale and self.isVisible():
-            self.timer.start()
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh_status()
+    def describe(self, res):
+        return f'{res.variant}: {len(res.radars)} radar{"s" if len(res.radars) != 1 else ""} · ' \
+               f'{res.metrics["seconds"]:.1f} s'
 
     # ------------------------------------------------------------------ views
-    def refresh_status(self):
-        txt = self.status_text
-        if self.stale and not self.busy and self.result is not None:
-            txt = (txt + ' · ' if txt else '') + 'out of date'
-        self.status.setText(txt)
-        self.b_export.setEnabled(self.result is not None)
-
     def _pick_radar(self, i):
         if self._syncing:
             return
@@ -884,9 +840,9 @@ class ImagingRadarPage(QWidget):
             uid = self.result.radars[rows[0].row()]['uid']
             if uid != self.current:
                 self.current = uid
-                self._syncing = True
+                was, self._syncing = self._syncing, True
                 self.c_radar.setCurrentIndex(max(self.c_radar.findData(uid), 0))
-                self._syncing = False
+                self._syncing = was
                 self.show_radar()
 
     def radar(self):
@@ -895,10 +851,8 @@ class ImagingRadarPage(QWidget):
             return None
         return next((r for r in res.radars if r['uid'] == self.current), res.radars[0])
 
-    def refresh(self):
-        self.refresh_status()
-        res = self.result
-        self._syncing = True
+    def show_result(self, res):
+        was, self._syncing = self._syncing, True
         try:
             self.c_radar.clear()
             for r in (res.radars if res else []):
@@ -908,7 +862,7 @@ class ImagingRadarPage(QWidget):
                     self.current = res.radars[0]['uid']
                 self.c_radar.setCurrentIndex(max(self.c_radar.findData(self.current), 0))
         finally:
-            self._syncing = False
+            self._syncing = was
         # every radar
         t = self.t_radars
         rows = res.radars if res else []
@@ -951,11 +905,24 @@ class ImagingRadarPage(QWidget):
             self.head.setText(f'{res.variant}: no visible radar.')
         self.show_radar()
 
+    def refresh_status(self):
+        super().refresh_status()
+        # nothing (or no beam) to draw: say what the page needs, and offer the step that gives it something. A result
+        # that is out of date is of another design: its notice would offer a step for a rig that is not there
+        need = self._need = None if self.is_stale() else what_it_needs(self.ctx.store.project, self.result)
+        self.need_box.setVisible(need is not None)
+        if need is not None:
+            self.need.set('warning', need['text'])
+            self.b_try.setText(need['button'] or 'Try it')
+            self.b_try.setVisible(bool(need['button']))
+
     def show_radar(self):
         r = self.radar()
         res = self.result
         for k in self.tiles:
             self.tiles[k].set('—', '', '')
+        for chart in (self.cut_az, self.cut_el, self.map, self.arr, self.lobe):     # why a chart is empty
+            chart.no_data = NO_RADAR if r is None else NO_ARRAY
         if r is None:
             self.cut_az.set_data(None, [], 90)
             self.cut_el.set_data(None, [], 90)
@@ -1041,15 +1008,6 @@ class ImagingRadarPage(QWidget):
         self.advice.setText('\n'.join('• ' + a for a in IR.advice(r)) or 'Nothing to change.')
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the imaging radar study into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(IR.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the imaging radar study to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(IR.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

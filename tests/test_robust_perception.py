@@ -387,6 +387,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_runs_and_undoes(app, win, rec, tmp_path):
     from vantage.ui.workspaces.robust_ws import RobustPage
     pg = _open(win, 'robust_perception', RobustPage)

@@ -109,6 +109,7 @@ def test_ut_closed_form_on_the_axis():
     assert NR.check_ut_axis()['passed']
 
 
+@pytest.mark.slow
 def test_ut_gradients_match_finite_differences():
     m = SP.CamModel(24, 20, 12.0, 12.0, 12.0, 10.0, 'kannala_brandt', (0.01, 0.0, 0.0, 0.0), math.radians(100.0))
     proj = m.projector()
@@ -184,6 +185,7 @@ def test_lidar_beams_range_exactly_through_the_ut():
 
 
 # ----------------------------------------------------------------------------- two opacities
+@pytest.mark.slow
 def test_two_opacities_glass_is_seen_through_by_the_camera_and_hit_by_the_lidar():
     yy, zz = np.meshgrid(np.arange(-5, 5.001, 0.06), np.arange(-1.0, 3.0, 0.06))
     wall = np.stack([np.full(yy.size, 10.0), yy.ravel(), zz.ravel()], 1)
@@ -261,6 +263,7 @@ def test_gait_prior_walks_and_stands():
         assert 1.4 * 0.1 * np.mean(np.diff(crossings)) == pytest.approx(0.83 * 1.8, rel=0.1)
 
 
+@pytest.mark.slow
 def test_skeleton_fit_recovers_a_synthetic_walk():
     r = NR.check_skeleton_fit()
     assert r['passed'] and r['median_joint_error_deg'] < r['prior_median_joint_error_deg']
@@ -443,6 +446,7 @@ class _FakePose:
         return {'id': 'fake'}
 
 
+@pytest.mark.slow
 def test_walkers_replace_the_rigid_pedestrians_and_articulate(drive):
     d, base, p = drive['drive'], drive['base'], drive['p']
     peds = NR.pedestrian_tracks(d, base)
@@ -474,6 +478,7 @@ def test_walkers_replace_the_rigid_pedestrians_and_articulate(drive):
     assert q0[head, 2].mean() > tr.size[2] / 2 - 0.35
 
 
+@pytest.mark.slow
 def test_walkers_fit_keypoints_when_a_pose_model_is_given(drive):
     d, base, p = drive['drive'], drive['base'], drive['p']
     sst = SP.settings_of(p)
@@ -486,6 +491,7 @@ def test_walkers_fit_keypoints_when_a_pose_model_is_given(drive):
     assert any(f['method'] == 'keypoints' and f['observations'] > 0 for f in fits)
 
 
+@pytest.mark.slow
 def test_traffic_lights_from_a_detector_when_the_drive_has_no_boxes(drive):
     """A stand-in detector reporting a 'traffic light' in the upper middle of every image: each detection is lifted
     to the reconstruction's surface along its ray, the detections of a camera merge into heads, and the heads become
@@ -514,6 +520,7 @@ def test_traffic_lights_from_a_detector_when_the_drive_has_no_boxes(drive):
     assert sc.neural.info['lights']['heads_from'] == 'detector' and sc.neural.info['lights']['count'] == len(heads)
 
 
+@pytest.mark.slow
 def test_extension_is_cached_and_round_trips(drive, tmp_path):
     d, base, p = drive['drive'], drive['base'], drive['p']
     sst = SP.settings_of(p)
@@ -528,6 +535,7 @@ def test_extension_is_cached_and_round_trips(drive, tmp_path):
     assert np.allclose(b.neural.walkers[0].theta, a.neural.walkers[0].theta)
 
 
+@pytest.mark.slow
 def test_lidar_opacity_fit_learns_where_the_lidar_returns(drive):
     """Gaussians the camera sees through (opacity 0.02) but the recorded beams hit: the lidar opacity rises."""
     d, base, p = drive['drive'], drive['base'], drive['p']
@@ -544,6 +552,7 @@ def test_lidar_opacity_fit_learns_where_the_lidar_returns(drive):
     assert float(op[~pick].mean()) > 0.5                     # the rest stays where the camera had it
 
 
+@pytest.mark.slow
 def test_study_runs_and_exports(drive, tmp_path):
     p = drive['p']
     det = _grid_detector
@@ -577,6 +586,7 @@ def _grid_detector(img):
             'coco': np.full(16, 2)}
 
 
+@pytest.mark.slow
 def test_log_replay_and_redrive_carry_the_extension(drive, tmp_path):
     """The log replay's run uses the extension (findings, the scene's doc), relit renders say so, and a re-drive
     export records it."""
@@ -595,6 +605,7 @@ def test_log_replay_and_redrive_carry_the_extension(drive, tmp_path):
         p.analysis.neural_replay = {k: v for k, v in p.analysis.neural_replay.items() if k != 'relight'}
 
 
+@pytest.mark.slow
 def test_rigid_setting_keeps_the_log_replay(drive):
     p = drive['p']
     old = dict(p.analysis.neural_replay)
@@ -632,6 +643,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_neural_controls_are_undoable(app, win):
     from vantage.ui.workspaces.splat_ws import SplatPage
     win.store.set_project(tigor_sample_project())

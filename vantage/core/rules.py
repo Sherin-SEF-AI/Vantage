@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .project import Project, Camera, MAX_CAMERAS
+from . import platforms
+from .project import Project, Camera, MAX_CAMERAS, HARD_MAX_CAMERAS    # noqa: F401 (MAX_CAMERAS: older importers)
 
 SEVERITY_ORDER = {'critical': 0, 'serious': 1, 'warning': 2, 'good': 3}
 EDGE_RULE_MM = 20.0
@@ -23,8 +24,20 @@ def route_length(project: Project, cam: Camera, routed: bool = True) -> float:
         if r is not None:
             return r
     e = project.ecu
-    manhattan = abs(cam.x - e.x) + abs(cam.y - e.y) + abs(cam.z - e.z)
+    ux, uy, uz = unit_position(project, cam)[1]
+    manhattan = abs(cam.x - ux) + abs(cam.y - uy) + abs(cam.z - uz)
     return float(manhattan * e.route_factor + e.service_loop_m + cam.route_extra_m)
+
+
+def unit_position(project: Project, obj) -> tuple:
+    """(unit, (x, y, z)) of the compute unit a camera or sensor is cabled to (core.platforms.device_unit). A project
+    with one unit (every project before round 18): (None, the ECU record's own position), without building the
+    layout, so its routes are what they always were and the optimiser's inner loop stays cheap."""
+    e = project.ecu
+    if not getattr(e, 'units', None):
+        return None, (e.x, e.y, e.z)
+    u = platforms.device_unit(project, obj)
+    return (None, (e.x, e.y, e.z)) if u.index == 1 else (u, tuple(u.pos))
 
 
 def route_text(project: Project, cam: Camera) -> str:
@@ -34,14 +47,18 @@ def route_text(project: Project, cam: Camera) -> str:
     routed = harness.route_text(project, cam)
     if routed is not None:
         return routed
+    unit, (ux, _, _) = unit_position(project, cam)
     hops = [cam.tag]
     if abs(cam.y) > 0.5:
-        hops.append('door sill' if cam.z < 0.8 else ('A-pillar' if cam.x > project.ecu.x else 'C-pillar'))
-    if cam.x > project.ecu.x + 0.8:
+        hops.append('door sill' if cam.z < 0.8 else ('A-pillar' if cam.x > ux else 'C-pillar'))
+    if cam.x > ux + 0.8:
         hops.append('engine bay grommet' if cam.z < 0.8 else 'dash')
-    elif cam.x < project.ecu.x - 0.8:
+    elif cam.x < ux - 0.8:
         hops.append('rear parcel shelf' if cam.z > 0.7 else 'boot floor')
-    hops.append(f'ECU ({project.ecu.location.lower()})' if project.ecu.location else 'ECU')
+    if unit is not None:                # a further unit: named, as its own place in the car
+        hops.append(f'{unit.name} ({unit.location.lower()})' if unit.location else unit.name)
+    else:
+        hops.append(f'ECU ({project.ecu.location.lower()})' if project.ecu.location else 'ECU')
     return ' → '.join(hops)
 
 
@@ -51,15 +68,18 @@ def camera_gbps(project: Project, cam: Camera) -> float:
     return m.width_px * m.height_px * m.fps * e.bpp * e.overhead / 1e9
 
 
-def link_budget(project: Project):
-    """Per-deserializer load: list of (name, ports, cameras, used Gbps, capacity Gbps, worst link Gbps, link capacity)."""
-    e = project.ecu
+def link_budget(project: Project, variant=None, lay=None):
+    """Per-deserializer load: list of (name, ports, cameras, used Gbps, capacity Gbps, worst link Gbps, link capacity),
+    one row per deserializer of every compute unit (core.platforms.layout: 'A' and 'B' on the default platform, '2A' …
+    on a second unit)."""
+    lay = lay or platforms.layout(project)
+    cams_all = (variant or project.variant).cameras
     rows = []
-    for name, ports in (('A', range(1, 5)), ('B', range(5, 9))):
-        cams = [c for c in project.variant.cameras if c.port in ports]
+    for b in lay.boards:
+        cams = [c for c in cams_all if c.port in b.ports]
         used = sum(camera_gbps(project, c) for c in cams)
         worst = max((camera_gbps(project, c) for c in cams), default=0.0)
-        rows.append((name, f'{min(ports)}–{max(ports)}', [c.tag for c in cams], used, e.csi_gbps_per_deser, worst, e.link_gbps))
+        rows.append((b.name, b.ports_text, [c.tag for c in cams], used, b.csi_gbps, worst, b.link_gbps))
     return rows
 
 
@@ -130,12 +150,26 @@ def largest_patch_centre(g, mask):
     return float(xs[m]), float(ys[m])
 
 
+def off_link(project: Project, c) -> bool:
+    """A camera that does not use the compute platform's camera links (a consumer 360 camera recording to its own card,
+    on USB or Wi-Fi): no port, routed cable or link budget applies to it."""
+    itf = str(getattr(project.module_for(c), 'interface', '') or '')
+    return 'USB' in itf or 'Wi-Fi' in itf
+
+
 def collect_issues(project: Project, result, vg, mounts: dict | None = None, engine=None) -> list[Issue]:
     out: list[Issue] = []
     v = project.variant
-    cams = v.cameras
-    if len(cams) > MAX_CAMERAS:
-        out.append(Issue('critical', f'{len(cams)} cameras exceed the {MAX_CAMERAS} GMSL2 ports on the Jetson AGX Orin.', v.name))
+    cams = [c for c in v.cameras if not off_link(project, c)]       # the cameras on the platform's links
+    lay = platforms.layout(project)
+    n_ports = lay.total_ports
+    if len(cams) > n_ports:
+        kind = lay.link or lay.family                    # 'GMSL2' on the default platform
+        on = (f'on the {lay.units[0].name}' if len(lay.units) == 1 else
+              f'of the {len(lay.units)} compute units ({", ".join(u.name for u in lay.units)})')
+        out.append(Issue('critical', f'{len(cams)} cameras exceed the {n_ports} {kind} ports {on}.', v.name))
+    elif len(v.cameras) > HARD_MAX_CAMERAS:
+        out.append(Issue('critical', f'{len(v.cameras)} cameras: a variant holds up to {HARD_MAX_CAMERAS}.', v.name))
     if result is not None:
         b = result.metrics['blind_m2']
         if b > 0.0005:
@@ -157,12 +191,19 @@ def collect_issues(project: Project, result, vg, mounts: dict | None = None, eng
         if c.port:
             ports.setdefault(c.port, []).append(c)
     for port, cs in ports.items():
+        b = lay.board_of(port)
+        fam = platforms.family(b.link) if b is not None else lay.family
         if len(cs) > 1:
-            out.append(Issue('serious', f'GMSL port {port} is assigned to {len(cs)} cameras.', ', '.join(c.tag for c in cs),
+            out.append(Issue('serious', f'{fam} port {port} is assigned to {len(cs)} cameras.', ', '.join(c.tag for c in cs),
                              [c.uid for c in cs]))
+        if b is None:                                    # a port no unit has: its camera is in no link budget
+            out.append(Issue('serious', f'{", ".join(c.tag for c in cs)}: {fam} port {port} does not exist: '
+                                        + (f'the {lay.units[0].name} has' if len(lay.units) == 1 else
+                                           f'the {len(lay.units)} compute units have')
+                                        + f' ports 1 to {n_ports}.', ', '.join(c.tag for c in cs), [c.uid for c in cs]))
     for c in cams:
         if not c.port:
-            out.append(Issue('warning', f'{c.tag} has no GMSL port assigned.', c.tag, [c.uid]))
+            out.append(Issue('warning', f'{c.tag} has no {lay.family} port assigned.', c.tag, [c.uid]))
         rl = route_length(project, c)
         if rl > c.cable_m + 1e-6:
             alt = [x for x in project.module_for(c).cables_m if x >= rl]
@@ -170,17 +211,21 @@ def collect_issues(project: Project, result, vg, mounts: dict | None = None, eng
             out.append(Issue('serious', f'Routed cable {rl:.2f} m is longer than the {c.cable_m:.2f} m module cable. {hint}',
                              f'{c.tag} · port {c.port}' if c.port else c.tag, [c.uid], 'cable'))
     # link budget
-    for name, ports, tags, used, cap, worst, link in link_budget(project):
+    move = {1: 'Lower the frame rate or the resolution.',
+            2: 'Move a camera to the other deserializer or lower the frame rate.'}.get(
+        len(lay.boards), 'Move a camera to another deserializer or lower the frame rate.')
+    for b, (_name, _ports, tags, used, cap, worst, link) in zip(lay.boards, link_budget(project, lay=lay)):
+        name = lay.title(b)                              # 'A', or 'A of <unit>' when there are several units
         if used > cap:
             out.append(Issue('serious', f'Deserializer {name} carries {used:.2f} Gbps, over its {cap:.1f} Gbps CSI-2 output. '
-                                        'Move a camera to the other deserializer or lower the frame rate.', ', '.join(tags)))
+                                        f'{move}', ', '.join(tags)))
         if worst > link:
-            out.append(Issue('serious', f'A camera on deserializer {name} needs {worst:.2f} Gbps, over the {link:.1f} Gbps GMSL2 link.',
-                             ', '.join(tags)))
+            out.append(Issue('serious', f'A camera on deserializer {name} needs {worst:.2f} Gbps, over the {link:.1f} Gbps '
+                                        f'{b.link} link.', ', '.join(tags)))
     # mounts
     if mounts:
         edge_cams = []
-        for c in cams:
+        for c in v.cameras:
             mi = mounts.get(c.uid)
             if mi is None:
                 continue
@@ -316,13 +361,19 @@ def blocks_export(issues: list[Issue]) -> bool:
 # a trigger line the firmware cannot run; a focal length drifting with temperature
 ISSUES17 = ('thermal_ir', 'sotif', 'cleaning', 'framing', 'aero', 'fmcw_lidar', 'trigger_firmware',
             'thermal_intrinsics', 'imaging_radar', 'event_camera')
+# round 18's, the same way: pixels worth less along the ground or through the lens; Ethernet over a compute unit's
+# ports, one of several units' disks too slow, a platform nobody defines; motion blur at speed and rolling-shutter
+# skew; a lidar with too few points on a target in one frame
+ISSUES18 = ('resolution', 'platforms', 'motion_blur', 'lidar_patterns', 'traffic_occlusion')
+ISSUES19 = ('sensor_modes',           # round 19: a crop mode cutting a camera's field, a calibration of another size
+            'stitch360')              # 360 video: horizon gaps, a low sky limit, a panorama wider than the cameras
 
 
 def _round17_issues(project, vg) -> list:
     import importlib
     import logging
     out = []
-    for name in ISSUES17:
+    for name in ISSUES17 + ISSUES18 + ISSUES19:
         try:
             fn = importlib.import_module(f'{__package__}.{name}').issues
             out += fn(project, vg) if fn.__code__.co_argcount > 1 else fn(project)

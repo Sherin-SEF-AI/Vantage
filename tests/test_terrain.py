@@ -205,6 +205,7 @@ def _brute_clear(ter, C, P, n=4000):
     return ~out & (-gx * v[:, 0] - gy * v[:, 1] + v[:, 2] > 0)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('cam', [(3.2, 0.0, 0.62), (-0.9, 0.3, 0.55), (1.9, 0.95, 0.95), (1.0, -1.0, 0.3)])
 def test_ray_march_matches_a_dense_brute_force_march(cam):
     ter = TR.Terrain(FEATS[:1] + FEATS[3:], REF)
@@ -584,16 +585,20 @@ def test_run_edge_cases(proj, engine):
     assert TR.issues(q) == []
 
 
-def test_issues_are_gated_cached_and_cheap(proj):
+@pytest.mark.perf
+def test_issues_are_gated_cached_and_cheap(proj, monkeypatch, perf_factor):
     from vantage.core import rules
     assert TR.issues(proj.snapshot()) == []
     q = _with(proj, [{'kind': 'bump', 'height': 0.30, 'length': 0.6, 'start': 1.0}])
     t0 = time.perf_counter()
     out = TR.issues(q)
     first = time.perf_counter() - t0
+    built, active = [], TR.active
+    monkeypatch.setattr(TR, 'active', lambda *a, **k: built.append(a) or active(*a, **k))
     t0 = time.perf_counter()
     again = TR.issues(q)
-    assert time.perf_counter() - t0 < 0.03 and first < 5.0
+    assert not built and time.perf_counter() - t0 < 0.03 * perf_factor and first < 5.0 * perf_factor
+    monkeypatch.setattr(TR, 'active', active)
     assert out == again and out and all(isinstance(i, rules.Issue) for i in out)
     assert any(i.severity == 'serious' and 'hit the road' in i.message for i in out) and all(i.action == 'terrain'
                                                                                      for i in out)
@@ -610,6 +615,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_terrain_page_drives_the_road(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

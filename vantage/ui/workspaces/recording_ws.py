@@ -1,18 +1,19 @@
 """Analysis ▸ Recording budget: how much data every camera, lidar and radar records, whether the links, the network
 and the recorder's disks keep up, and how many hours of driving fit on one disk set. Cheap: computed again on every
-edit while the page shows."""
+edit while the page shows (ui.pagebase.SyncPage: the shell, the staleness, the export)."""
 from __future__ import annotations
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QScrollArea,
-                             QSplitter, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView, QTableWidget,
+                             QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 
 from ...core import recording as RB
 from .. import icons
 from ..charts import ChartBase
+from ..pagebase import SyncPage
 from ..theme import THEME, STATUS, mono, sans
-from ..widgets import (fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label)
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, label
 
 # one hue family per kind, apart from the eight camera colours; the first is the kind's colour in the 3D and plan views
 # (ui.sensorview.COLORS), the others step darker and lighter so neighbouring segments stay apart
@@ -245,21 +246,32 @@ def _table(cols):
 TABLE_COLS = ('Sensor', 'Kind', 'Model', 'Recorded as', 'Mbit/s', 'GB/h', 'Link', 'Load')
 
 
-class RecordingPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: RB.RecordingResult | None = None
-        self._dirty = True
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        # ---------------- right: totals, shares, the table and the findings
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.setHandleWidth(2)
+class RecordingPage(SyncPage):
+    title = 'Recording budget'
+    subtitle = 'every sensor, the recorder'
+    blurb = ('How much data the rig records, whether the links, the network and the recorder\'s disks keep up, and '
+             'how many hours of driving fit on one disk set. Rates are decimal (1 MB = 10⁶ bytes, 1 TB = 10¹² '
+             'bytes).')
+    depends = None              # every device and its model, the ECU's pixel format and ports, the compute units
+    settings_key = 'recording'
+    export_tip = 'Every sensor\'s data rate and link, the totals and the findings as JSON and CSV'
+    export_caption = 'Export the recording budget into'
+    exported_text = 'Exported the recording budget to {folder}'
+    side_min_width = 300
+    split_sizes = (330, 1270)
+
+    def init_state(self):
+        self.fields = {}
+        self.findings: list[StatusLine] = []
+
+    @property
+    def _dirty(self) -> bool:
+        """Nothing worked out yet, or what is held is older than the project (worked out when the page shows)."""
+        return self.result is None or self.is_stale()
+
+    def build_main(self):
+        """One column that scrolls as a whole in a small window: the totals, the shares, the table at a readable
+        height and the findings, each as tall as its text needs."""
         tw = QWidget()
         tw.setObjectName('panel')
         tl = QVBoxLayout(tw)
@@ -289,50 +301,23 @@ class RecordingPage(QWidget):
         for c in range(len(TABLE_COLS)):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.setMinimumHeight(ROW_H * 9)
         tl.addWidget(self.table, 1)
-        right.addWidget(tw)
-        fw = QWidget()
-        fw.setObjectName('panel')
-        fl = QVBoxLayout(fw)
-        fl.setContentsMargins(10, 6, 10, 8)
-        fl.setSpacing(4)
-        fl.addWidget(label('Findings', bold=True))
+        tl.addWidget(label('Findings', bold=True))
         self.find_host = QWidget()
         self.find_lay = QVBoxLayout(self.find_host)
         self.find_lay.setContentsMargins(0, 0, 0, 0)
         self.find_lay.setSpacing(4)
         self.find_lay.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(self.find_host)
-        fl.addWidget(sc, 1)
-        self.findings: list[StatusLine] = []
-        right.addWidget(fw)
-        right.setSizes([620, 260])
-        split.addWidget(right)
-        split.setSizes([330, 1270])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_change)
-        THEME.changed.connect(self._on_change)
-        self.refresh()
+        tl.addWidget(self.find_host)
+        return tw
 
     # ------------------------------------------------------------------ settings panel
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Recording budget'))
-        top.addStretch(1)
-        top.addWidget(label('every sensor, the recorder', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('How much data the rig records, whether the links, the network and the recorder\'s disks '
-                           'keep up, and how many hours of driving fit on one disk set. Rates are decimal (1 MB = '
-                           '10⁶ bytes, 1 TB = 10¹² bytes).', muted=True, small=True, wrap=True))
         self.fields = {}
         group = None
         grid = None
@@ -379,32 +364,21 @@ class RecordingPage(QWidget):
             grid.addWidget(f, i, 1)
             self.fields[key] = (f, scale)
         ll.addLayout(grid)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         b_def = self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default recording settings')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'Every sensor\'s data rate and link, the totals and the '
-                                                           'findings as JSON and CSV')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(300)
-        return sc
+        row.addWidget(b_def)
 
     @property
     def settings(self) -> RB.RecordingSettings:
-        return RB.RecordingSettings.from_dict(self.ctx.store.project.analysis.recording)
+        return RB.settings_of(self.ctx.store.project)       # (the write rate: the platform's until one is typed)
 
     def _set(self, text, **kw):
         """Change settings as one undo step (saved with the project); False when nothing changes."""
+        if self._syncing:
+            return False
         st = self.settings
         for k, v in kw.items():
             setattr(st, k, v)
@@ -413,12 +387,11 @@ class RecordingPage(QWidget):
             self._sync_fields()                # a clamped value: show what is stored
             return False
 
-        def fn(p):
-            p.analysis.recording = new
-        self.ctx.store.edit('analysis', fn, f'Recording budget · {text}')
-        return True
+        return self.edit_settings(new, f'Recording budget · {text}')
 
     def _commit(self, key, value, text):
+        if self._syncing:
+            return False
         if key != 'raw_bpp':
             return self._set(text, **{key: value})
         bpp = int(round(min(max(value, 1.0), 64.0)))
@@ -433,9 +406,10 @@ class RecordingPage(QWidget):
 
     def _defaults(self):
         if self.ctx.store.project.analysis.recording:
-            def fn(p):
-                p.analysis.recording = {}
-            self.ctx.store.edit('analysis', fn, 'Recording budget · defaults')
+            self.edit_settings({}, 'Recording budget · defaults')
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
         st = self.settings.to_dict()
@@ -448,27 +422,18 @@ class RecordingPage(QWidget):
         self.radars.setChecked(st['include_radars'])
         self.radars.blockSignals(False)
 
-    # ------------------------------------------------------------------ state
-    def _on_change(self, *_):
-        if self.isVisible():
-            self.refresh()
-        else:
-            self._dirty = True                 # computed when the page shows again
+    # ------------------------------------------------------------------ the study
+    def compute(self, project, engine, progress, cancel):
+        return RB.budget(project)
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
+    def describe(self, res):
+        bad = sum(f['severity'] != 'good' for f in res.findings)
+        return f'{res.variant}: ' + ('every check passes' if res.worst() == 'good' else
+                                     f'{bad} finding{"s" if bad > 1 else ""} to look at')
 
-    def activate(self):
-        if self._dirty:
-            self.refresh()
-
-    def refresh(self):
-        p = self.ctx.store.project
-        res = self.result = RB.budget(p)
-        self._dirty = False
-        self._sync_fields()
+    def show_result(self, res):
+        if res is None:
+            return
         st, t = res.settings, res.totals
         sev = {f['kind']: f['severity'] for f in reversed(res.findings)}       # the worst of each kind
         n = t['counts']
@@ -566,21 +531,7 @@ class RecordingPage(QWidget):
             w = StatusLine(f['severity'], f['message'])
             self.find_lay.insertWidget(self.find_lay.count() - 1, w)
             self.findings.append(w)
-        worst = res.worst()
-        bad = sum(f['severity'] != 'good' for f in res.findings)
-        self.status.setText(f'{res.variant}: ' + ('every check passes' if worst == 'good' else
-                                                   f'{bad} finding{"s" if bad > 1 else ""} to look at'))
 
-    # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the recording budget into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(RB.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the recording budget to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(RB.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

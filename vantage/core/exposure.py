@@ -41,6 +41,7 @@ import numpy as np
 
 from . import sensors as S
 from .analysis import camera_frames
+from .cache import ResultCache
 from .contour import iso_segments
 from .lens import r_of_theta, resolve
 from .mathutil import BODY_TO_OPTICAL, rot_zyx
@@ -637,7 +638,8 @@ def _tracks(st, days, heading, intr, W2O, cube) -> list:
 def _image_info(intr, W2O, cube) -> dict:
     """The image frame for drawing: size, image circle (centre, radii in px), where the body covers the image
     (a coarse mask) and the horizon's pixel polylines."""
-    rad = float(r_of_theta(intr.max_theta, intr.f_mm, intr.projection, intr.kb)) / intr.pixel_mm
+    # (radial: a rectilinear lens's k1, k2, k3 where it has them, so the drawn circle is where its field ends)
+    rad = float(r_of_theta(intr.max_theta, intr.f_mm, intr.projection, intr.kb, intr.radial)) / intr.pixel_mm
     nc, nr = IMAGE_MASK
     us = (np.arange(nc) + 0.5) / nc * intr.width
     vs = (np.arange(nr) + 0.5) / nr * intr.height
@@ -1063,7 +1065,7 @@ def _findings(res: ExposureResult) -> list:
 
 
 # =========================================================================== the Issues list (dirt only: cheap)
-_issue_cache: dict = {}
+_issue_cache = ResultCache(1, 'exposure issues')      # the last inputs only
 
 
 def issues(project, vg=None) -> list:
@@ -1078,9 +1080,10 @@ def issues(project, vg=None) -> list:
                                                              default=str),
            tuple((o.uid, o.tag, getattr(o, 'model_id', ''), getattr(o, 'module_id', ''), o.x, o.y, o.z, o.yaw,
                   o.pitch, o.roll) for o in objs), tuple(st.recessed))
-    hit = _issue_cache.get('key')
-    if hit is not None and hit == key:
-        return list(_issue_cache['out'])
+    # one step: the key and its list used to be read separately, and another thread's clear() could land between
+    hit = _issue_cache.get(key)
+    if hit is not None:
+        return list(hit)
     wheels, _ = wheel_centres(project, mesh)
     body = _body_info(project.vehicle.mesh if project.vehicle.mesh is not None else mesh)
     out = []
@@ -1097,8 +1100,7 @@ def issues(project, vg=None) -> list:
             out.append(R.Issue('warning', f'{o.tag}: high dirt exposure ({d["score"]:.2f}, mostly '
                                           f'{DIRT_LABEL[d["dominant"]]}; a heuristic). {d["advice"]}', o.tag,
                                [o.uid]))
-    _issue_cache.clear()
-    _issue_cache.update(key=key, out=out)
+    _issue_cache.put(key, out)
     return list(out)
 
 

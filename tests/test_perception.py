@@ -322,6 +322,7 @@ def _type_into_field(app, f, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_page_runs_edits_and_undoes(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -386,6 +387,8 @@ def test_page_runs_edits_and_undoes(app, win, tmp_path):
     assert json.loads((tmp_path / 'perception_range.json').read_text())['classes'][4]['name'] == 'Object'
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_a_camera_edit_reruns_and_leaving_the_page_stops_it(app, win):
     pg = _open(app, win)
     ctl = win.ctx.perception

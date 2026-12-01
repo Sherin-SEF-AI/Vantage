@@ -34,6 +34,7 @@ def _batch(*argv, project, tmp):
 
 
 # ======================================================================= the tables
+@pytest.mark.gui
 def test_pages_table_guides_and_assistant_labels():
     import importlib
     from vantage.assistant import page_guide as PG
@@ -68,6 +69,7 @@ def test_tools_are_offered_to_the_assistant_and_over_mcp():
         assert SV.BY_NAME[name].read_only
 
 
+@pytest.mark.slow
 def test_read_tools_on_the_data_rig(rig):
     from vantage.assistant import tools as T
     eng = Engine()
@@ -106,6 +108,7 @@ def test_read_tools_on_the_data_rig(rig):
     assert os.path.expanduser('~') not in text
 
 
+@pytest.mark.slow
 def test_mcp_add_thermal_camera_is_one_undo_step(tmp_path):
     from vantage.mcp import service as SV
     from vantage.mcp.session import FileSession
@@ -125,6 +128,7 @@ def test_mcp_add_thermal_camera_is_one_undo_step(tmp_path):
     assert len(s.project().variant.cameras) == n
 
 
+@pytest.mark.slow
 def test_mcp_never_accepts_a_licence_for_the_user(tmp_path):
     from vantage.mcp import service as SV
     from vantage.mcp.session import FileSession
@@ -180,6 +184,7 @@ def test_batch_options_and_their_modifiers():
         batch._modifiers(args)
 
 
+@pytest.mark.slow
 def test_batch_studies_write_their_files(rig, tmp_path):
     t = str(tmp_path)
     assert _batch('--thermal', str(tmp_path / 'th'), project=rig, tmp=t) in (0, 2)
@@ -209,6 +214,7 @@ def test_batch_studies_write_their_files(rig, tmp_path):
     assert _batch('--framing', str(tmp_path / 'fr'), project=q, tmp=t) == 2
 
 
+@pytest.mark.slow
 def test_batch_diff(tmp_path, capsys):
     p = samples.tigor_sample_project()
     other = str(tmp_path / 'o.vantage')
@@ -223,6 +229,7 @@ def test_batch_diff(tmp_path, capsys):
 
 
 # ======================================================================= exports, issues and hooks
+@pytest.mark.slow
 def test_round17_export_formats(rig, tmp_path):
     from vantage.core import exporters as ex
     from vantage.core import exporters17 as X17
@@ -296,6 +303,7 @@ CHANGELOG17 = ('Thermal', 'Event cameras', 'FMCW lidar', 'Imaging radar', 'Your 
                'Aerodynamics', 'lab server', 'exact lens projection (3DGUT)', 'Articulated pedestrians')
 
 
+@pytest.mark.release
 def test_docs_name_every_round17_flag_setting_and_tool():
     import importlib
     from vantage import batch
@@ -317,10 +325,10 @@ def test_docs_name_every_round17_flag_setting_and_tool():
     for n in names:
         assert f'`{n}`' in cli, n
     log = open(os.path.join(ROOT, 'CHANGELOG.md'), encoding='utf-8').read()
-    top = log.index('\n## ') + 1                                   # the newest entry (0.10.0 released round 17)
-    newest = log[top:log.index('\n## ', top + 3)]
+    top = log.index('\n## 0.10.0 ') + 1                            # the entry that released round 17, wherever
+    entry = log[top:log.index('\n## ', top + 3)]                   # newer entries have pushed it down the file
     for word in CHANGELOG17:
-        assert word in newest, word
+        assert word in entry, word
 
 
 def test_packaging_finds_every_round17_page():

@@ -60,6 +60,7 @@ def _toy_model(save=True):
 
 
 # ======================================================================= pages from their menus
+@pytest.mark.gui
 def test_every_new_page_opens_from_its_menu_action(app, win):
     from vantage.ui.mainwindow import PAGE_CLASSES
     for name in PAGES:
@@ -105,6 +106,7 @@ def test_new_formats_write_exactly_their_declared_names(rig, tmp_path):
         'fleet_twin_tolerances'
 
 
+@pytest.mark.slow
 def test_records_and_model_formats_with_data(rig, tmp_path):
     """With records in the store and a saved model: the anonymised records and the model's description, exactly the
     declared names; the records carry no project name or path."""
@@ -142,6 +144,7 @@ def _batch(*argv, project=None, tmp=None):
     return batch.run(batch.parser().parse_args(list(argv)))
 
 
+@pytest.mark.slow
 def test_batch_risk_coverage_and_its_threshold(rig, tmp_path):
     p, _, _ = rig
     out = tmp_path / 'risk.json'
@@ -159,6 +162,7 @@ def test_batch_risk_coverage_and_its_threshold(rig, tmp_path):
         _batch('--risk-coverage', '-', '--risk-min', 'dog=10', project=p, tmp=str(tmp_path))
 
 
+@pytest.mark.slow
 def test_batch_fleet_twin(rig, tmp_path):
     p, _, _ = rig
     out = tmp_path / 'twin'
@@ -175,6 +179,7 @@ def test_batch_fleet_twin(rig, tmp_path):
         _batch('--fleet-twin', str(out), '--as-of', 'yesterday', project=p, tmp=str(tmp_path))
 
 
+@pytest.mark.slow
 def test_batch_learned_model_options(rig, tmp_path, capsys):
     p, _, _ = rig
     assert _batch('--perf-model', str(tmp_path / 'm'), project=p, tmp=str(tmp_path)) == 3        # no records
@@ -196,6 +201,7 @@ def test_batch_learned_model_options(rig, tmp_path, capsys):
     assert doc['ok'] and doc['picks'] and doc['schema'] == 'vantage.perf_model.suggestions/1'
 
 
+@pytest.mark.slow
 def test_batch_studies_say_what_is_missing(rig, tmp_path):
     p, _, _ = rig
     t = str(tmp_path)
@@ -210,6 +216,7 @@ def test_batch_studies_say_what_is_missing(rig, tmp_path):
     assert not (tmp_path / 'ss').exists()                                                       # CARLA never tried
 
 
+@pytest.mark.slow
 def test_batch_robust_perception_on_a_synthetic_drive(rig, tmp_path):
     """No detector (BEV figures only) on test_robust_perception's synthetic drive; the threshold is about the
     detector's recall, so it has nothing to fail."""
@@ -225,6 +232,7 @@ def test_batch_robust_perception_on_a_synthetic_drive(rig, tmp_path):
     assert rec not in json.dumps(doc)
 
 
+@pytest.mark.slow
 def test_batch_read_requirements_sets_the_design_agents_rows(rig, tmp_path):
     p, _, _ = rig
     brief = tmp_path / 'brief.md'
@@ -261,6 +269,7 @@ def test_batch_help_and_mcp_run_batch_rules():
 
 
 # ======================================================================= assistant and MCP tools
+@pytest.mark.slow
 def test_every_new_tool_returns_json_through_mcp(tmp_path, monkeypatch):
     from vantage.assistant import tools as T
     from vantage.mcp import service as SV
@@ -289,6 +298,7 @@ def test_every_new_tool_returns_json_through_mcp(tmp_path, monkeypatch):
     assert doc['trained'] is False and 'reason' in doc
 
 
+@pytest.mark.slow
 def test_prediction_tools_with_a_trained_model(rig):
     from vantage.assistant import r14_tools as R
     from vantage.assistant import tools as T
@@ -416,6 +426,7 @@ def test_requirements_scorecard_has_risk_weighted_coverage(rig):
 
 
 # ======================================================================= the documentation
+@pytest.mark.release
 def test_docs_name_every_round14_setting_flag_and_section():
     """docs/project-format.md names every key of the new settings; docs/command-line.md and docs.html name every new batch flag;
     every new docs.html section has its id and its contents link; the public pages name no machine path."""
@@ -474,6 +485,7 @@ def _store_primes_risk():
     return 'risk_coverage' in inspect.getsource(store.AnalysisController._run)
 
 
+@pytest.mark.gui
 @pytest.mark.skipif(not _store_primes_risk(), reason='the analysis worker does not run risk_coverage.prime yet '
                     '(glue15 proposal for vantage/ui/store.py)')
 def test_the_analysis_worker_caches_risk_coverage_for_the_issues_list(app, win):

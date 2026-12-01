@@ -435,7 +435,7 @@ def _load_obj(path: str, data: bytes, prog: _Progress) -> LoadedMesh:
         nonlocal cur_pid
         pid = part_ids.setdefault((cur_name, cur_mtl), len(part_ids))
         if pid != cur_pid:
-            changes.append((len(f_lines), pid))
+            changes.append((len(f_lines), pid))   # noqa: F821 (f_lines is deleted later to free memory)
             cur_pid = pid
 
     set_part()
@@ -1704,13 +1704,9 @@ def _fbx_num(props: dict, key: str, default=None):
 
 
 def _rot_euler(deg, order: int = 0) -> np.ndarray:
-    rx, ry, rz = (math.radians(float(a)) for a in deg)
-    cx, sx, cy, sy, cz, sz = math.cos(rx), math.sin(rx), math.cos(ry), math.sin(ry), math.cos(rz), math.sin(rz)
-    R = {
-        'X': np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]]),
-        'Y': np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]]),
-        'Z': np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]]),
-    }
+    from .mathutil import rot_x_deg, rot_y_deg, rot_z_deg
+    ax, ay, az = (float(a) for a in deg)
+    R = {'X': rot_x_deg(ax), 'Y': rot_y_deg(ay), 'Z': rot_z_deg(az)}
     seq = {0: 'XYZ', 1: 'XZY', 2: 'YZX', 3: 'YXZ', 4: 'ZXY', 5: 'ZYX'}.get(int(order), 'XYZ')
     M = np.eye(3)
     for ax in seq:  # first axis is applied first
@@ -2009,7 +2005,7 @@ def _load_step_gmsh(gmsh, path: str, prog: _Progress) -> LoadedMesh:
         gmsh.option.setNumber('General.Terminal', 0)
         try:
             gmsh.option.setString('Geometry.OCCTargetUnit', 'MM')
-        except Exception:
+        except Exception:               # noqa: BLE001 — a gmsh without the option (it raises plain Exception)
             pass
         gmsh.model.add(model_name)
         try:
@@ -2090,12 +2086,12 @@ def _load_step_gmsh(gmsh, path: str, prog: _Progress) -> LoadedMesh:
         try:
             gmsh.model.setCurrent(model_name)
             gmsh.model.remove()
-        except Exception:
+        except Exception:               # noqa: BLE001 — tidying up (gmsh raises plain Exception): the result stands
             pass
         if own:
             try:
                 gmsh.finalize()
-            except Exception:
+            except Exception:           # noqa: BLE001 — as above
                 pass
     prog(0.95)
     return b.build('step', unit='mm')

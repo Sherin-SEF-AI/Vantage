@@ -27,8 +27,9 @@ _rays = {}
 
 def pixel_rays(intr: Intrinsics, w: int, h: int):
     """Optical-frame unit rays and theta for every pixel of a w x h image of this sensor."""
+    # (radtan: two rectilinear lenses that differ only in their distortion terms must not share rays)
     key = (intr.width, intr.height, intr.pixel_mm, intr.f_mm, intr.projection, tuple(intr.kb), intr.cx, intr.cy,
-           intr.aspect, w, h)
+           intr.aspect, w, h, tuple(getattr(intr, 'radtan', ())))
     if key in _rays:
         return _rays[key]
     us = (np.arange(w) + 0.5) / w * intr.width

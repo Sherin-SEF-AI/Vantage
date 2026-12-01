@@ -687,17 +687,18 @@ def new_camera(p, change):
     c = Camera(tag=tag, name=str(change.get('name') or f'Camera {tag}')[:40],
                location=str(change.get('location') or '')[:80], slot=v.free_slot(),
                x=round(x, 4), y=round(y, 4), z=round(z, 4), yaw=round(_wrap(yaw), 2), pitch=round(pitch, 2),
-               roll=round(_wrap(roll), 2), module_id=mod, lens_id=lens, port=ops._free_port(v))
+               roll=round(_wrap(roll), 2), module_id=mod, lens_id=lens,
+               port=ops._free_port(v, p.ecu.total_ports()))
     return c
 
 
 def apply_add(p, change):
     """Add the camera (and with mirror_partner its mirrored partner) an add change describes to p's active variant in
     place: for tools.apply_changes. Returns (rows, added cameras, errors) with rows in apply_changes' row format."""
-    from ..core.project import MAX_CAMERAS
     from ..ui import ops
     v = p.variant
     pair = bool(change.get('mirror_partner', False))
+    MAX_CAMERAS = p.max_cameras()                       # the compute platform's camera ports (core.platforms)
     if len(v.cameras) + (2 if pair else 1) > MAX_CAMERAS:
         return [], [], [f'up to {MAX_CAMERAS} cameras (the recorder\'s GMSL ports): the rig has {len(v.cameras)}']
     try:
@@ -707,7 +708,7 @@ def apply_add(p, change):
     v.cameras.append(c)
     made = [c]
     if pair:
-        m = ops.mirrored_copy(v, c)
+        m = ops.mirrored_copy(v, c, p.ecu.total_ports())
         v.cameras.append(m)
         made.append(m)
     rows = [{'kind': 'add', 'camera': x.tag, 'slot': x.slot, 'prop': 'added', 'before': '',
@@ -760,11 +761,11 @@ def add_camera_options(tc, where=None, module=None, lens=None, objective=None, m
     T = _T()
     from ..core.analysis import eval_points
     from ..core.lens import resolve
-    from ..core.project import MAX_CAMERAS
     from ..ui import ops
     t0 = time.perf_counter()
     p = tc.project.snapshot()
     v = p.variant
+    MAX_CAMERAS = p.max_cameras()                       # the compute platform's camera ports (core.platforms)
     if where is not None and where not in WHERE:
         return {'error': f'where must be one of {", ".join(WHERE)}'}
     if objective is not None and objective not in ADD_OBJECTIVES:

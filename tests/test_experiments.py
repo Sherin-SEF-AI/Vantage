@@ -303,6 +303,7 @@ def test_sample_pitch_by_lens_against_direct_evaluation(proj, engine):
     assert s['responses'][0]['drivers'][0]['factor'] == 'F lens' and s['points'] == res.n
 
 
+@pytest.mark.slow
 def test_mirror_sensor_offset_roi_weather_and_load_case(proj, engine):
     p = proj
     v = p.variant
@@ -376,6 +377,7 @@ def test_mirror_sensor_offset_roi_weather_and_load_case(proj, engine):
     assert res.labels == ['L1 z offset'] and res.Y[1, 0] < res.Y[0, 0]
 
 
+@pytest.mark.slow
 def test_cache_cancel_resume_journal_and_workers(proj, engine, tmp_path):
     p = proj
     v = p.variant
@@ -618,6 +620,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_builds_runs_picks_and_undoes(app, win, tmp_path):
     from vantage.ui.workspaces.experiments_ws import ExperimentsPage
     EX.clear_session_cache()

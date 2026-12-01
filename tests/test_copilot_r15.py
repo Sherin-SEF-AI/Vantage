@@ -152,6 +152,7 @@ REQUESTS = {   # the brief's requests -> the kind each must map to
 
 
 # ============================================================================================ the kinds
+@pytest.mark.gui
 def test_the_study_kinds_are_plan_kinds_with_their_pages_slots_and_schemas():
     assert set(CP.STUDY_KINDS) <= set(CP.KINDS)
     for k in CP.STUDY_KINDS:
@@ -186,6 +187,7 @@ def test_defaults_clean_to_themselves_and_every_setting_has_a_source(work):
         json.dumps(CP.for_model(CP.Plan('P1', steps=[st]), work))
 
 
+@pytest.mark.gui
 def test_values_are_cleaned_clamped_by_the_page_and_named_things_resolved(work, models_ok):
     p = _ab(_rig())
     a, b, _ = _recs_ab(p, work)
@@ -224,6 +226,7 @@ def test_values_are_cleaned_clamped_by_the_page_and_named_things_resolved(work, 
     assert rows['variants'][3] == 'Rig B · Rig A'
 
 
+@pytest.mark.gui
 def test_the_design_step_reads_the_brief_and_says_so(work):
     p = _rig()
     from test_rig_designer import BRIEF
@@ -330,6 +333,7 @@ def test_a_model_plans_each_request_through_the_tools_and_nothing_runs(groq, wor
 
 
 # ============================================================================================ refusals
+@pytest.mark.subprocess
 def test_refusals_say_what_is_missing(work, monkeypatch):
     from vantage.core import foundation_models as FM
     from vantage.core import splat_reproject as SP
@@ -425,6 +429,7 @@ def test_rig_perception_runs_on_recordings_and_reaches_the_read_tool(work, model
     assert all(k.startswith('left ') for k in out['focus']['regions']['Rig A']['car'])
 
 
+@pytest.mark.subprocess
 def test_rig_perception_drives_a_scene_set_in_the_fake_carla(work, models_ok, carla_ok, tmp_path):
     from test_rig_perception import Oracle
     from test_simcampaign import BASE, Runner, _project
@@ -450,6 +455,7 @@ def test_rig_perception_drives_a_scene_set_in_the_fake_carla(work, models_ok, ca
     assert r.summary['recordings'] == 6
 
 
+@pytest.mark.subprocess
 def test_foundation_range_sweeps_in_the_fake_carla(work, models_ok, carla_ok, tmp_path):
     import glob
     from test_foundation import GTDetector, _project, _runner
@@ -497,6 +503,7 @@ def test_robust_perception_runs_and_says_what_the_mounting_error_costs(work, mod
     assert got['run'] and got['from_plan']['step'] == 1
 
 
+@pytest.mark.slow
 def test_redrive_reports_how_much_of_the_drive_survives(work, tmp_path):
     pytest.importorskip('torch')
     from vantage.core import dataset as DSET
@@ -528,6 +535,7 @@ def test_redrive_reports_how_much_of_the_drive_survives(work, tmp_path):
     assert got['run'] and got['from_plan']['plan'] == rec['id']
 
 
+@pytest.mark.slow
 def test_design_runs_and_never_creates_a_variant(work, tmp_path):
     from test_rig_designer import BRIEF, _design_project
     p = _design_project()
@@ -543,6 +551,7 @@ def test_design_runs_and_never_creates_a_variant(work, tmp_path):
     assert p.analysis.designer['requirements'] and 'nothing was created' in r.message
 
 
+@pytest.mark.subprocess
 def test_the_learned_model_trains_and_a_campaign_proposes_evaluates_and_retrains(work, carla_ok, models_ok,
                                                                                   tmp_path):
     import numpy as np
@@ -620,9 +629,10 @@ def _batch(argv):
 def _saved_plan(tmp_path, work):
     from test_fleet_twin import fleet_of
     p = fleet_of(_rig(), n=3, records=4)
+    path = str(tmp_path / 'rig.vantage')
+    p.save(path)                            # (an approval names its project file: the project has one first)
     rec = _approved(p, [{'kind': 'risk_coverage', 'label': 'risk', 'values': [V('weight', 'fatal')]},
                         {'kind': 'fleet_twin', 'label': 'twin', 'values': []}], work)
-    path = str(tmp_path / 'rig.vantage')
     p.save(path)
     return path, rec
 
@@ -634,7 +644,7 @@ def test_a_saved_plan_runs_headless_from_its_record(work, tmp_path):
     path, rec0 = _saved_plan(tmp_path, work)
     p = Project.load(path)
     rec = CP.find(p, rec0['id'])
-    assert CP.verify(rec)
+    assert CP.verify(rec, p)
     run = CP.start_run(rec, 'batch')
     for i, s in enumerate(rec['steps']):
         r = CP.run_study_kind(p, s['kind'], s['settings'], str(tmp_path / f'step-{i + 1}-{s["kind"]}'), None,
@@ -654,6 +664,7 @@ def test_a_saved_plan_runs_headless_from_its_record(work, tmp_path):
                              CP.ticket(rr, 0)).rc == CP.EXIT_REFUSED
 
 
+@pytest.mark.slow
 def test_batch_run_plan_runs_study_steps(work, tmp_path, capsys):
     from vantage import batch
     if 'run_study_kind' not in open(batch.__file__, encoding='utf-8').read():
@@ -677,6 +688,7 @@ def _cards(panel):
     return panel.findChildren(CopilotCard)
 
 
+@pytest.mark.gui
 def test_offline_plan_card_approve_run_in_background_page_shows_it_and_read_tool_cites_it(app, win, work, models_ok,
                                                                                           tmp_path):
     from PyQt6.QtCore import Qt
@@ -730,6 +742,7 @@ def test_offline_plan_card_approve_run_in_background_page_shows_it_and_read_tool
         workdir.put(win.ctx.settings, str(old or ''))
 
 
+@pytest.mark.gui
 def test_cancel_a_running_study_step_in_the_app(app, win, work, models_ok, tmp_path):
     from test_rig_perception import FakeDetector
     from vantage import workdir

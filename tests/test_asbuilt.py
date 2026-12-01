@@ -186,6 +186,7 @@ def test_image_folders_are_found_by_subfolder_or_prefix(tmp_path):
 
 
 # ============================================================================ the recording
+@pytest.mark.slow
 def test_streams_are_mapped_and_read_while_moving(drive):
     res = drive['res']
     assert set(res.mapping.values()) == {c.tag for c in drive['plan'][1].cameras}
@@ -195,6 +196,7 @@ def test_streams_are_mapped_and_read_while_moving(drive):
         assert r['size'] == (672, 538) and r['ashape'] == (538, 672)
 
 
+@pytest.mark.slow
 def test_static_masks_match_the_simulation_of_the_rig_as_built(drive):
     """Over the pixels the frames decide, the static mask is the perturbed copy's simulated mask."""
     res, eng = drive['res'], drive['eng']
@@ -213,6 +215,7 @@ def test_static_masks_match_the_simulation_of_the_rig_as_built(drive):
     assert ml['iou_fit'] > ml['iou_plan'] + 0.05            # the fitted pose explains the mask
 
 
+@pytest.mark.slow
 def test_the_fitted_corrections_recover_the_injected_errors(drive):
     res = drive['res']
     ml = res.camera('ML')
@@ -239,6 +242,7 @@ def AXES_ERR(r):
     return f'{r["tag"]}: {r.get("fit")}'
 
 
+@pytest.mark.slow
 def test_a_camera_the_outline_cannot_check_takes_the_lidar_estimate_or_says_so(drive):
     res = drive['res']
     rr = res.camera('R')                               # its bumper is the shade of the plain road: no outline
@@ -277,6 +281,7 @@ def test_only_the_axes_the_lidar_pins_down_are_reported():
     assert AB.lidar_shown(dict(lid, observable=[True, False, True])) == [-0.86, 0.0, -0.53]
 
 
+@pytest.mark.slow
 def test_a_fake_carla_drive_in_other_traffic_reports_no_unpinned_lidar_estimate(tmp_path, monkeypatch):
     """Regression (round 8). The round-7 fake CARLA drive of test_sim (seed 4, image scale 0.1) with the Mini in the
     fake's traffic pool: the traffic changes, the mirror camera ML then has a few lidar depth edges in one frame, the
@@ -311,6 +316,7 @@ def test_a_fake_carla_drive_in_other_traffic_reports_no_unpinned_lidar_estimate(
                                             and jd['lidar_estimate']['reason'])
 
 
+@pytest.mark.slow
 def test_the_fisheye_image_circle_matches_the_lens_model(drive):
     fe = drive['res'].camera('FE')
     c = fe['circle']
@@ -321,6 +327,7 @@ def test_the_fisheye_image_circle_matches_the_lens_model(drive):
     assert not any('image circle' in f['message'] for f in drive['res'].findings)
 
 
+@pytest.mark.slow
 def test_the_as_built_coverage_equals_an_analysis_of_the_rig_as_built(drive):
     res, eng = drive['res'], drive['eng']
     q, w = drive['true']
@@ -344,6 +351,7 @@ def test_the_as_built_coverage_equals_an_analysis_of_the_rig_as_built(drive):
     assert res.asbuilt.name.startswith(f'{v.name} · as built ')
 
 
+@pytest.mark.slow
 def test_summary_doc_csv_files_and_export(drive, tmp_path):
     res = drive['res']
     p, v = drive['plan']
@@ -371,6 +379,7 @@ def test_summary_doc_csv_files_and_export(drive, tmp_path):
     assert img is not None and img.shape[1] > 2 * 640
 
 
+@pytest.mark.slow
 def test_the_as_built_variant_and_the_issues_list(drive):
     res = drive['res']
     p, v = drive['plan']
@@ -390,6 +399,7 @@ def test_the_as_built_variant_and_the_issues_list(drive):
     assert AB.issues(q) == []
 
 
+@pytest.mark.slow
 def test_mapping_overrides_take_a_stream_away_and_back(drive):
     p, v = drive['plan']
     info = AB.open_recording(drive['bag'])
@@ -412,6 +422,7 @@ def _only(p, v, tags):
     return p
 
 
+@pytest.mark.slow
 def test_a_nuscenes_folder_is_read(drive):
     p, v = make_project()
     _only(p, v, ('ML', 'F'))
@@ -423,6 +434,7 @@ def test_a_nuscenes_folder_is_read(drive):
     assert [c['tag'] for c in res.cameras] == ['F', 'ML']                   # hidden cameras are not checked
 
 
+@pytest.mark.slow
 def test_a_plain_image_folder_works(drive, tmp_path):
     """The bag's ML and F frames written as PNG files in a folder per camera: no motion data, so frames are kept by
     how much the picture changed."""
@@ -468,6 +480,7 @@ def test_a_recording_without_images_says_so(tmp_path):
         AB.run(p, Engine(), AB.AsBuiltSettings(path=path))
 
 
+@pytest.mark.slow
 def test_cancel_mid_run_and_a_scan_used_again(drive):
     p, v = make_project()
     _only(p, v, ('ML',))
@@ -489,6 +502,7 @@ def test_cancel_mid_run_and_a_scan_used_again(drive):
     assert other.scan is not res.scan and other.camera('ML')['frames'] <= 12
 
 
+@pytest.mark.slow
 def test_a_shift_is_fitted_when_asked_and_held_where_the_outline_cannot_tell(drive):
     p, v = make_project()
     _only(p, v, ('ML',))
@@ -517,6 +531,8 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_opens_runs_shows_adds_the_variant_and_undoes(app, win, drive, tmp_path):
     from vantage.ui.workspaces.asbuilt_ws import AsBuiltPage
     p, v = make_project()
@@ -605,6 +621,8 @@ def test_page_opens_runs_shows_adds_the_variant_and_undoes(app, win, drive, tmp_
     assert pg.result is None and pg.cams.rowCount() == 0 and pg.view.img is None
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_cancel(app, win, drive):
     from vantage.ui.workspaces.asbuilt_ws import AsBuiltPage
     p, v = make_project()

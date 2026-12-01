@@ -4,15 +4,21 @@ uncertainty, the date each sensor will leave its limit forecast, knocks flagged 
 to the design's tolerances. A fleet table coloured by urgency, each sensor's history with the smoothed band, its knocks,
 the forecast cone and its limits, the fleet's drift-rate distributions, watch folders per vehicle, the recalibration
 schedule. The analysis runs in the background (a few seconds for a big fleet); every edit is one undo step
-(project.analysis.fleet_twin)."""
+(project.analysis.fleet_twin).
+
+A ui.pagebase.PageBase: the twin is the page's study (its key is the core's own digest of everything the analysis
+reads, so a result of another fleet, plan or setting carries the badge, and an undo back to its inputs clears it).
+Beside it the page has two background jobs of its own that feed the twin: a recorded drive calibrated for a vehicle
+(Calibrate drive… and the watch folders) and the live streams read for rig-health drift. Both belong to the project
+open now (bound jobs): opened another meanwhile, they are cancelled and what they return is dropped, never added to
+the other project's vehicles. Every edit of the twin's slot (settings, observations, events, watch folders) is the
+study's own section: the coverage analysis does not run again for it."""
 from __future__ import annotations
 
 import os
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
                              QLineEdit, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -20,11 +26,13 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLay
 from ...core import fleet as FL
 from ...core import fleet_twin as FT
 from ..charts import ChartBase
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import ROW_H, ScrubSpinBox, StatusLine, ToggleSwitch, button, fit_width, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, StatusLine, ToggleSwitch, button, label
 
 JOB = 'fleet_twin'
 DRIVE_JOB = 'fleet_twin_drive'
+_NOTHING = object()                     # "nothing is drawn yet": the next show_result() fills the page, None included
 WATCH_STATE_TEXT = {'arriving': 'arriving', 'quiet': 'waiting until it is quiet', 'incomplete': 'not finished',
                     'ready': 'ready'}
 URG_COLOR = {'beyond': STATUS['critical'], 'due': STATUS['serious'], 'soon': STATUS['warning'], 'later': '#8fbf3a',
@@ -348,77 +356,48 @@ class RatesChart(ChartBase):
         p.end()
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    drive_done = pyqtSignal(object)
-    drive_failed = pyqtSignal(str)
-    health_done = pyqtSignal(object)
+class FleetTwinPage(PageBase):
+    title = 'Fleet twin'
+    subtitle = 'drift, forecasts and knocks'
+    blurb = ('Every vehicle\'s sensors over time, from the Fleet page\'s records, online self-calibrations of '
+             'recorded drives and rig-health drift: each axis\'s drift with its uncertainty, the date each sensor '
+             'will leave its limit, knocks flagged at once, and the measured drift as inputs to the design\'s '
+             'tolerances.')
+    study_id = 'fleet_twin'
+    settings_key = 'fleet_twin'             # the slot: settings, observations, events, watch folders, drives seen
+    # what key() (the core's digest) reads: the fleet and its settings, the twin's slot, the plan's sensors, the
+    # mounting tolerance and the critical targets' inverse tolerances (the limits)
+    depends = {S.FLEET, S.VARIANT, S.VARIANTS, S.LIBRARY, S.ANALYSIS, study('critical')}
+    auto_delay_ms = 500
+    job_kind = JOB
+    run_tip = 'Fit the fleet, find the knocks and forecast every sensor'
+    export_tip = ('fleet_twin.json (everything, with σ), fleet_twin.csv (the table), fleet_twin_schedule.csv, '
+                  'fleet_twin.png and fleet_twin_tolerances.json (the measured drift as tolerance inputs)')
+    export_caption = 'Export the fleet twin into'
+    exported_text = 'Exported the fleet twin to {folder}'
+    side_min_width = 360
+    split_sizes = (380, 1220)
 
-
-class FleetTwinPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: FT.TwinResult | None = None
-        self._for = None                        # the inputs key the result is for
-        self._gen = 0
-        self.busy = False
+    def init_state(self):
         self.reading = None                     # (vehicle id, path, key) of the drive being calibrated
         self.health_busy = False                # the live streams are being read
-        self.status_text = ''
-        self._dirty = True
-        self._shown = None
+        self._drawn = None                      # the result the table and the charts show
         self.sel = None                         # (vehicle id, tag)
         self.sel_axis = ''
         self.sel_vehicle = ''                   # the vehicle imports and the watch apply to
         self.watch_state = FT.WatchState()
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.drive_done.connect(self._drive_done)
-        self.sig.drive_failed.connect(self._drive_failed)
-        self.sig.health_done.connect(self._health_done)
-        self._auto = QTimer(self)
-        self._auto.setSingleShot(True)
-        self._auto.setInterval(500)
-        self._auto.timeout.connect(self._auto_run)
+        self.findings = []
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(2000)
         self.poll_timer.timeout.connect(self.poll_watch)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([380, 1220])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
 
     # ------------------------------------------------------------------ left: settings, imports, watch
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
         w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 4, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Fleet twin'))
-        top.addStretch(1)
-        top.addWidget(label('drift, forecasts and knocks', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Every vehicle\'s sensors over time, from the Fleet page\'s records, online '
-                           'self-calibrations of recorded drives and rig-health drift: each axis\'s drift with its '
-                           'uncertainty, the date each sensor will leave its limit, knocks flagged at once, and the '
-                           'measured drift as inputs to the design\'s tolerances.', muted=True, small=True, wrap=True))
-        ll.addSpacing(4)
         vr = QHBoxLayout()
         a = label('Plan', ink2=True)
         a.setFixedWidth(70)
@@ -440,8 +419,7 @@ class FleetTwinPage(QWidget):
         self.limit.setToolTip('Automatic: the critical targets\' inverse tolerances where a target sets the axis, else '
                               'the mounting tolerance (Analysis); or one of them, the Fleet page\'s tolerance, or '
                               'your own figures')
-        self.limit.activated.connect(lambda i: self._set(f'limits: {self.limit.itemText(i).lower()}',
-                                                         limit_source=self.limit.itemData(i)))
+        self.limit.activated.connect(self._limit_picked)
         lr.addWidget(self.limit, 1)
         ll.addLayout(lr)
         pr = QHBoxLayout()
@@ -453,8 +431,7 @@ class FleetTwinPage(QWidget):
         self.pool.addItem('Per sensor kind', 'kind')
         self.pool.setToolTip('Which vehicles a sensor\'s drift rate borrows strength from: the same position on the '
                              'other vehicles, or every sensor of its kind')
-        self.pool.activated.connect(lambda i: self._set(f'rate prior {self.pool.itemText(i).lower()}',
-                                                        pool=self.pool.itemData(i)))
+        self.pool.activated.connect(self._pool_picked)
         pr.addWidget(self.pool, 1)
         ll.addLayout(pr)
         ar = QHBoxLayout()
@@ -484,6 +461,12 @@ class FleetTwinPage(QWidget):
             g.addWidget(f, i, 1)
             self.fields[key] = f
         ll.addLayout(g)
+        dl = QHBoxLayout()
+        dl.addStretch(1)
+        self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default settings')
+        self.b_defaults.clicked.connect(self._defaults)
+        dl.addWidget(self.b_defaults)
+        ll.addLayout(dl)
         ll.addSpacing(6)
         ll.addWidget(label('Vehicle', bold=True))
         vh = QHBoxLayout()
@@ -496,12 +479,12 @@ class FleetTwinPage(QWidget):
         self.b_import = button('Import calibration…', None, 'import',
                                'An online self-calibration\'s JSON export: its segments become observations of the '
                                'vehicle (dated by the date below, else the drive\'s own clock)')
-        self.b_import.clicked.connect(lambda: self.import_online())
+        self.b_import.clicked.connect(self._import_clicked)
         ir.addWidget(self.b_import)
         self.b_drive = button('Calibrate drive…', None, 'folder',
                               'A recorded drive (nuScenes folder or ROS 2 bag): calibrated in the background, its '
                               'segments added to the vehicle')
-        self.b_drive.clicked.connect(lambda: self.calibrate_drive())
+        self.b_drive.clicked.connect(self._drive_clicked)
         ir.addWidget(self.b_drive)
         ir.addStretch(1)
         ll.addLayout(ir)
@@ -523,14 +506,14 @@ class FleetTwinPage(QWidget):
         wr = QHBoxLayout()
         self.b_watch = button('Set folder…', None, 'folder', 'New drives arriving in this folder are calibrated in the '
                                                              'background and added to the vehicle, once each')
-        self.b_watch.clicked.connect(lambda: self.set_watch_folder())
+        self.b_watch.clicked.connect(self._watch_clicked)
         wr.addWidget(self.b_watch)
         self.watch_on = ToggleSwitch('Watching')
         self.watch_on.setToolTip('Read new drives as they arrive')
         self.watch_on.toggled.connect(self._watch_toggled)
         wr.addWidget(self.watch_on)
         self.b_unwatch = button('Remove', 'ghost', None, 'Stop watching this vehicle\'s folder')
-        self.b_unwatch.clicked.connect(lambda: self.set_watch_folder(''))
+        self.b_unwatch.clicked.connect(self._unwatch_clicked)
         wr.addWidget(self.b_unwatch)
         wr.addStretch(1)
         ll.addLayout(wr)
@@ -540,52 +523,55 @@ class FleetTwinPage(QWidget):
         self.b_health = button('Read rig health', None, 'sync',
                                'Watch the live camera streams of this vehicle (the Rig health page\'s sources) for a '
                                'few seconds: a body edge off the plan becomes a drift event on the timeline')
-        self.b_health.clicked.connect(lambda: self.read_rig_health())
+        self.b_health.clicked.connect(self._health_clicked)
         hr.addWidget(self.b_health)
         hr.addStretch(1)
         ll.addLayout(hr)
         ll.addSpacing(4)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
-        b_def = button('Defaults', 'ghost', None, 'Back to the default settings')
-        b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_cancel = button('Cancel', None, None, 'Stop the analysis that is running')
-        self.b_cancel.clicked.connect(self.cancel)
-        bl.addWidget(self.b_cancel)
-        self.b_run = button('Run', 'primary', None, 'Fit the fleet, find the knocks and forecast every sensor')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        b2 = QHBoxLayout()
-        self.b_export = button('Export…', None, 'export',
-                               'fleet_twin.json (everything, with σ), fleet_twin.csv (the table), '
-                               'fleet_twin_schedule.csv, fleet_twin.png and fleet_twin_tolerances.json (the measured '
-                               'drift as tolerance inputs)')
-        self.b_export.clicked.connect(lambda: self.export())
-        b2.addWidget(self.b_export)
-        self.b_sched = button('Schedule CSV…', None, 'export', 'The recalibration schedule: which vehicle and sensor '
-                                                               'next, by date')
-        self.b_sched.clicked.connect(lambda: self.export_schedule())
-        b2.addWidget(self.b_sched)
-        b2.addStretch(1)
-        ll.addLayout(b2)
         self.b_tol = button('Use as mounting tolerance', None, 'tolerance',
                             'Set the project\'s mounting tolerance (Analysis: the tolerance studies) to the measured '
                             'fleet\'s spread after "Tolerance after" days: ± 2 σ, the largest over the cameras '
                             '(one undo step)')
-        self.b_tol.clicked.connect(lambda: self.use_tolerance())
+        self.b_tol.clicked.connect(self._tol_clicked)
         ll.addWidget(self.b_tol)
         ll.addWidget(label(FT.ASSUMPTIONS, muted=True, small=True, wrap=True))
-        ll.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(340)
-        return sc
+        lay.addWidget(w)
+
+    def build_footer(self, row):
+        self.b_sched = button('Schedule CSV…', None, 'export', 'The recalibration schedule: which vehicle and sensor '
+                                                               'next, by date')
+        self.b_sched.clicked.connect(self._sched_export_clicked)
+        row.addWidget(self.b_sched)
+
+    def build_main(self):
+        return self._right()
+
+    def _limit_picked(self, i):
+        self._set(f'limits: {self.limit.itemText(i).lower()}', limit_source=self.limit.itemData(i))
+
+    def _pool_picked(self, i):
+        self._set(f'rate prior {self.pool.itemText(i).lower()}', pool=self.pool.itemData(i))
+
+    def _import_clicked(self, *_):
+        self.import_online()
+
+    def _drive_clicked(self, *_):
+        self.calibrate_drive()
+
+    def _watch_clicked(self, *_):
+        self.set_watch_folder()
+
+    def _unwatch_clicked(self, *_):
+        self.set_watch_folder('')
+
+    def _health_clicked(self, *_):
+        self.read_rig_health()
+
+    def _tol_clicked(self, *_):
+        self.use_tolerance()
+
+    def _sched_export_clicked(self, *_):
+        self.export_schedule()
 
     # ------------------------------------------------------------------ right: table, charts, schedule, findings
     def _right(self):
@@ -605,6 +591,7 @@ class FleetTwinPage(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.table.cellClicked.connect(self._cell_clicked)
+        self.table.setMinimumSize(320, ROW_H * 5)   # honest minimums: a smaller window scrolls the pane
         split.addWidget(self.table)
         mid = QWidget()
         ml = QVBoxLayout(mid)
@@ -627,6 +614,7 @@ class FleetTwinPage(QWidget):
         bl.addWidget(label('Recalibration schedule', bold=True))
         self.sched = _tbl(SCHED_COLS)
         self.sched.cellClicked.connect(self._sched_clicked)
+        self.sched.setMinimumSize(320, ROW_H * 4)
         bl.addWidget(self.sched, 1)
         bl.addWidget(label('Findings', bold=True))
         fw = QWidget()
@@ -636,11 +624,11 @@ class FleetTwinPage(QWidget):
         fs = QScrollArea()
         fs.setWidgetResizable(True)
         fs.setWidget(fw)
+        fs.setMinimumHeight(56)
         bl.addWidget(fs, 1)
         split.addWidget(bottom)
         split.setSizes([260, 520, 300])
         rl.addWidget(split, 1)
-        self.findings = []
         return w
 
     # ------------------------------------------------------------------ settings
@@ -649,6 +637,8 @@ class FleetTwinPage(QWidget):
         return FT.settings_of(self.ctx.store.project)
 
     def _store(self, st: FT.FleetTwinSettings, text) -> bool:
+        if self._syncing:
+            return False
         new = FT.FleetTwinSettings.from_dict(st.to_dict()).to_dict()
         if new == self.settings.to_dict():
             self._sync_fields()
@@ -656,8 +646,12 @@ class FleetTwinPage(QWidget):
 
         def fn(p):
             FT.ensure_slot(p)['settings'] = new
-        self.ctx.store.edit('analysis', fn, f'Fleet twin · {text}')
+        self._edit(fn, text)
         return True
+
+    def _edit(self, fn, text):
+        """One undo step on the twin's slot (project.analysis.fleet_twin), heard as the study's own section."""
+        return self.ctx.store.edit_study(self.settings_key, fn, f'Fleet twin · {text}')
 
     def _set(self, text, **kw):
         st = self.settings
@@ -681,6 +675,9 @@ class FleetTwinPage(QWidget):
         if uid != self.settings.variant:
             v = self.ctx.store.project.variant_by_uid(uid)
             self._set(f'plan {v.name if v else "of the fleet"}', variant=uid)
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
         st = self.settings
@@ -760,7 +757,7 @@ class FleetTwinPage(QWidget):
             if seen is not None:
                 FT.mark_seen(p, vid, seen[0], seen[1])
             return n
-        return self.ctx.store.edit('analysis', fn, f'Fleet twin · {text}')
+        return self._edit(fn, text)
 
     def import_online(self, path=None, date=None):
         """Import an online self-calibration's JSON export for the selected vehicle (one undo step). Returns the
@@ -817,8 +814,7 @@ class FleetTwinPage(QWidget):
 
         def fn(p):
             FT.set_watch(p, vid, folder or None, True)
-        self.ctx.store.edit('analysis', fn, f'Fleet twin · watch folder of {self._vehicle_name(vid)}'
-                            + ('' if folder else ' removed'))
+        self._edit(fn, f'watch folder of {self._vehicle_name(vid)}' + ('' if folder else ' removed'))
         self._sync_watch()
         return True
 
@@ -827,9 +823,11 @@ class FleetTwinPage(QWidget):
         if w is None:
             return
 
+        vid = self.sel_vehicle
+
         def fn(p):
-            FT.set_watch(p, self.sel_vehicle, w['folder'], bool(on))
-        self.ctx.store.edit('analysis', fn, f'Fleet twin · watching {"on" if on else "off"}')
+            FT.set_watch(p, vid, w['folder'], bool(on))
+        self._edit(fn, f'watching {"on" if on else "off"}')
         self._sync_watch()
 
     def poll_watch(self):
@@ -851,32 +849,31 @@ class FleetTwinPage(QWidget):
         project = self.ctx.store.project.snapshot()
         win = self.ctx.window
         eng = self._engine()
-        self.reading = (vid, path, key)
-        self.watch_state.busy.add((vid, key))
-        self._sync_watch()
+        token = (vid, path, key)
+        page = self
 
         def work(progress, cancel):
             return (vid, path, key, FT.read_drive(project, vid, path, eng, progress, cancel, date=date))
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(DRIVE_JOB, f'Calibrating {os.path.basename(path.rstrip(os.sep))}', work,
-                             lambda out: self._drive_done(out), lambda m: self._drive_failed(m))
-            if not ok:
-                self.reading = None
-                self.watch_state.busy.discard((vid, key))
-            return ok
 
-        def thread():
-            try:
-                self.sig.drive_done.emit(work(lambda f, t='': None, lambda: False))
-            except RuntimeError:
-                pass
-            except Exception as e:                          # noqa: BLE001
-                try:
-                    self.sig.drive_failed.emit(f'{type(e).__name__}: {e}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+        def done(out):
+            page._drive_done(out, token)
+
+        def failed(msg):
+            page._drive_failed(msg, token)
+        # bound: the drive is read for a vehicle of the project open now. Opened another meanwhile, the job is
+        # cancelled and neither callback is called: its observations never reach the other project's vehicles
+        # (_project_replaced forgets the reading)
+        title = f'Calibrating {os.path.basename(path.rstrip(os.sep))}'
+        if win is not None and hasattr(win, 'run_job'):
+            ok = win.run_job(DRIVE_JOB, title, work, done, failed, bound=True)
+        else:
+            ok = self.jobs.start(title, work, done, failed, kind=DRIVE_JOB, owner=self, bound=True,
+                                 exclusive=True) is not None
+        if ok:
+            self.reading = token
+            self.watch_state.busy.add((vid, key))
+        self._sync_watch()
+        return ok
 
     def read_rig_health(self, seconds=3.0, run_for=None) -> bool:
         """Read the live streams of the plan's cameras (project.streams) for a few seconds in the background
@@ -893,24 +890,29 @@ class FleetTwinPage(QWidget):
             self.ctx.msg('No camera of the plan has a live stream: set them on the Rig health page.', 5000)
             return False
         project = p.snapshot()
+        page = self
+
+        def work(progress, cancel):
+            try:
+                return run_for(project, cams, seconds)
+            except Exception as e:                          # noqa: BLE001  a stream that cannot be read: shown
+                return e
+
+        def done(snap):
+            page._health_done((vid, snap))
+
+        def failed(msg):
+            page._health_done((vid, RuntimeError(msg.splitlines()[0] if msg else 'unknown error')))
+        # bound, as the drive job: its drift events are of this project's vehicle
+        if self.jobs.start('Reading rig health', work, done, failed, owner=self, bound=True) is None:
+            return False                                    # the window is closing
         self.health_busy = True
         self._sync_watch()
-
-        def thread():
-            try:
-                snap = run_for(project, cams, seconds)
-                self.sig.health_done.emit((vid, snap))
-            except RuntimeError:
-                pass
-            except Exception as e:                          # noqa: BLE001  a stream that cannot be read
-                try:
-                    self.sig.health_done.emit((vid, e))
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
         return True
 
     def _health_done(self, out):
+        if self._gone():
+            return
         self.health_busy = False
         vid, snap = out
         if isinstance(snap, Exception):
@@ -920,15 +922,17 @@ class FleetTwinPage(QWidget):
         p = self.ctx.store.project
         evs = FT.rig_health_events(p, snap, vid, variant=FT.plan_variant(p))
         if evs:
-            self.ctx.store.edit('analysis', lambda q: FT.add_events(q, evs),
-                                f'Fleet twin · {len(evs)} rig-health drift event{"s" * (len(evs) != 1)}')
+            self._edit(lambda q: FT.add_events(q, evs),
+                       f'{len(evs)} rig-health drift event{"s" * (len(evs) != 1)}')
         cams = snap.get('cameras', {}) if isinstance(snap, dict) else {}
         self.ctx.msg(f'Rig health: {len(evs)} of {len(cams)} camera{"s" * (len(cams) != 1)} with the body edge off '
                      'the plan.', 6000)
         self._sync_watch()
 
-    def _drive_done(self, out):
-        if self.reading is None:
+    def _drive_done(self, out, token=None):
+        # only the drive this page is waiting for: one started for a project since replaced, or before a newer
+        # reading began, adds nothing
+        if self._gone() or self.reading is None or (token is not None and token != self.reading):
             return
         vid, path, key = self.reading
         self.reading = None
@@ -949,7 +953,9 @@ class FleetTwinPage(QWidget):
         self.ctx.msg(f'{name}: {rep["status"]} · {rep["message"]}', 6000)
         self._sync_watch()
 
-    def _drive_failed(self, msg):
+    def _drive_failed(self, msg, token=None):
+        if self._gone() or (token is not None and token != self.reading):
+            return
         if self.reading is not None:
             vid, path, key = self.reading
             self.reading = None
@@ -958,93 +964,32 @@ class FleetTwinPage(QWidget):
             def fn(p):
                 FT.mark_seen(p, vid, key, {'drive': os.path.basename(path.rstrip(os.sep)), 'status': 'error',
                                            'message': msg.splitlines()[0][:200], 'observations': 0})
-            self.ctx.store.edit('analysis', fn, 'Fleet twin · a drive could not be read')
+            self._edit(fn, 'a drive could not be read')
         self.ctx.msg(f'The drive could not be calibrated: {msg.splitlines()[0]}', 6000)
         self._sync_watch()
 
     # ------------------------------------------------------------------ run
     def _engine(self):
         """An analysis engine a worker may use (the window's shared one; None: the worker makes its own)."""
-        win = self.ctx.window
-        if win is not None and hasattr(win, '_shared_engine'):
-            return win._shared_engine()
-        an = getattr(self.ctx, 'analysis', None)
-        return an.engine.share() if an is not None and hasattr(an, 'engine') else None
+        return self.engine_for(None)
+
+    def key(self):
+        """The core's own digest of everything the twin reads (the fleet, the slot without the watch folders, the
+        settings, the as-of date, the plan's sensors, the limits)."""
+        p = self.ctx.store.project
+        return FT._key_of(p, FT.settings_of(p))
 
     def _inputs_key(self):
-        return FT._key_of(self.ctx.store.project, self.settings)
+        return self.current_key()
 
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for != self._inputs_key()
+    def running_text(self, snapshot):
+        return 'Fitting the fleet…'
 
-    def _auto_run(self):
-        if self.isVisible() and not self.busy and (self.result is None or self.stale):
-            self.run()
-
-    def run(self) -> bool:
-        if self.busy:
-            return False
-        p = self.ctx.store.project
-        res = FT.cached(p)
-        if res is not None:                                # the same inputs ran already (here or elsewhere)
-            self.result, self._for = res, self._inputs_key()
-            self.status_text = self._status_of(res)
-            self.refresh()
-            return True
-        project = p.snapshot()
-        win = self.ctx.window
-        eng = self._engine()
-        self._gen += 1
-        gen = self._gen
-        self._cancel = threading.Event()
-        cancel_ev = self._cancel
-        key = (p, self._inputs_key())
-        self.busy = True
-        self.status_text = 'Fitting the fleet…'
-
-        def work(progress, cancel):
-            out = FT.run(project, eng, FT.settings_of(project), None, progress,
-                         lambda: cancel() or cancel_ev.is_set())
-            if out is not None:                            # cached for the live project's key too
-                with FT._lock:
-                    FT._CACHE[key[1]] = out
-            return out
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Fleet twin', work, lambda out: self._done(gen, (key, out)),
-                             lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.status_text = ''
-                self.ctx.msg('The fleet twin is still running: cancel it first.', 4000)
-            self.refresh()
-            return ok
-
-        def thread():
-            try:
-                out = work(lambda f, text='': None, lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, out))
-            except RuntimeError:
-                pass
-            except Exception as e:                          # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        self.refresh()
-        return True
-
-    def cancel(self):
-        if not self.busy:
-            return
-        self._cancel.set()
-        win = self.ctx.window
-        job = getattr(win, '_jobs', {}).get(JOB) if win is not None else None
-        if job is not None:
-            job['cancel'].set()
-        self.status_text = 'Cancelling…'
-        self.refresh()
+    def compute(self, snapshot, engine, progress, cancel):
+        hit = FT.cached(snapshot)                           # the same inputs ran already (here or elsewhere)
+        if hit is not None:
+            return hit
+        return FT.run(snapshot, engine, FT.settings_of(snapshot), None, progress, cancel)
 
     @staticmethod
     def _status_of(res):
@@ -1052,78 +997,59 @@ class FleetTwinPage(QWidget):
         return (f'{m["cells"]} sensors on {m["vehicles"]} vehicles from {m["observations"]} observations · '
                 f'{m["knocks"]} knock{"s" * (m["knocks"] != 1)} · {m["seconds"]:.1f} s')
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._for = res, key[1]
-        self.status_text = self._status_of(res)
-        self.refresh()
-        self.ctx.msg(f'Fleet twin: {self.status_text}', 5000)
-        if self.stale:
-            self._auto.start()
+    def describe(self, res):
+        return self._status_of(res)
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
+    def on_current(self, res):
+        self.ctx.msg(f'Fleet twin: {self.status_text}', 5000)
+
+    def take_result(self, res) -> bool:
+        """A result worked out elsewhere for the project as it is now (a step of an approved plan, on a snapshot with
+        the settings the plan has just put here): shown as this page's own, current, as if its Run had made it."""
+        if res is None or self._gone():
+            return False
+        v = self.ctx.store.project.variant
+        PageBase._done(self, self._gen, self.current_key(), (v.uid, v.name), res)
+        return True
+
+    def _done(self, gen, *args):
+        if len(args) == 1:                                  # the plan runner's older call: ((project, key), result)
+            (p, _key), res = args[0]
+            if p is self.ctx.store.project:
+                self.take_result(res)
             return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
+        super()._done(gen, *args)
 
     # ------------------------------------------------------------------ show
-    def _on_change(self, *_):
-        if self.isVisible():
-            self._sync_fields()
-            self.refresh()
-            self._auto.start()
-        else:
-            self._dirty = True
-
-    def _on_replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.busy, self.sel = None, None, False, None
-        self.reading = None
+    def _project_replaced(self, *_):
+        # what was being read belonged to the project before: its jobs are dropped by the JobManager (bound)
+        self.sel, self.reading, self.health_busy = None, None, False
         self.watch_state = FT.WatchState()
-        self.status_text = ''
-        self._shown = None
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self._auto.start()
+        self._drawn = _NOTHING                              # the table of the project before is emptied
+        super()._project_replaced()
 
-    def _retheme(self, *_):
-        self._shown = None
-        self.refresh()
+    def _theme_changed(self, *_):
+        self._drawn = _NOTHING                              # the table's colours are the theme's: filled again
+        super()._theme_changed()
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.activate()
+    def shutdown(self):
+        self.poll_timer.stop()
+        super().shutdown()
 
-    def activate(self):
-        self._dirty = False
-        self._sync_fields()
-        self.refresh()
-        self._auto.start()
-
-    def refresh(self):
+    def refresh_status(self):
+        super().refresh_status()
         res = self.result
-        self.b_run.setEnabled(not self.busy)
-        self.b_cancel.setEnabled(self.busy)
-        for b in (self.b_export, self.b_sched, self.b_tol):
-            b.setEnabled(res is not None and not self.busy)
-        empty = not FL.vehicles(self.ctx.store.project)
-        text = self.status_text or ('Add vehicles and their records on the Fleet page (Calibrate ▸ Fleet…), or '
-                                    'import online self-calibrations here.' if empty else 'Ready: Run fits the fleet.')
-        self.status.setText(text + (' · stale: the fleet or the settings changed since' if self.stale else ''))
-        if res is self._shown:
+        for b in (self.b_sched, self.b_tol):
+            b.setEnabled(res is not None)
+        if not self.status_text:
+            empty = not FL.vehicles(self.ctx.store.project)
+            self.status.setText('Add vehicles and their records on the Fleet page (Calibrate ▸ Fleet…), or import '
+                                'online self-calibrations here.' if empty else 'Ready: Run fits the fleet.')
+
+    def show_result(self, res):
+        if res is self._drawn:
             return
-        self._shown = res
+        self._drawn = res
         self._fill_table(res)
         self._fill_sched(res)
         self._fill_findings(res)
@@ -1250,21 +1176,15 @@ class FleetTwinPage(QWidget):
         return dict(FT.summary(self.result), stale=self.stale)
 
     # ------------------------------------------------------------------ exports and the hand-off
+    def write_export(self, res, folder):
+        return FT.export(res, self.ctx.store.project, folder, picks=[self.sel] if self.sel else None)
+
     def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the fleet twin into')
-            if not folder:
-                return []
         try:
-            paths = FT.export(res, self.ctx.store.project, folder, picks=[self.sel] if self.sel else None)
+            return super().export(folder)
         except (OSError, ValueError) as e:
             self.ctx.msg(f'Export failed: {e}', 6000)
             return []
-        self.ctx.msg(f'Exported the fleet twin to {folder}', 5000)
-        return paths
 
     def export_schedule(self, path=None):
         res = self.result

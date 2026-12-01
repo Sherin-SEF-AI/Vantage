@@ -12,7 +12,9 @@ Loads, steady and peak (every visible device of the variant):
 - a lidar, radar, GNSS antenna or IMU: its library model's power figure (nominal). A GNSS antenna is powered over its
   coax by the receiver; it counts on the GNSS · IMU circuit.
 - compute, recorder, network switch and the time server (PTP grandmaster): the settings' figures; other loads (fans,
-  displays, a laptop) as the user lists them, each with its own steady and peak power and circuit.
+  displays, a laptop) as the user lists them, each with its own steady and peak power and circuit. The compute figure
+  is the compute platform's top power mode (core.platforms: 60 W for the default Jetson AGX Orin) until one is typed;
+  each further compute unit of the project is a load of its own at its platform's figure.
 Peak: a lidar spins up at lidar_peak × its steady power for a few seconds (plus a cold-start heater when one is set),
 everything else switches on at peak_factor × its steady power; the peak assumes everything switches on at once.
 
@@ -140,7 +142,8 @@ class PowerSettings:
     lidar_peak: float = 2.0            # a lidar's spin-up × its steady power, for a few seconds
     peak_factor: float = 1.2           # everything else at switch-on × its steady power
     lidar_heater_w: float = 0.0        # a lidar's cold-start heater on top of its peak (0 = none)
-    compute_w: float = 60.0            # Jetson AGX Orin in its top power mode
+    compute_w: float = 60.0            # the first compute unit in its top power mode; settings_of() takes it from
+                                       # the project's platform (core.platforms) when the project stores none
     recorder_w: float = 40.0
     switch_w: float = 15.0
     ptp_w: float = 5.0                 # time server / PTP grandmaster
@@ -224,6 +227,19 @@ class PowerSettings:
         return steady * self.peak_factor
 
 
+def settings_of(project) -> PowerSettings:
+    """The project's power settings. The compute power the project does not store (nobody typed one) is the first
+    compute unit's platform figure (core.platforms; the default platform's is the 60 W this used before platforms)."""
+    d = getattr(getattr(project, 'analysis', None), 'power', None)
+    st = PowerSettings.from_dict(d)
+    if not (isinstance(d, dict) and 'compute_w' in d):
+        from . import platforms
+        w = platforms.power_w(project, 1)
+        if w > 0:
+            st.compute_w = _clamp(w, LIMITS['compute_w'])
+    return st
+
+
 @dataclass
 class PowerResult:
     settings: PowerSettings
@@ -286,7 +302,8 @@ def route_length(project, s) -> float:
     if r is not None:
         return r
     e = project.ecu
-    d = abs(s.x - e.x) + abs(s.y - e.y) + abs(s.z - e.z)
+    ux, uy, uz = R.unit_position(project, s)[1]        # the unit this device is cabled to (the first: e.x, e.y, e.z)
+    d = abs(s.x - ux) + abs(s.y - uy) + abs(s.z - uz)
     d = d if math.isfinite(d) else 0.0
     return float(d * _num(e.route_factor, 1.0) + _num(e.service_loop_m))
 
@@ -365,11 +382,11 @@ def run(project, engine=None, settings: PowerSettings | None = None, variant=Non
         cancel=None) -> PowerResult:
     """The power budget of a variant (default the active one). Rows: every visible camera, lidar, radar, GNSS antenna
     and IMU, then compute, recorder, switch and time server (when not 0 W) and the other loads, each with key (uid or
-    fixed key), tag, kind, model, source (module | library | missing | setting | user), steady_w, peak_w,
+    fixed key), tag, kind, model, source (module | library | missing | setting | platform | user), steady_w, peak_w,
     circuit, steady_a and peak_a (at the device), enclosure, and for a cabled device cable_m, awg, cable_ohm, v_steady,
     v_peak, drop_v/drop_pct, peak_drop_v/peak_drop_pct, loss_w and cable_severity. Cheap; engine, progress and cancel
     are accepted for the module contract and not needed."""
-    st = settings or PowerSettings.from_dict(getattr(project.analysis, 'power', None))
+    st = settings or settings_of(project)
     v = variant or project.variant
     rows = []
     for c in v.cameras:
@@ -402,6 +419,12 @@ def run(project, engine=None, settings: PowerSettings | None = None, variant=Non
         w = getattr(st, attr)
         if w > 0:
             rows.append(_device(st, key, '', tag, key, model or project.ecu.name, 'setting', w, st.peak_of(key, w), i))
+        if key == 'compute':                  # further compute units (two recorders …): each at its platform's figure
+            from . import platforms
+            for idx, name, plat, uw in platforms.further_power(project):
+                k = f'compute:{idx}'
+                rows.append(_device(st, k, '', name, 'compute', plat, 'platform', uw, st.peak_of('compute', uw),
+                                    idx - 1, enclosure=k in st.enclosure or 'compute' in st.enclosure))
     for i, (name, steady, peak, circ, enc) in enumerate(st.other):
         rows.append(_device(st, f'other:{i}', '', name, 'other', 'Other load', 'user', steady, peak, i, circ, enc))
     typed = any(str(o[0]).startswith('Cleaning:') for o in st.other)       # cleaning.power_budget added them already

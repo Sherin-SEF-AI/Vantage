@@ -7,6 +7,10 @@ at least the class's minimum pixel height. The pixel height is the distance betw
 bottom and top through the camera's real lens model (exact, no small-angle approximation); the width likewise between
 its left and right edges, square to the line of sight.
 
+Extent occlusion (core.extent; settings extent_occlusion, off by default): with it on, the object is hidden by its
+extent, not by its centre: it is seen when at least extent_min_visible of a grid of samples over it is not hidden, and
+the pixel height that is compared with the class's minimum is its visible part's. Off, everything is as above.
+
 Directions are azimuths about the vehicle centre (the middle of the body's bounding box, on the ground), counter-
 clockwise from +x (forward); ranges are measured from that centre, on the ground, in metres.
 
@@ -65,6 +69,9 @@ try:                                    # thermal (LWIR) cameras at night: core.
 except ImportError:                     # pragma: no cover
     _TH = None
 
+_EXTENT_DEFAULTS = {'extent_occlusion': 'off', 'extent_min_visible': 0.5, 'extent_cols': 5, 'extent_rows': 8}
+
+
 def clean_class(c) -> dict | None:
     """An object class as stored ({name, height, width, min_px, base}), or None when it is not a usable one."""
     try:
@@ -85,9 +92,28 @@ class PerceptionSettings:
     max_range: float = 250.0
     azimuths: int = 360
     samples: int = 120               # ranges per azimuth, log-spaced from 1 m to max_range
+    # extent occlusion (core.extent): off = an object is hidden when its centre is, as always; on = by its extent,
+    # seen when at least extent_min_visible of extent_cols × extent_rows samples over it is not hidden, its pixel
+    # height the visible part's. The three figures are also what the other studies that switch it on use.
+    extent_occlusion: str = 'off'
+    extent_min_visible: float = 0.5
+    extent_cols: int = 5
+    extent_rows: int = 8
 
     def to_dict(self):
-        return asdict(self)
+        """The stored form. The extent keys are written only where they differ from the defaults, so a project that
+        never touched them is stored exactly as before they existed."""
+        d = asdict(self)
+        for k, v in _EXTENT_DEFAULTS.items():
+            if d.get(k) == v:
+                d.pop(k)
+        return d
+
+    def extent(self):
+        """The extent settings as core.extent takes them."""
+        from .extent import ExtentSettings
+        return ExtentSettings.from_dict({'mode': self.extent_occlusion, 'min_visible': self.extent_min_visible,
+                                         'cols': self.extent_cols, 'rows': self.extent_rows})
 
     @staticmethod
     def from_dict(d: dict | None) -> 'PerceptionSettings':
@@ -121,6 +147,11 @@ class PerceptionSettings:
                     continue
                 if math.isfinite(v):
                     setattr(s, k, type(getattr(s, k))(min(max(v, lo), hi)))
+        from .extent import ExtentSettings, KEYS
+        ex = ExtentSettings.from_dict({'mode': d.get('extent_occlusion'), **{v: d[k] for k, v in KEYS.items()
+                                                                              if k in d}})
+        s.extent_occlusion, s.extent_min_visible, s.extent_cols, s.extent_rows = ex.mode, ex.min_visible, ex.cols, \
+            ex.rows
         return s
 
     def object_classes(self) -> list:
@@ -146,6 +177,7 @@ class PerceptionResult:
     metrics: dict
     variant_uid: str = ''
     weather: dict | None = None     # core.weather: the condition, its camera figures and the compared conditions
+    resolved: np.ndarray | None = None   # (C, K, A, R) bool: each camera resolving the class at (azimuth, range)
 
     def tag(self, i):
         return self.cams[i][1] if 0 <= i < len(self.cams) else None
@@ -164,17 +196,23 @@ def _project(P, pos, W2O, intr):
 
 
 def _angular_px(intr, theta):
-    """Local angular resolution, px/rad: the geometric mean of radial and tangential sampling."""
+    """Local angular resolution, px/rad: the geometric mean of radial and tangential sampling (with a rectilinear
+    lens's radial distortion terms where it has them, as Intrinsics.density_px_per_cm; None: the plain forms)."""
     th = np.maximum(np.asarray(theta, float), 1e-4)
-    rad = np.maximum(dr_dtheta(th, intr.f_mm, intr.projection, intr.kb), 1e-9) / intr.pixel_mm
-    tan = np.maximum(r_of_theta(th, intr.f_mm, intr.projection, intr.kb), 1e-12) / intr.pixel_mm / np.sin(
+    k = getattr(intr, 'radial', None)
+    rad = np.maximum(dr_dtheta(th, intr.f_mm, intr.projection, intr.kb, k), 1e-9) / intr.pixel_mm
+    tan = np.maximum(r_of_theta(th, intr.f_mm, intr.projection, intr.kb, k), 1e-12) / intr.pixel_mm / np.sin(
         np.minimum(th, math.pi - 1e-3))
     return np.sqrt(rad * tan * intr.aspect)
 
 
-def object_pixels(cam, intr, ground_xy, cls: ObjectClass, cube=None):
+def object_pixels(cam, intr, ground_xy, cls: ObjectClass, cube=None, extent=None):
     """Height and width in pixels of the object standing at each ground point (N, 2), and whether the camera sees it
-    (inside the image and the lens circle, centre not hidden by the body)."""
+    (inside the image and the lens circle, centre not hidden by the body).
+
+    extent (a core.extent.ExtentSettings that is on; None or off: the centre ray, as above): the object is hidden
+    by its extent. It is seen when at least extent.min_visible of a grid of samples over it is not hidden, and the
+    height and width returned are those of its visible part (core.extent says how)."""
     G = np.asarray(ground_xy, float).reshape(-1, 2)
     n = len(G)
     pos = cam.pos()
@@ -194,6 +232,16 @@ def object_pixels(cam, intr, ground_xy, cls: ObjectClass, cube=None):
     w = np.hypot(ur - ul, vr - vl)
     mid = np.c_[G, np.full(n, zm)]
     seen = okb & okt
+    if extent is not None and extent.on and cube is not None:
+        from . import extent as EX
+        idx = np.flatnonzero(seen)                       # only the objects in the image are worth sampling
+        v = EX.visibility(pos, G[idx], cls, cube, extent)
+        keep = (v.fraction >= extent.min_visible) & (v.fraction > 0)
+        hv, wv = np.zeros(n), np.zeros(n)
+        hv[idx] = np.where(keep, h[idx] * v.height_share, 0.0)
+        wv[idx] = np.where(keep & okl[idx] & okr[idx], w[idx] * v.width_share, 0.0)
+        seen[idx] = keep
+        return hv, wv, seen
     if cube is not None:
         d = mid - pos
         dist = np.linalg.norm(d, axis=1)
@@ -310,6 +358,7 @@ def analyse(project, engine, res=None, settings: PerceptionSettings | None = Non
         if all(c.id != o.id for o in conds):
             conds.append(c)
     classes = st.object_classes()
+    ext = st.extent() if st.extent_occlusion == 'on' else None      # None: the centre ray, exactly as before
     vg = engine.vehicle_geom(project)
     if vg is not None:
         lo, hi = vg.bbox
@@ -360,7 +409,7 @@ def analyse(project, engine, res=None, settings: PerceptionSettings | None = Non
         for k, cls in enumerate(classes):
             if cancel is not None and cancel():
                 return None
-            hpx, wpx, seen = object_pixels(c, intr, G, cls, cube)
+            hpx, wpx, seen = object_pixels(c, intr, G, cls, cube, ext)
             ok = seen & ~inside & (hpx >= cls.min_px)
             far0 = _far_range(ok.reshape(A, R), (seen & ~inside).reshape(A, R), hpx.reshape(A, R),
                               ranges, cls.min_px, rows)
@@ -433,7 +482,7 @@ def analyse(project, engine, res=None, settings: PerceptionSettings | None = Non
                    'compare': [_compare_row(c, classes, cams, az, cmp_far[c.id], st) for c in conds]}
     return PerceptionResult(st, classes, [(c.uid, c.tag, c.slot) for c in cams], centre, body, az, ranges, far, near,
                             best, cam_far, count, sectors, pairs, metrics,
-                            getattr(res, 'variant_uid', '') or project.variant.uid, weather_doc)
+                            getattr(res, 'variant_uid', '') or project.variant.uid, weather_doc, resolved)
 
 
 # =========================================================================== output
@@ -494,6 +543,13 @@ def to_doc(pr: PerceptionResult, project=None, L=None, A=None, origin=(0.0, 0.0)
                               'focal_px_per_rad': round(p['f_px_per_rad'], 2),
                               'depth_error': {k: rng(v) for k, v in p['depth_error_m'].items()}} for p in pr.pairs]},
     }
+    if getattr(pr.settings, 'extent_occlusion', 'off') == 'on':       # off exports exactly as before it existed
+        ex = pr.settings.extent()
+        doc['resolved_when'] = (
+            'the object is inside the image and the lens circle, at least min_visible of the samples over it are '
+            'not hidden by the body, and the height in the image of its visible part is at least min_px')
+        doc['extent_occlusion'] = {'mode': 'on', 'min_visible': ex.min_visible, 'samples': [ex.cols, ex.rows],
+                                   'min_visible_status': 'assumed'}
     c = _condition(pr)
     if not c.clear:                     # 'clear' exports exactly as before weather existed
         from . import weather as W

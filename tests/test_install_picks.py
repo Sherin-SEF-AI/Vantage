@@ -19,6 +19,8 @@ from vantage.core.synth import render_capture
 
 from test_gui import app, win, pump, _wait   # noqa: F401  (fixtures)
 
+pytestmark = pytest.mark.slow
+
 
 @pytest.fixture(scope='module')
 def sample(app):
@@ -186,6 +188,7 @@ def test_batch_install_picks(sample, tmp_path):
 
 
 # ----------------------------------------------------------------------------- the page
+@pytest.mark.gui
 def test_page_pick_corners_by_dragging(app, win, tmp_path):
     """On the installation page: Pick corners enlarges the camera, its board corners are dragged onto the image with
     the mouse (a right-click takes a pick back), and the check solves the camera from them."""

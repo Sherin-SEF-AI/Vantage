@@ -6,22 +6,22 @@ equally), the NHTSA dataset, the coverage test (resolved, seen, redundant), the 
 hazard map of a class over the plan view with the rig's coverage (uncovered ground grey, the hazard density in warm
 tones, the regions' rings). Right: weighted against unweighted per class, the largest gaps with the scenarios that put
 them there, the scenario list with its sources and the requirement proposal. The study takes a couple of seconds: it
-runs in a background thread after every edit while the page shows."""
+runs in the background after every edit while the page shows (ui.pagebase.PageBase: the shell, the run, the
+out-of-date badge)."""
 from __future__ import annotations
 
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QProgressBar,
-                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                             QWidget)
 
 from ...core import risk_coverage as RC
+from ..pagebase import PageBase, Section as S, study
 from ..theme import THEME, mono, sans
-from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, ToggleSwitch, label
 
 AUTO_DELAY_MS = 400
 FIELDS = (('ttc_min', 'From', 1, 's', 0.1, 'Earliest time before the conflict counted (time to collision)'),
@@ -31,13 +31,8 @@ FIELDS = (('ttc_min', 'From', 1, 's', 0.1, 'Earliest time before the conflict co
           ('map_m', 'Map half width', 0, 'm', 5.0, 'The fine hazard map\'s extent around the car'),
           ('cell_m', 'Map cell', 2, 'm', 0.1, 'The fine hazard map\'s cell'))
 FIELD_LABEL = {k: t for k, t, *_ in FIELDS}
-FIELD_LABEL.update(weight='weighting', dataset='NHTSA data', metric='coverage test', extended='extended range')
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
+FIELD_LABEL.update(weight='weighting', dataset='NHTSA data', metric='coverage test', extended='extended range',
+                   extent_occlusion='objects judged by their extent')
 
 
 def _table(cols):
@@ -157,68 +152,26 @@ class HazardMap(QWidget):
 
 
 # =========================================================================== the page
-class RiskPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: RC.RiskResult | None = None
-        self.busy = False
-        self.stale = False
-        self._gen = 0
-        self._for = None
-        self._syncing = False
-        self.coverage = None                     # a coverage object for tests; None: the cameras' perception test
-        self.status_text = ''
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._centre())
-        split.addWidget(self._right())
-        split.setSizes([300, 640, 620])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(AUTO_DELAY_MS)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
-        ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._replaced)
-        THEME.changed.connect(lambda *_: self.refresh())
-        self._sync_fields()
-        self.refresh()
+class RiskPage(PageBase):
+    title = 'Risk-weighted coverage'
+    blurb = ('Where the other road user is in the seconds before a crash, from NHTSA\'s pre-crash scenarios and the '
+             'Euro NCAP test scenarios, and how much of it the rig covers.')
+    # what core.risk_coverage.cache_key reads: the cameras with their lenses and housings, the body and the rig, the
+    # object classes of the perception study, and (for the thresholds shown, not the result) the scorecard
+    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, S.VEHICLE, S.RIG, S.HARDWARE, study('perception'),
+               study('housings'), study('requirements')}
+    settings_key = 'risk_coverage'
+    auto_delay_ms = AUTO_DELAY_MS
+    export_tip = 'JSON (densities per region, every weight traced to its table row), CSV and the maps as PNG'
+    export_caption = 'Export the risk-weighted coverage into'
+    exported_text = 'Exported the risk-weighted coverage to {folder}'
+    split_sizes = (300, 640, 620)
 
-    def _left(self):
-        outer = QWidget()
-        outer.setObjectName('panel')
-        outer.setMinimumWidth(280)
-        ol = QVBoxLayout(outer)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(0)
-        head = QWidget()
-        hl = QVBoxLayout(head)
-        hl.setContentsMargins(8, 6, 8, 4)
-        hl.setSpacing(4)
-        hl.addWidget(label('Risk-weighted coverage'))
-        hl.addWidget(hline())
-        hl.addWidget(label('Where the other road user is in the seconds before a crash, from NHTSA\'s pre-crash '
-                           'scenarios and the Euro NCAP test scenarios, and how much of it the rig covers.',
-                           muted=True, small=True, wrap=True))
-        ol.addWidget(head)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        body = QWidget()
-        body.setObjectName('panel')
-        bl = QVBoxLayout(body)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(0)
-        self.fields, self.segs = {}, {}
+    def init_state(self):
+        self.coverage = None                     # a coverage object for tests; None: the cameras' perception test
+        self.fields, self.segs, self.th_fields = {}, {}, {}
+
+    def build_side(self, bl):
         s = Section('Weighting')
         seg = SegmentedControl([('frequency', 'Crashes'), ('cost', 'Cost'), ('fatal', 'Fatal'), ('fyl', 'FYL'),
                                 ('ncap', 'NCAP')])
@@ -242,6 +195,15 @@ class RiskPage(QWidget):
         self.weight_note = label('', muted=True, small=True, wrap=True)
         s.add(self.weight_note)
         bl.addWidget(s)
+        s = Section('Judging')
+        self.sw_extent = ToggleSwitch()
+        self.sw_extent.setToolTip('Off: a camera sees a hazard when its centre is not hidden (as before). On: when '
+                                  'enough of it shows past the body, the rig and the housings (core.extent)')
+        self.sw_extent.toggled.connect(lambda on: self.set_option('extent_occlusion', 'on' if on else 'off'))
+        s.row('By extent', self.sw_extent)
+        self.extent_note = label('', muted=True, small=True, wrap=True)
+        s.add(self.extent_note)
+        bl.addWidget(s)
         s = Section('Before the conflict')
         for key, text, dec, unit, step, tip in FIELDS:
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=90)
@@ -251,7 +213,6 @@ class RiskPage(QWidget):
             s.row(text, f, tip=tip)
         bl.addWidget(s)
         s = Section('Issues below')
-        self.th_fields = {}
         for c in RC.CLASSES:
             f = ScrubSpinBox('', 'plain', 0, '%', step=5.0, width=90)
             tip = (f'The Issues list flags {c}s when their risk-weighted coverage is below this (default '
@@ -264,31 +225,9 @@ class RiskPage(QWidget):
         self.th_note = label('', muted=True, small=True, wrap=True)
         s.add(self.th_note)
         bl.addWidget(s)
-        bl.addStretch(1)
-        scroll.setWidget(body)
-        ol.addWidget(scroll, 1)
-        foot = QWidget()
-        fl = QVBoxLayout(foot)
-        fl.setContentsMargins(8, 4, 8, 8)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(4)
-        fl.addWidget(self.bar)
-        self.status = label('', muted=True, small=True, wrap=True)
-        fl.addWidget(self.status)
-        row = QHBoxLayout()
-        self.b_run = button('Run', 'primary', 'play', 'Run the study now')
-        self.b_run.clicked.connect(lambda: self.run())
-        self.b_export = button('Export…', None, 'export', 'JSON (densities per region, every weight traced to its '
-                                                          'table row), CSV and the maps as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        row.addWidget(self.b_run)
-        row.addStretch(1)
-        row.addWidget(self.b_export)
-        fl.addLayout(row)
-        ol.addWidget(foot)
-        return outer
+
+    def build_main(self):
+        return [self._centre(), self._right()]
 
     def _centre(self):
         w = QWidget()
@@ -298,7 +237,7 @@ class RiskPage(QWidget):
         self.head = label('', ink2=True, wrap=True)
         cl.addWidget(self.head)
         self.c_cls = SegmentedControl([(c, RC.CLASS_LABEL[c]) for c in RC.CLASSES], 'pedestrian')
-        self.c_cls.changed.connect(lambda _: self.refresh())
+        self.c_cls.changed.connect(self._class_chosen)
         cl.addWidget(self.c_cls)
         self.map = HazardMap()
         cl.addWidget(self.map, 1)
@@ -338,15 +277,8 @@ class RiskPage(QWidget):
         right.setSizes([420, 420])
         return right
 
-    def _engine(self):
-        """The window's shared engine (its occlusion maps are reused), else a share of the analysis engine."""
-        win = getattr(self.ctx, 'window', None)
-        try:
-            if win is not None and hasattr(win, '_shared_engine'):
-                return win._shared_engine()
-            return self.ctx.analysis.engine.share()
-        except Exception:                                        # noqa: BLE001 — the study makes its own
-            return None
+    def _class_chosen(self, *_):
+        self.refresh()
 
     # ------------------------------------------------------------------ settings
     @property
@@ -365,11 +297,7 @@ class RiskPage(QWidget):
             return False
         shown = new[key]
         shown = f'{shown:g}' if isinstance(shown, float) else shown
-
-        def fn(p):
-            p.analysis.risk_coverage = new
-        self.ctx.store.edit('analysis', fn, f'Risk-weighted coverage · {FIELD_LABEL.get(key, key)} {shown}')
-        return True
+        return self.edit_settings(new, f'Risk-weighted coverage · {FIELD_LABEL.get(key, key)} {shown}')
 
     def set_threshold(self, cls, value) -> bool:
         """The Issues threshold of a class, % (one undo step; the Issues list follows at once)."""
@@ -382,10 +310,7 @@ class RiskPage(QWidget):
             self._sync_fields()
             return False
 
-        def fn(p):
-            p.analysis.risk_coverage = new
-        self.ctx.store.edit('analysis', fn, f'Risk-weighted coverage · Issues below {new["issue_min"][cls]:g} % for '
-                                            f'{cls}s')
+        self.edit_settings(new, f'Risk-weighted coverage · Issues below {new["issue_min"][cls]:g} % for {cls}s')
         self.push_issues()
         return True
 
@@ -402,9 +327,12 @@ class RiskPage(QWidget):
             return False
         return True
 
+    def sync_settings(self):
+        self._sync_fields()
+
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             th = RC.thresholds(self.ctx.store.project, st)
             for c, f in self.th_fields.items():
@@ -418,110 +346,42 @@ class RiskPage(QWidget):
             for k, sg in self.segs.items():
                 sg.set_value(getattr(st, k))
             self.segs['dataset'].setEnabled(st.weight not in ('ncap', 'fyl'))
+            self.sw_extent.setChecked(st.extent_occlusion == 'on')
+            from ...core.perception import PerceptionSettings
+            mv = PerceptionSettings.from_dict(self.ctx.store.project.analysis.perception).extent_min_visible
+            self.extent_note.setText(f'On: a hazard counts as seen when at least {mv * 100:.0f} % of it shows (the '
+                                     'Perception range\'s share' + (', assumed' if abs(mv - 0.5) < 1e-9 else '')
+                                     + '). Off by default.')
             ds = st.effective_dataset()
             self.weight_note.setText(RC.WEIGHT_LABEL[st.weight] + (
                 '' if st.weight == 'ncap' else f' · vehicles and cyclists: {RC.NHTSA_SOURCES[ds]["citation"]} · '
                                                f'pedestrians: {RC.NHTSA_SOURCES["v2p2016"]["citation"]}'))
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ running
-    def _key(self):
+    def key(self):
         """Everything the result depends on (core.risk_coverage.cache_key: cameras, lenses, body, settings, the
         hazard tables), not the Issues thresholds."""
         return RC.cache_key(self.ctx.store.project)
 
-    def _on_store(self, *_):
-        self._sync_fields()
-        if self.result is not None or self.isVisible():
-            if self._for != self._key():
-                self.stale = True
-                self.refresh_status()
-                if self.isVisible():
-                    self.timer.start()
+    def running_text(self, snapshot):
+        return 'Placing the hazards and testing the cameras…'
 
-    def _replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.stale, self.busy = None, None, False, False
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self.timer.start()
+    def compute(self, snapshot, engine, progress, cancel):
+        return RC.run(snapshot, engine, settings=RC.settings_of(snapshot), coverage=self.coverage,
+                      progress=progress, cancel=cancel)
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self.result is None or self.stale:
-            self.timer.start()
+    def describe(self, res):
+        ext = ' · judged by extent' if getattr(res.settings, 'extent_occlusion', 'off') == 'on' else ''
+        return (f'{res.variant}: {sum(d["points"] for d in res.classes.values())} hazard points{ext} · '
+                f'{res.seconds:.1f} s')
 
-    def activate(self):
-        if self.result is None or self.stale:
-            self.run(quiet=True)
-
-    def run(self, quiet=False) -> bool:
-        project = self.ctx.store.project.snapshot()
-        key = self._key()
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Placing the hazards and testing the cameras…'
-        self.bar.setValue(0)
-        self.refresh_status()
-        cov = self.coverage
-        eng = self._engine()
-
-        def thread():
-            try:
-                res = RC.run(project, eng, settings=RC.settings_of(project), coverage=cov,
-                             progress=lambda f: self.sig.progress.emit(gen, f), cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, res))
-            except RuntimeError:
-                pass
-            except Exception as e:                               # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out
-        if res is None:
-            self.status_text = 'Cancelled'
-            self.refresh_status()
-            return
-        self.result, self._for = res, key
-        self.stale = key != self._key()
-        if not self.stale:
-            self.push_issues()
-        self.status_text = f'{res.variant}: {sum(d["points"] for d in res.classes.values())} hazard points · ' \
-                           f'{res.seconds:.1f} s'
-        self.bar.setValue(1000)
-        self.refresh()
-        if self.stale and self.isVisible():
-            self.timer.start()
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh_status()
+    def on_current(self, res):
+        self.push_issues()                       # this study's rows of the Issues list follow the run
 
     # ------------------------------------------------------------------ views
-    def refresh_status(self):
-        txt = self.status_text
-        if self.stale and not self.busy and self.result is not None:
-            txt = (txt + ' · ' if txt else '') + 'out of date'
-        self.status.setText(txt)
-        self.b_export.setEnabled(self.result is not None)
-
-    def refresh(self):
-        self.refresh_status()
-        res = self.result
+    def show_result(self, res):
         cls = self.c_cls.value() or 'pedestrian'
         self.map.set_data(res, cls, half=None)
         for t in (self.t_cls, self.t_gap, self.t_src):
@@ -557,18 +417,9 @@ class RiskPage(QWidget):
                          (f'<br>Left out (no road user of these classes): {len(lo)} rows' if lo else '') +
                          f'<br><span style="color:{THEME.tok.get("muted", "#888")}">{d.get("basis", "")}</span>')
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the risk-weighted coverage into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(RC.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the risk-weighted coverage to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(RC.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
 
 def _fill(t, rows):

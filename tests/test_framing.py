@@ -267,6 +267,7 @@ def test_real_dxf_reads_in_ezdxf(res, tmp_path):
     assert len(doc.modelspace().query('CIRCLE')) == sum(len(P.holes) for P in res.plates)
 
 
+@pytest.mark.gui
 def test_bom_pdf_and_files(res, proj, tmp_path):
     from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])        # noqa: F841
@@ -317,6 +318,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page(app, win, tmp_path):
     from vantage.core.rig import apply_fit, fit_plan
     from vantage.ui.workspaces.framing_ws import FramingPage

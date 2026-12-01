@@ -1,0 +1,88 @@
+{
+  "about": "Facts that site/docs.html and the Markdown in docs/ both state, in their own words. `python3 packaging/make_site.py --check` fails when two places disagree; `--facts` prints what each place says. A place is `file` or `file#section` (an HTML heading's id, or the start of a Markdown heading); a place that is missing or does not state the fact is skipped. `pattern` runs on the text without markup and its last group is the value. kind `set` compares every match (each place must name what the others name); kind `platform` reads which systems are offered. `equals` checks against the code (`version`: vantage/__init__.py, `python`: pyproject.toml). `known` lists accepted differences as {fact, place, value, reason}; for a set, value is the item that place leaves out.",
+  "facts": [
+    {
+      "id": "version",
+      "what": "the current release",
+      "equals": "version",
+      "pattern": "(?:Download · version|Current release \\|?|git tag v|Tagging a version \\(\\s*v)\\s*(\\d+\\.\\d+\\.\\d+)",
+      "places": ["site/docs.html#install", "docs/install.md", "docs/overview.md", "site/index.html"]
+    },
+    {
+      "id": "python",
+      "what": "the oldest Python that runs Vantage from source",
+      "equals": "python",
+      "pattern": "Python (3\\.\\d+)(?: or later|\\+)",
+      "places": ["site/docs.html#install", "docs/install.md", "docs/overview.md", "docs/user-guide.md#Install and check",
+                 "site/index.html", "README.md"]
+    },
+    {
+      "id": "platform",
+      "what": "the systems Vantage is released for",
+      "kind": "platform",
+      "places": ["site/docs.html#install", "docs/install.md", "docs/overview.md", "docs/user-guide.md#Install and check",
+                 "README.md"]
+    },
+    {
+      "id": "batch-options",
+      "what": "the options of batch mode",
+      "kind": "set",
+      "pattern": "(?<![\\w-])--[a-z][a-z0-9-]*[a-z0-9]",
+      "places": ["site/docs.html#batch", "docs/command-line.md#Batch mode"]
+    },
+    {
+      "id": "mcp-options",
+      "what": "the options named for Claude over MCP",
+      "kind": "set",
+      "pattern": "(?<![\\w-])--[a-z][a-z0-9-]*[a-z0-9]",
+      "places": ["site/docs.html#claude-mcp", "docs/command-line.md#Claude over MCP"]
+    },
+    {
+      "id": "mcp-tools",
+      "what": "the number of MCP tools",
+      "pattern": "\\b(\\d+) tools\\b",
+      "places": ["site/docs.html#claude-mcp", "docs/command-line.md#Claude over MCP", "README.md"]
+    },
+    {
+      "id": "camera-modules",
+      "what": "camera modules in the built-in library",
+      "pattern": "\\b(\\d+) (?:real )?(?:camera )?modules (?:with|and) \\d+ lenses",
+      "places": ["site/docs.html#camera-library", "docs/overview.md#5.3 Camera modules", "docs/features.md",
+                 "docs/user-guide.md#Camera library", "site/index.html"]
+    },
+    {
+      "id": "lenses",
+      "what": "lenses in the built-in library",
+      "pattern": "modules (?:with|and) (\\d+) lenses",
+      "places": ["site/docs.html#camera-library", "docs/overview.md#5.3 Camera modules", "docs/features.md",
+                 "docs/user-guide.md#Camera library", "site/index.html"]
+    },
+    {
+      "id": "library-vehicles",
+      "what": "real vehicles in the vehicle library",
+      "pattern": "\\b(\\d+) real vehicles",
+      "places": ["site/docs.html#vehicle-library", "docs/overview.md", "docs/features.md",
+                 "docs/user-guide.md#Vehicle library", "site/index.html"]
+    },
+    {
+      "id": "validation-checks",
+      "what": "checks in the validation suite",
+      "pattern": "\\b(\\d+) (?:quantitative checks of every model|model checks|checks of \\d+ models|of \\1 checks passed \\(Vantage [\\d.]+, run [\\d-]+, seed \\d+\\); the full)",
+      "places": ["site/methods.html", "site/index.html", "docs/overview.md", "docs/features.md"]
+    },
+    {
+      "id": "ncap-scenarios",
+      "what": "Euro NCAP scenarios in risk-weighted coverage",
+      "pattern": "\\b(\\d+) scenarios of Euro NCAP",
+      "places": ["site/docs.html#risk-coverage", "docs/overview.md#Risk-weighted coverage", "docs/features.md"]
+    },
+    {
+      "id": "carla",
+      "what": "the CARLA release the bridge is written for",
+      "pattern": "CARLA (?:simulator \\((?:version )?|folder |\\()?(0\\.\\d+\\.\\d+)",
+      "places": ["site/docs.html#carla", "docs/overview.md#15.2 Simulate in CARLA", "docs/features.md",
+                 "docs/user-guide.md#CARLA: drives", "docs/simulator-bridge.md"]
+    }
+  ],
+  "known": []
+}

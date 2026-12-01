@@ -83,14 +83,14 @@ import io
 import json
 import math
 import os
-import threading
 import time
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import suspension as SU
-from .mathutil import BODY_TO_OPTICAL, euler_zyx, rot_zyx, wrap180
+from .mathutil import BODY_TO_OPTICAL, euler_zyx, rot_z_deg, rot_zyx, rotvec_to_matrix, wrap180
 
 SCHEMA = 'vantage.thermo_vib/1'
 FRAME = 'vehicle (ISO 8855, rear axle): x forward, y left, z up'
@@ -453,8 +453,8 @@ def ambient(hour, st: ThermoVibSettings) -> float:
 
 # =========================================================================== the rig as a chain of parts
 def _rot(yaw):
-    c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
-    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    """Rotation about z by yaw degrees (the shared helper; this module's own copy computed the same matrix)."""
+    return rot_z_deg(yaw)
 
 
 def _unit(v, fallback=(1.0, 0.0, 0.0)):
@@ -832,13 +832,8 @@ class Warp:
 
 
 def small_rotation(w) -> np.ndarray:
-    """The rotation matrix of a rotation vector w (rad), Rodrigues."""
-    th = float(np.linalg.norm(w))
-    if th < 1e-15:
-        return np.eye(3)
-    k = np.asarray(w, float) / th
-    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
-    return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * K @ K
+    """The rotation matrix of a rotation vector w (rad), Rodrigues (mathutil.rotvec_to_matrix)."""
+    return rotvec_to_matrix(w)
 
 
 def angle_change(R, w) -> tuple[float, float, float]:
@@ -856,12 +851,12 @@ def px_per_rad(intr) -> float:
     return float((abs(u[0] - intr.cx) + abs(v[1] - intr.cy)) / 2 / d)
 
 
-_GRIDS: dict = {}
+_GRIDS = ResultCache(32, 'thermo_vib ray grids')
 
 
 def _grid_dirs(intr, n=(25, 19)):
     key = (intr.width, intr.height, intr.f_mm, intr.projection, tuple(intr.kb), intr.cx, intr.cy, intr.max_theta,
-           intr.aspect, n)
+           intr.aspect, n, tuple(getattr(intr, 'radtan', ())))     # (the distortion terms change the rays too)
     hit = _GRIDS.get(key)
     if hit is None:
         U, V = np.meshgrid(np.linspace(0.5, intr.width - 0.5, n[0]), np.linspace(0.5, intr.height - 0.5, n[1]))
@@ -871,9 +866,7 @@ def _grid_dirs(intr, n=(25, 19)):
         keep = th <= intr.max_theta + 1e-9
         keep[0] = True
         hit = (d[keep], u[keep], v[keep])
-        if len(_GRIDS) > 32:
-            _GRIDS.pop(next(iter(_GRIDS)))
-        _GRIDS[key] = hit
+        _GRIDS.put(key, hit)
     return hit
 
 
@@ -1819,8 +1812,7 @@ def _findings(res: ThermoVibResult, project) -> list:
     return out
 
 
-_ISSUES: dict = {}
-_LOCK = threading.Lock()
+_ISSUES = ResultCache(8, 'thermo_vib issues')
 
 
 def inputs_key(project, variant=None) -> str:
@@ -1843,18 +1835,14 @@ def issues(project, vg=None) -> list:
     if not any(c.visible for c in v.cameras) and not any(s.visible for s in v.sensors):
         return []
     key = inputs_key(project)
-    with _LOCK:
-        hit = _ISSUES.get(key)
+    hit = _ISSUES.get(key)
     if hit is not None:
         return list(hit)
     res = run(project, events=False)
     out = [rules.Issue(f['severity'], f['message'], f'{v.name} · thermal and vibration', list(f['uids']),
                        'thermo_vib') for f in res.findings
            if f['severity'] in ISSUE_SEVERITIES and f['kind'] in ISSUE_KINDS]
-    with _LOCK:
-        if len(_ISSUES) > 8:
-            _ISSUES.pop(next(iter(_ISSUES)))
-        _ISSUES[key] = out
+    _ISSUES.put(key, out)
     return list(out)
 
 

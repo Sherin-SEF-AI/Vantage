@@ -2,28 +2,29 @@
 traffic light, a kerb, a lane marking on a curve), which cameras resolve them, and how far each camera's mount may be
 off before it stops resolving them: the envelope the bracket and the install must hold.
 
-The controller (ctx.critical) keeps the study's result for the project: it runs as a background job (Run, with the
-main window's job bar and Cancel) and again by itself after edits while the page shows. The plan and the 3D view of
-the page draw the targets (green resolved, red not, the cameras that resolve one joined to it); paint_plan,
-scene_tris and scene_lines draw the same in the main views (View ▸ Overlays ▸ Critical targets)."""
+The controller (ctx.critical) keeps the study's result for the project: it runs as a job of the window's job manager
+(Run, with the job bar and Cancel) and again by itself after edits while the page shows; a result is kept with the
+design key it was worked out for (store.design_key), so an undo back to that design makes it current again. The plan
+and the 3D view of the page draw the targets (green resolved, red not, the cameras that resolve one joined to it);
+paint_plan, scene_tris and scene_lines draw the same in the main views (View ▸ Overlays ▸ Critical targets)."""
 from __future__ import annotations
 
-import json
 import math
-import threading
-import traceback
 
 import numpy as np
 from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
-from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
+from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                              QHeaderView, QLineEdit, QMenu, QProgressBar, QScrollArea, QSplitter, QStackedWidget,
                              QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 
 from ...core import critical as CR
 from ..charts import ChartBase
+from ..jobs import JobManager
+from ..pagebase import scrolling
 from ..planview import PlanView
 from ..scene import MainScene
+from ..store import Section as S, study
 from ..theme import STATUS, THEME, mono, sans
 from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
 
@@ -69,12 +70,6 @@ LOOK_COLS = (('Camera', 'The camera'), ('View %', 'Share of the target inside th
 
 
 # =========================================================================== controller
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
-
-
 def controller(ctx) -> 'CriticalController':
     c = getattr(ctx, 'critical', None)
     if c is None:
@@ -82,14 +77,10 @@ def controller(ctx) -> 'CriticalController':
     return c
 
 
-def inputs_key(project) -> str:
-    """Everything the study reads, as text: a result made from other inputs is stale."""
-    m = project.vehicle.mesh
-    return json.dumps({'mesh': [id(m), getattr(m, 'n_tris', 0), project.vehicle.occluder_target],
-                       'variant': project.variant.to_dict(), 'rig': [r.to_dict() for r in project.rig],
-                       'critical': project.analysis.critical, 'housings': project.analysis.housings,
-                       'fleet': (project.fleet or {}).get('settings') if isinstance(project.fleet, dict) else None,
-                       'library': project.section('library')}, sort_keys=True, default=str)
+# Everything the study reads: the cameras and sensors, the body and its occluder, the rig parts, the modules and
+# lenses, the fleet's install tolerance, the housings and the targets themselves. A result made from another state of
+# these is stale (store.design_key: an undo back to that state makes it current again).
+DEPENDS = frozenset({S.VARIANT, S.VEHICLE, S.RIG, S.LIBRARY, S.FLEET, study('critical'), study('housings')})
 
 
 class CriticalController(QObject):
@@ -109,15 +100,14 @@ class CriticalController(QObject):
         self.sel = ''                        # uid of the selected target
         self.placing = False                 # a click in the plan or the 3D view moves the selected target there
         self._gen = 0
-        self._for = None                     # (project, inputs key) of the result
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.progress.emit(f) if g == self._gen else None)
+        self._for = None                     # the design key of the result
+        self._job = None                     # the quiet run in progress (a run by hand is the window's job JOB)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(400)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
+        self.timer.timeout.connect(self._auto_run)
         ctx.store.changed.connect(self._on_edit)
         ctx.store.project_replaced.connect(self._reset)
 
@@ -133,7 +123,8 @@ class CriticalController(QObject):
 
         def fn(p):
             p.analysis.critical = new
-        self.ctx.store.edit('analysis', fn, text, merge_key=merge_key)
+        # the targets are this study's own section: the coverage analysis does not run again for them
+        self.ctx.store.edit_study('critical', fn, text, merge_key=merge_key)
         return True
 
     def target(self, uid=None) -> dict | None:
@@ -195,28 +186,42 @@ class CriticalController(QObject):
             for k, v in kw.items()))
 
     # ---- state
+    def key(self):
+        """The design the study would be worked out for now."""
+        return self.ctx.store.design_key(DEPENDS)
+
     def _quick(self):
         return self.result is None or self.result.metrics.get('seconds', 99) < AUTO_MAX_S
+
+    def _auto_run(self):
+        self.run(quiet=True)
 
     def _on_edit(self, *_):
         if not (self.active or self.result is not None):
             return
         if self.sel and self.settings.target(self.sel) is None:
             self.select('')
-        if self._for is None or inputs_key(self.ctx.store.project) != self._for[1]:
-            if self.result is not None and not self.stale:
-                self.stale = True
-                self.changed.emit()
-            if self.active and self._quick():
-                self.timer.start()
+        stale = self.result is not None and self._for != self.key()
+        if stale != self.stale:              # marked; or current again after an undo back to the result's design
+            self.stale = stale
+            self.changed.emit()
+        if (self.result is None or stale) and self.active and self._quick():
+            self.timer.start()
 
     def set_active(self, on: bool):
         self.active = on
         if on and (self.result is None or self.stale) and self._quick():
             self.timer.start()
 
-    def _reset(self, *_):
+    def _forget(self):
+        """Abandon the run in progress: whatever it returns is not taken."""
         self._gen += 1
+        if self._job is not None:
+            self.jobs.forget(self._job)
+            self._job = None
+
+    def _reset(self, *_):
+        self._forget()                       # (a run by hand is the window's job of the old project: dropped there)
         self.result, self._for, self.stale, self.busy, self.status = None, None, False, False, ''
         self.placing = False
         self.select('')
@@ -231,7 +236,7 @@ class CriticalController(QObject):
         win = ctx.window
         if not any(t['enabled'] for t in CR.settings_of(p).targets):
             if not (win is not None and JOB in win._jobs):
-                self._gen += 1
+                self._forget()
                 self.busy = False
             self.result, self._for, self.stale, self.status = None, None, False, EMPTY
             self.changed.emit()
@@ -239,49 +244,49 @@ class CriticalController(QObject):
         if self.busy:
             if quiet or (win is not None and JOB in win._jobs):
                 return False
-            self._gen += 1
+        self._forget()                       # a quiet run still going is replaced by this one
         project = p.snapshot()
         eng = win._shared_engine() if win is not None else ctx.analysis.engine.share()
-        self._gen += 1
         gen = self._gen
         self.busy = True
         self.status = 'Measuring the critical targets and the mounting envelopes…'
-        key = (p, inputs_key(p))
+        key = self.key()
+        ctl = self
 
         def work(progress, cancel):
-            return key, CR.run(project, eng, progress=progress, cancel=cancel)
+            return CR.run(project, eng, progress=progress, cancel=lambda: cancel() or gen != ctl._gen)
+
+        def done(res):
+            ctl._done(gen, key, res)
+
+        def failed(msg):
+            ctl._failed(gen, msg)
+
+        def moved(frac, text=''):
+            if gen == ctl._gen:
+                ctl.progress.emit(frac)
         if not quiet and win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Critical targets', work, lambda out: self._done(gen, out),
-                             lambda m: self._failed(gen, m))
-            self.changed.emit()
-            return ok
+            # bound: the job is of the project open now; another one opened meanwhile drops its result
+            ok = win.run_job(JOB, 'Critical targets', work, done, failed, on_progress=moved, bound=True, owner=self)
+        else:
+            self._job = self.jobs.start('Critical targets', work, done, failed, owner=self, on_progress=moved,
+                                        quiet=True)
+            ok = self._job is not None
+        if not ok:                           # the window is closing, or a run by hand is going already
+            self.busy = False
         self.changed.emit()
+        return ok
 
-        def thread():
-            try:
-                out = work(lambda f, *_: self.sig.progress.emit(gen, f), lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except RuntimeError:             # the window closed while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _done(self, gen, out):
+    def _done(self, gen, key, res):
         if gen != self._gen:
             return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status = 'Cancelled' if res is None else ''
+        self.busy, self._job = False, None
+        if res is None:
+            self.status = 'Cancelled'
             self.changed.emit()
             return
         self.result, self._for = res, key
-        self.stale = key[1] != inputs_key(self.ctx.store.project)
+        self.stale = key != self.key()
         m = res.metrics
         self.status = (f'{m["resolved"]} of {m["targets"]} target{"s" * (m["targets"] != 1)} resolved · '
                        f'{m["seconds"]:.1f} s')
@@ -291,14 +296,15 @@ class CriticalController(QObject):
             self.select(res.targets[0].target['uid'])
         self.changed.emit()
         if self.ctx.window is not None and any(f['kind'] == 'tight' for f in res.findings):
-            self.ctx.analysis.request()          # the Issues list picks up the envelope findings (cached result)
+            an = self.ctx.analysis               # the Issues list picks up the envelope findings (cached result);
+            getattr(an, 'request_issues', an.request)()     # the coverage analysis itself has nothing new to do
         if self.stale and self.active and self._quick():
             self.timer.start()
 
     def _failed(self, gen, msg):
         if gen != self._gen:
             return
-        self.busy = False
+        self.busy, self._job = False, None
         self.status = 'Failed: ' + msg.splitlines()[0]
         self.changed.emit()
 
@@ -520,8 +526,11 @@ class CriticalPlan(PlanView):
         self.ctl = ctl
         self.legend = False
         self._tdrag = None
-        ctl.changed.connect(self.update)
-        ctl.selected.connect(lambda *_: self.update())
+        ctl.changed.connect(self._repaint)
+        ctl.selected.connect(self._repaint)
+
+    def _repaint(self, *_):
+        self.update()
 
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -830,7 +839,7 @@ class CriticalPage(QWidget):
         self.stack.addWidget(self.plan)
         self.view3d = None                  # made when first shown
         cl.addWidget(self.stack, 1)
-        split.addWidget(cw)
+        split.addWidget(scrolling(cw))          # a small window scrolls the panes instead of squeezing them
         # ---------------- right: cameras on the target, the envelope, findings
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
@@ -847,6 +856,7 @@ class CriticalPage(QWidget):
         for c in range(1, len(LOOK_COLS)):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         self.looks.cellClicked.connect(self._look_clicked)
+        self.looks.setMinimumHeight(ROW_H * 5)      # the pane scrolls before the table loses its rows
         tl.addWidget(self.looks, 1)
         self.sensors_lbl = label('', muted=True, small=True, wrap=True)
         tl.addWidget(self.sensors_lbl)
@@ -896,12 +906,15 @@ class CriticalPage(QWidget):
         fl.addWidget(sc, 1)
         right.addWidget(fw)
         right.setSizes([300, 300, 260])
-        split.addWidget(right)
+        split.addWidget(scrolling(right))
         split.setSizes([392, 720, 580])
+        for i in (1, 2):
+            split.setStretchFactor(i, 1)
+        self.split = split
         lay.addWidget(split)
         self.ctl.changed.connect(self.refresh)
         self.ctl.selected.connect(self._on_selected)
-        self.ctl.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
+        self.ctl.progress.connect(self._on_progress)
         ctx.store.changed.connect(self._on_store)
         ctx.store.project_replaced.connect(self._on_store)
         THEME.changed.connect(self._retheme)           # a bound slot: disconnected when the page goes
@@ -1024,13 +1037,19 @@ class CriticalPage(QWidget):
         self.tol_lbl = label('', muted=True, small=True, wrap=True)
         ll.addWidget(self.tol_lbl)
         ll.addStretch(1)
+        # the status and the buttons stay in view under the scrolling settings, however small the window
+        foot = QWidget()
+        foot.setObjectName('panel')
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(8, 4, 8, 8)
+        fl.setSpacing(4)
         self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
+        fl.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
         self.bar.hide()
-        ll.addWidget(self.bar)
+        fl.addWidget(self.bar)
         bl = QHBoxLayout()
         bl.addStretch(1)
         self.b_carla = button('In CARLA…', 'ghost', 'play', 'Stand these targets in the CARLA simulator and compare '
@@ -1046,13 +1065,22 @@ class CriticalPage(QWidget):
         self.b_run.clicked.connect(lambda: self.ctl.run())
         bl.addWidget(self.b_export)
         bl.addWidget(self.b_run)
-        ll.addLayout(bl)
+        fl.addLayout(bl)
         sc = QScrollArea()
         sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.Shape.NoFrame)
         sc.setWidget(w)
         fit_width(sc)
         sc.setMinimumWidth(372)
-        return sc
+        side = QWidget()
+        side.setObjectName('panel')
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        sl.addWidget(sc, 1)
+        sl.addWidget(foot)
+        self.side, self.side_scroll, self.footer = side, sc, foot
+        return side
 
     def _layout_fields(self, kind):
         """The fields a kind uses, two to a row in FIELDS order (the others hidden)."""
@@ -1126,6 +1154,9 @@ class CriticalPage(QWidget):
             on = it.checkState() == Qt.CheckState.Checked
             if on != t['enabled']:
                 self.ctl.update(t['uid'], 'included' if on else 'left out', enabled=on)
+
+    def _on_progress(self, frac):
+        self.bar.setValue(int(frac * 1000))
 
     def _on_selected(self, *_):
         self._sync_fields()

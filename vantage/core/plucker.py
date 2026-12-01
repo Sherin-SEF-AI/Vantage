@@ -6,7 +6,8 @@ For every camera and every pixel of a grid (stride 1: every pixel; stride 8 / 16
 feature cell), with pixel centres at i + ½ (Vantage's convention; OpenCV's are at integers):
 
 - the ray's origin o (the camera's optical centre) and unit direction d, unprojected through the real lens
-  (core.lens.Intrinsics.unproject: Kannala–Brandt, equidistant, equisolid, stereographic or rectilinear);
+  (core.lens.Intrinsics.unproject: Kannala–Brandt, equidistant, equisolid, stereographic or rectilinear, with a
+  rectilinear lens's radial and tangential terms where it has them);
 - its Plücker coordinates: direction d and moment m = o × d (so m · d = 0 and m is the same for every point o + t d of
   the line). The 6-channel field is [d, m] (order 'dm', default) or [m, d] (order 'md');
 - where the ray meets the flat ground z = 0: the range along the ray and the incidence angle to the ground's normal
@@ -148,7 +149,10 @@ def _intr_summary(intr) -> dict:
     return {'width': int(intr.width), 'height': int(intr.height), 'projection': intr.projection,
             'f_px': float(intr.f_px), 'cx': float(intr.cx), 'cy': float(intr.cy), 'aspect': float(intr.aspect),
             'kb': [float(k) for k in intr.kb], 'max_theta_deg': math.degrees(intr.max_theta),
-            'pixel_um': float(intr.pixel_mm * 1000.0)}
+            'pixel_um': float(intr.pixel_mm * 1000.0),
+            # a rectilinear lens's k1 k2 p1 p2 k3 (OpenCV's order), only where it has them: the rays were unprojected
+            # through them (Intrinsics.unproject), so a reader that rebuilds the lens needs them too
+            **({'radtan': [float(k) for k in intr.radtan]} if intr.distorted else {})}
 
 
 def export_plucker(project, engine, out_dir, stride=16, dtype='float16', frame='vehicle', order='dm', result=None,

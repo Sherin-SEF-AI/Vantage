@@ -57,6 +57,9 @@ def main(argv=None):
     if '--lab-server' in _argv:                     # the team's lab server (vantage.lab)
         from .lab.server import main as lab_main
         return lab_main(_argv)
+    if '--coach-server' in _argv:                    # the calibration coach for a phone beside the car (vantage.coach)
+        from .coach.server import main as coach_main
+        return coach_main([a for a in _argv if a != '--coach-server'])
     if '--edge' in _argv:                           # the in-car watchdog (vantage.edge): no Qt, no OpenGL
         from .edge.daemon import main as edge_main
         return edge_main([a for a in _argv if a != '--edge'])
@@ -160,6 +163,8 @@ def main(argv=None):
     w = MainWindow(project, soft_3d=soft)
     st = settings.value('window/state')
     w.show()
+    if not args.install_guide:
+        w.offer_tour()                              # the first start's tour, once (ui/tour.py; Help ▸ Show the tour)
     app.pending.clear()
     app.file_opened.connect(lambda p: w.open_project(p) if p.lower().endswith('.vantage')
                             else w.import_vehicle(path=p))

@@ -282,7 +282,15 @@ _TEXT = {
 }
 
 
-def prompt_messages(name, args) -> dict:
+def for_profile(text: str, hidden) -> str:
+    """A prompt's text for a tool profile: a study reader the profile does not list (service.folded()) is named as the
+    get_studies call that reads the same thing, so a client is never told to call a tool it was not offered."""
+    for n in sorted(hidden, key=len, reverse=True):
+        text = re.sub(rf'\b{re.escape(n)}\b', f'get_studies(study="{SV.T.reader_name(n)}")', text)
+    return text
+
+
+def prompt_messages(name, args, hidden=()) -> dict:
     p = PROMPTS_BY_NAME.get(name)
     if p is None:
         raise NotFound(f'no prompt {name!r}')
@@ -299,15 +307,23 @@ def prompt_messages(name, args) -> dict:
         'issue': args.get('issue', ''),
         'cameras': args.get('cameras') or 6,
     }
-    text = _TEXT[name].format(**vals)
+    text = for_profile(_TEXT[name], hidden).format(**vals)
     return {'description': p['description'],
             'messages': [{'role': 'user', 'content': {'type': 'text', 'text': text}}]}
 
 
 # =========================================================================== completion
+COMPLETE_MAX = 100                   # values one completion carries (the protocol's own limit)
+
+
 def complete(ref: dict, argument: dict, lookup) -> list:
-    """Values for one argument of a prompt or resource template, filtered by what was typed. lookup(kind) gives
-    project values: 'cameras', 'variants', 'jobs'."""
+    """Values for one argument of a prompt or resource template, filtered by what was typed, at most COMPLETE_MAX.
+    lookup(kind) gives project values: 'cameras', 'variants', 'jobs'."""
+    return complete_all(ref, argument, lookup)[:COMPLETE_MAX]
+
+
+def complete_all(ref: dict, argument: dict, lookup) -> list:
+    """Every value that matches, in a fixed order (the server reports the count and whether complete() cut it)."""
     name, typed = argument.get('name', ''), str(argument.get('value', ''))
     kind = ref.get('type')
     vals = []
@@ -327,14 +343,25 @@ def complete(ref: dict, argument: dict, lookup) -> list:
         if name in ('issue',):
             vals = lookup('issues')
         elif name == 'cameras' or name == 'max_cameras':
-            vals = [str(n) for n in range(1, 9)]
+            vals = [str(n) for n in range(1, _camera_ports(lookup) + 1)]
         elif name == 'classes':
             vals = ['pedestrian', 'cyclist', 'car', 'truck', 'motorcycle', 'pedestrian, cyclist']
         elif name == 'path':
             vals = _paths(typed)
     low = typed.lower()
     vals = [v for v in vals if str(v).lower().startswith(low)] or [v for v in vals if low in str(v).lower()]
-    return [str(v) for v in vals][:100]
+    return [str(v) for v in vals]
+
+
+def _camera_ports(lookup) -> int:
+    """How many cameras the open project's compute units have ports for (core.platforms.max_cameras, through
+    lookup('camera_ports')); 8, the default platform's, when no project is open."""
+    try:
+        got = lookup('camera_ports')
+        n = int(got[0]) if got else 0
+    except (TypeError, ValueError, IndexError):
+        n = 0
+    return n if n > 0 else 8
 
 
 def _paths(typed) -> list:
@@ -342,8 +369,10 @@ def _paths(typed) -> list:
     base = os.path.expanduser(typed) if typed else os.getcwd() + os.sep
     d, stem = (base, '') if base.endswith(os.sep) else os.path.split(base)
     try:
+        from .session import resolve_in_roots       # only folders Claude may use are listed (links followed)
+        resolve_in_roots(d or '.')
         names = sorted(os.listdir(d or '.'))
-    except OSError:
+    except (OSError, ValueError):
         return []
     out = []
     for n in names:
@@ -351,7 +380,7 @@ def _paths(typed) -> list:
             continue
         full = os.path.join(d, n)
         out.append(full + (os.sep if os.path.isdir(full) else ''))
-    return out[:100]
+    return out
 
 
 def dumps(doc) -> str:

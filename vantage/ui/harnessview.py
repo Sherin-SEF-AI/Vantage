@@ -323,6 +323,7 @@ class HarnessView(QWidget):
         if self.res is not None:
             pts += [r['path'] for r in self.res.runs]
             pts.append(np.array([self.res.compute['pos']]))
+            pts += [np.array([u['pos']]) for u in self.res.compute.get('units') or []]    # further compute units
         if not pts:
             return B, 100.0, np.zeros(3)
         P = np.vstack([np.asarray(q, float).reshape(-1, 3) for q in pts if len(q)])
@@ -471,13 +472,14 @@ class HarnessView(QWidget):
             if sel or (e['cables'] and self.mode == 'top'):
                 p.setPen(col)
                 p.drawText(QPointF(q.x() + 7, q.y() + 12), e['name'])
-        xy, _ = self._project(np.array([res.compute['pos']]), B, scale, centre, W, H)
-        q = QPointF(*xy[0])
-        p.setBrush(THEME.color('ink'))
-        p.setPen(QPen(THEME.color('viewport'), 1.5))
-        p.drawRect(QRectF(q.x() - 5.5, q.y() - 5.5, 11, 11))
-        p.setPen(THEME.color('ink'))
-        p.drawText(QPointF(q.x() + 9, q.y() - 7), res.compute['name'])
+        for box in [res.compute] + list(res.compute.get('units') or []):       # the first unit, then any further
+            xy, _ = self._project(np.array([box['pos']]), B, scale, centre, W, H)
+            q = QPointF(*xy[0])
+            p.setBrush(THEME.color('ink'))
+            p.setPen(QPen(THEME.color('viewport'), 1.5))
+            p.drawRect(QRectF(q.x() - 5.5, q.y() - 5.5, 11, 11))
+            p.setPen(THEME.color('ink'))
+            p.drawText(QPointF(q.x() + 9, q.y() - 7), box['name'])
 
     def _paint_hud(self, p, W, H):
         p.setFont(sans(11))

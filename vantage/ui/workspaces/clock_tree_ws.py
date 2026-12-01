@@ -5,22 +5,21 @@ projection error it makes in each camera's image. Runs in the background after e
 from __future__ import annotations
 
 import math
-import threading
 import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QMenu,
-                             QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QMenu, QScrollArea,
+                             QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import clock_tree as CT
 from ...core.mathutil import parse_number
 from .. import colormaps
 from ..charts import ChartBase
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, label
 
 # key, label, kind, decimals, unit, scrub step, tooltip
 RUN_FIELDS = (('runs', 'Runs', 'plain', 0, '', 10.0, 'Monte Carlo runs over the timeline'),
@@ -55,11 +54,6 @@ PROJ_COLS = (('Camera', ''), ('Δt p95', 'Camera stamp minus lidar stamp, ms, 95
                       'compensate it, px'))
 ERR_RAMP = ['#184f95', '#3987e5', '#86b6ef', '#fab219', '#ec835a', '#d03b3b']
 
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
 
 
 def _table(cols, stretch=0):
@@ -142,6 +136,16 @@ class TopologyView(QWidget):
 
     def set_tree(self, topo, res=None):
         self.topo, self.res = topo, res
+        if topo is not None:                    # every level of the tree fits: a small window scrolls the pane
+            parent = {n.id: n.parent for n in topo.nodes}
+
+            def depth(nid):
+                d = 0
+                while parent.get(nid) and d < len(parent):
+                    nid, d = parent[nid], d + 1
+                return d
+            levels = 1 + max((depth(n.id) for n in topo.nodes), default=0)
+            self.setMinimumHeight(max(220, 16 + levels * 42))
         self.update()
 
     def select(self, nid):
@@ -299,6 +303,7 @@ class DistChart(ChartBase):
         super().__init__(parent)
         self.rows = []
         self.mode = 'lidar'
+        self.empty = 'Run the study'
         self.title = 'Timestamp error'
         self.setMinimumHeight(180)
 
@@ -312,6 +317,10 @@ class DistChart(ChartBase):
                     continue
                 self.rows.append((s['tag'], s['kind'], s['slot'], st))
         self.subtitle = 'against the lidar' if mode == 'lidar' else 'against true time'
+        # a result without a reference lidar has nothing "against the lidar": say so instead of asking for a run
+        self.empty = ('Run the study' if res is None else
+                      'No reference lidar in this variant: see Against true time' if mode == 'lidar' else
+                      'No sensor to show')
         self.update()
 
     def _geom(self):
@@ -330,7 +339,7 @@ class DistChart(ChartBase):
         r = self._geom()
         if not self.rows:
             p.setPen(THEME.color('muted'))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, 'Run the study')
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.empty)
             p.end()
             return
         lo, hi = self._range()
@@ -597,40 +606,34 @@ class HeatMap(QWidget):
 
 
 # =========================================================================== the page
-class ClockTreePage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.res: CT.ClockTreeResult | None = None
+class ClockTreePage(PageBase):
+    title = 'Clock tree and time sync'
+    blurb = ('Time flows from the GNSS PPS through the grandmaster and the switch to every sensor, and to the cameras '
+             'through the deserializers\' FSYNC. Add faults to the timeline: the Monte Carlo gives each sensor\'s '
+             'timestamp error and how far it moves lidar points in the images.')
+    # what core.clock_tree reads: the cameras and sensors with their modules and models, the compute (its platform
+    # gives the deserializers), the selected switch and time server, the sync plan and the power budget's devices
+    depends = {S.VARIANT, S.LIBRARY, S.ECU, S.HARDWARE, study('timing'), study('power')}
+    study_id = 'clock_tree'
+    run_tip = 'Run the Monte Carlo again'
+    export_tip = 'The tree, the scenario and the errors as JSON and CSV, and the timeline as PNG'
+    export_caption = 'Export the clock tree study into'
+    exported_text = 'Exported the clock tree study to {folder}'
+    side_min_width = 320
+    split_sizes = (330, 760, 620)
+
+    def init_state(self):
         self.topo: CT.Topology | None = None
         self.sel = ''                       # the node picked in the tree or the table
-        self.busy = False
-        self.status_text = ''
-        self._gen = 0
-        self._dirty = True
-        self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._centre())
-        split.addWidget(self._right())
-        split.setSizes([310, 760, 620])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(400)
-        self.timer.timeout.connect(self.run)
-        ctx.store.changed.connect(self._changed)
-        ctx.store.project_replaced.connect(self._changed)
-        self._sync_fields()
-        self._refresh_tree()
+        self.fields = {}
+
+    @property
+    def res(self) -> CT.ClockTreeResult | None:
+        """The last result (the name the 3D view's overlay and the assistant's page guide read)."""
+        return self.result
+
+    def build_main(self):
+        return [self._centre(), self._right()]
 
     # ------------------------------------------------------------------ panels
     def _grid(self, fields, ll):
@@ -650,23 +653,11 @@ class ClockTreePage(QWidget):
         ll.addLayout(grid)
         return grid
 
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Clock tree and time sync'))
-        top.addStretch(1)
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Time flows from the GNSS PPS through the grandmaster and the switch to every sensor, and '
-                           'to the cameras through the deserializers\' FSYNC. Add faults to the timeline: the Monte '
-                           'Carlo gives each sensor\'s timestamp error and how far it moves lidar points in the '
-                           'images.', muted=True, small=True, wrap=True))
-        self.fields = {}
-        ll.addSpacing(4)
         ll.addWidget(label('Monte Carlo', bold=True))
         self._grid(RUN_FIELDS, ll)
         ll.addSpacing(4)
@@ -678,7 +669,7 @@ class ClockTreePage(QWidget):
         self.preset.addItem('Custom', '')
         for key, text in CT.PRESETS:
             self.preset.addItem(text, key)
-        self.preset.activated.connect(lambda i: self.apply_preset(self.preset.itemData(i)))
+        self.preset.activated.connect(self._preset_picked)
         row.addWidget(self.preset)
         ll.addLayout(row)
         self.events = _table(EVENT_COLS, stretch=0)
@@ -696,7 +687,7 @@ class ClockTreePage(QWidget):
             a.triggered.connect(lambda _=False, k=k: self.add_event(k))
         self.b_add.setMenu(menu)
         self.b_del = button('Remove', None, 'minus', 'Remove the selected fault')
-        self.b_del.clicked.connect(lambda: self.remove_event(self.events.currentRow()))
+        self.b_del.clicked.connect(self._remove_clicked)
         row.addWidget(self.b_add)
         row.addWidget(self.b_del)
         row.addStretch(1)
@@ -706,12 +697,12 @@ class ClockTreePage(QWidget):
         self._grid(MOTION_FIELDS, ll)
         self.surface = SegmentedControl([('range', 'At range'), ('ground', 'On the ground')], 'range')
         self.surface.setToolTip('Points at the range from each camera, or where its rays meet the ground')
-        self.surface.changed.connect(lambda k: self.set_option('surface', k))
+        self.surface.changed.connect(self._surface_picked)
         ll.addWidget(self.surface)
         self.rows = ToggleSwitch('One stamp per image (rolling shutter)')
         self.rows.setToolTip('On: the pipeline uses one timestamp per image, so each row is off by (row/H − ½) × '
                              'the readout as well. Off: rows are compensated')
-        self.rows.toggled.connect(lambda on: self.set_option('rows_compensated', not on))
+        self.rows.toggled.connect(self._rows_toggled)
         ll.addWidget(self.rows)
         ll.addSpacing(4)
         ll.addWidget(label('Limits', bold=True))
@@ -730,38 +721,30 @@ class ClockTreePage(QWidget):
         grid.addWidget(f, 0, 1)
         self.slip_cam = QComboBox()
         self.slip_cam.setToolTip('The camera the slip is projected into')
-        self.slip_cam.activated.connect(lambda *_: self._fill_slip())
+        self.slip_cam.activated.connect(self._fill_slip)
         grid.addWidget(self.slip_cam, 1, 0, 1, 3)
         ll.addLayout(grid)
         self.slip_text = label('', small=True, wrap=True, ink2=True)
         ll.addWidget(self.slip_text)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
-        self.b_export = button('Export…', None, 'export', 'The tree, the scenario and the errors as JSON and CSV, '
-                                                          'and the timeline as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        self.b_cancel = button('Cancel', None, 'stop', 'Stop the run')
-        self.b_cancel.clicked.connect(self.cancel)
-        self.b_run = button('Run', 'primary', None, 'Run the Monte Carlo again')
-        self.b_run.clicked.connect(self.run)
-        bl.addWidget(self.b_export)
-        bl.addStretch(1)
-        bl.addWidget(self.b_cancel)
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(300)
-        return sc
+        lay.addWidget(w)
+
+    def _preset_picked(self, i):
+        self.apply_preset(self.preset.itemData(i))
+
+    def _remove_clicked(self, *_):
+        self.remove_event(self.events.currentRow())
+
+    def _surface_picked(self, key):
+        self.set_option('surface', key)
+
+    def _rows_toggled(self, on):
+        self.set_option('rows_compensated', not on)
+
+    def _reset_clicked(self, *_):
+        self.reset_node(self.sel)
+
+    def _dist_mode_picked(self, key):
+        self.dist.set_result(self.res, key)
 
     def _centre(self):
         sp = QSplitter(Qt.Orientation.Vertical)
@@ -771,9 +754,14 @@ class ClockTreePage(QWidget):
         tl = QVBoxLayout(tw)
         tl.setContentsMargins(8, 6, 8, 6)
         self.head = label('', ink2=True, wrap=True)
+        # room for the three lines it wraps to in a narrow pane (a wrapped label's own minimum is one line short,
+        # and the tree under it would be cut off by as much)
+        self.head.setMinimumHeight(self.head.fontMetrics().lineSpacing() * 3 + 2)
+        self.head.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         tl.addWidget(self.head)
         self.tree = TopologyView()
         self.tree.selected.connect(self.select_node)
+        self.tree.setMinimumHeight(200)             # a small window scrolls the pane; the tree stays readable
         tl.addWidget(self.tree, 1)
         sp.addWidget(tw)
         bw = QWidget()
@@ -784,6 +772,7 @@ class ClockTreePage(QWidget):
         left.addWidget(label('Nodes', bold=True))
         self.nodes = _table(NODE_COLS)
         self.nodes.itemSelectionChanged.connect(self._node_row)
+        self.nodes.setMinimumHeight(ROW_H * 5)
         left.addWidget(self.nodes, 1)
         bl.addLayout(left, 3)
         right = QVBoxLayout()
@@ -792,7 +781,7 @@ class ClockTreePage(QWidget):
         row.addWidget(self.p_title)
         row.addStretch(1)
         self.b_reset = button('Typical', 'ghost', None, 'Back to the typical values for this node')
-        self.b_reset.clicked.connect(lambda: self.reset_node(self.sel))
+        self.b_reset.clicked.connect(self._reset_clicked)
         row.addWidget(self.b_reset)
         right.addLayout(row)
         self.params = _table(PARAM_COLS, stretch=2)
@@ -817,7 +806,7 @@ class ClockTreePage(QWidget):
         l_ = QVBoxLayout(w)
         l_.setContentsMargins(8, 6, 8, 6)
         self.dist_mode = SegmentedControl([('lidar', 'Against the lidar'), ('true', 'Against true time')], 'lidar')
-        self.dist_mode.changed.connect(lambda k: self.dist.set_result(self.res, k))
+        self.dist_mode.changed.connect(self._dist_mode_picked)
         l_.addWidget(self.dist_mode)
         self.dist = DistChart()
         l_.addWidget(self.dist, 1)
@@ -831,10 +820,10 @@ class ClockTreePage(QWidget):
         row = QHBoxLayout()
         self.map_cam = QComboBox()
         self.map_cam.setToolTip('The camera whose image is shown')
-        self.map_cam.activated.connect(lambda *_: self._fill_map())
+        self.map_cam.activated.connect(self._fill_map)
         row.addWidget(self.map_cam)
         self.map_which = SegmentedControl([('p95', 'Δt p95'), ('max', 'Δt worst'), ('slip', 'Slip')], 'max')
-        self.map_which.changed.connect(lambda *_: self._fill_map())
+        self.map_which.changed.connect(self._fill_map)
         row.addWidget(self.map_which)
         row.addStretch(1)
         l_.addLayout(row)
@@ -877,11 +866,7 @@ class ClockTreePage(QWidget):
         if new == self.settings.to_dict():
             self._sync_fields()
             return False
-
-        def fn(p):
-            p.analysis.clock_tree = new
-        self.ctx.store.edit('analysis', fn, f'Clock tree · {text}')
-        return True
+        return self.edit_settings(new, f'Clock tree · {text}')
 
     def set_option(self, key, value) -> bool:
         """Change one setting, saved with the project as one undo step; False when nothing changes."""
@@ -951,7 +936,7 @@ class ClockTreePage(QWidget):
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for key, f in self.fields.items():
                 f.set_value(float(getattr(st, key)))
@@ -963,96 +948,51 @@ class ClockTreePage(QWidget):
             i = self.preset.findData(st.preset if st.preset else '')
             self.preset.setCurrentIndex(max(i, 0))
         finally:
-            self._syncing = False
+            self._syncing = was
 
-    # ------------------------------------------------------------------ running
-    def _changed(self, *_):
-        self._dirty = True
+    def sync_settings(self):
+        """The fields and the tree follow the project (the tree is drawn at once; its figures come with the run)."""
         self._sync_fields()
         self._refresh_tree()
-        if self.isVisible():
-            self.timer.start()
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.timer.start()
-
-    def activate(self):
-        if self._dirty:
-            self.run()
-
+    # ------------------------------------------------------------------ running
     def _refresh_tree(self):
         try:
             self.topo = CT.build_topology(self.ctx.store.project)
         except Exception as e:                 # keep the page alive; say what went wrong
-            self.status.setText(f'Failed: {type(e).__name__}: {e}')
+            self.status_text = f'Failed: {type(e).__name__}: {e}'
+            self.status.setText(self.status_text)
             traceback.print_exc()
             return
         if self.sel and self.topo.node(self.sel) is None:
             self.sel = ''
-        self.refresh()
+        self.show_result(self.result)
 
-    def run(self) -> bool:
-        """Run the study in the background (a newer run replaces an older one)."""
-        self.timer.stop()
-        self._dirty = False
-        project = self.ctx.store.project.snapshot() if hasattr(self.ctx.store.project, 'snapshot') else \
-            self.ctx.store.project
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.bar.setValue(0)
-        self.bar.show()
-        self.b_cancel.setEnabled(True)
-        self.status.setText('Running the Monte Carlo…')
+    def _project_replaced(self, *_):
+        self.sel = ''
+        super()._project_replaced(*_)
 
-        def thread():
-            try:
-                res = CT.run(project, progress=lambda f: self.sig.progress.emit(gen, f),
-                             cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, res)
-            except RuntimeError:            # the page closed while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+    def engine_for(self, snapshot):
+        return None                             # no coverage engine: the study is clocks and lens models
 
-    def cancel(self):
-        self._gen += 1
-        self.busy = False
-        self.bar.hide()
-        self.b_cancel.setEnabled(False)
-        self.status.setText('Cancelled')
+    def run(self, quiet=False) -> bool:
+        self.timer.stop()                       # this run is the one a pending re-run would have started
+        return super().run(quiet)
 
-    def _done(self, gen, res):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.bar.hide()
-        self.b_cancel.setEnabled(False)
-        if res is None:
-            self.status.setText('Cancelled')
-            return
-        self.res = res
-        self.topo = res.topology
+    def running_text(self, snapshot):
+        return 'Running the Monte Carlo…'
+
+    def compute(self, snapshot, engine, progress, cancel):
+        return CT.run(snapshot, progress=progress, cancel=cancel)
+
+    def describe(self, res):
         bad = sum(f['severity'] in ('critical', 'serious', 'warning') for f in res.findings)
-        self.status.setText(f'{res.variant}: {res.settings.runs} runs × {res.settings.duration_s:g} s · '
-                            + (f'{bad} finding{"s" * (bad != 1)} to look at' if bad else 'nothing to flag')
-                            + f' · {res.seconds:.1f} s')
-        self.refresh()
+        return (f'{res.variant}: {res.settings.runs} runs × {res.settings.duration_s:g} s · '
+                + (f'{bad} finding{"s" * (bad != 1)} to look at' if bad else 'nothing to flag')
+                + f' · {res.seconds:.1f} s')
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.bar.hide()
-        self.b_cancel.setEnabled(False)
-        self.status.setText('Failed: ' + msg.splitlines()[0])
+    def on_current(self, res):
+        self.topo = res.topology                # the very tree the figures are of
 
     def wait(self, timeout=60.0) -> bool:
         """Block until the current run is done (tests and scripts)."""
@@ -1069,14 +1009,14 @@ class ClockTreePage(QWidget):
     def select_node(self, nid):
         self.sel = nid
         self.tree.select(nid)
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for r in range(self.nodes.rowCount()):
                 if self.nodes.item(r, 0).data(Qt.ItemDataRole.UserRole) == nid:
                     self.nodes.selectRow(r)
                     break
         finally:
-            self._syncing = False
+            self._syncing = was
         self._fill_params()
         self.timeline.set_result(self.res, nid)
 
@@ -1088,9 +1028,8 @@ class ClockTreePage(QWidget):
         if it is not None:
             self.select_node(it.data(Qt.ItemDataRole.UserRole))
 
-    def refresh(self):
-        res, topo = self.res, self.topo
-        self.b_export.setEnabled(res is not None)
+    def show_result(self, res):
+        topo = self.topo
         valid = res is not None and topo is not None and res.topology.variant_uid == topo.variant_uid
         self.tree.set_tree(topo, res if valid else None)
         if topo is not None and not self.sel:
@@ -1120,7 +1059,7 @@ class ClockTreePage(QWidget):
     def _fill_events(self):
         st = self.settings
         t = self.events
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             t.setRowCount(len(st.events))
             for r, e in enumerate(st.events):
@@ -1151,7 +1090,7 @@ class ClockTreePage(QWidget):
                     t.removeCellWidget(r, 3)
                     t.setItem(r, 3, _item('', data=r))
         finally:
-            self._syncing = False
+            self._syncing = was
 
     def _event_nodes(self, kind):
         if self.topo is None:
@@ -1186,7 +1125,7 @@ class ClockTreePage(QWidget):
         if topo is None:
             t.setRowCount(0)
             return
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             t.setRowCount(len(topo.nodes))
             for r, n in enumerate(topo.nodes):
@@ -1214,12 +1153,12 @@ class ClockTreePage(QWidget):
                 if n.id == self.sel:
                     t.selectRow(r)
         finally:
-            self._syncing = False
+            self._syncing = was
 
     def _fill_params(self):
         t = self.params
         n = self.topo.node(self.sel) if self.topo is not None and self.sel else None
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             if n is None:
                 t.setRowCount(0)
@@ -1268,7 +1207,7 @@ class ClockTreePage(QWidget):
             self.p_note.setText(' · '.join(facts) + ('. ' if facts else '') + (n.note or '') + extra)
             self.b_reset.setEnabled(bool(n.edited))
         finally:
-            self._syncing = False
+            self._syncing = was
 
     def _param_edited(self, item):
         if self._syncing or item.column() != 1:
@@ -1303,7 +1242,7 @@ class ClockTreePage(QWidget):
     def _cam(self, uid):
         return next((c for c in self.ctx.store.project.variant.cameras if c.uid == uid), None)
 
-    def _fill_slip(self):
+    def _fill_slip(self, *_):
         st = self.settings
         cam = self._cam(self.slip_cam.currentData())
         if cam is None:
@@ -1316,7 +1255,7 @@ class ClockTreePage(QWidget):
             f'and {sl["translation_mm"]:.1f} mm. {cam.tag}: {_px(sl["centre_px"])} px at the image centre, '
             f'{_px(sl["worst_px"])} px at worst ({where}).')
 
-    def _fill_map(self):
+    def _fill_map(self, *_):
         res = self.res
         cam = self._cam(self.map_cam.currentData())
         if cam is None:
@@ -1384,14 +1323,6 @@ class ClockTreePage(QWidget):
             self.findings_box.addWidget(line)
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        if self.res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the clock tree study into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(CT.export(self.res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the clock tree study to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(CT.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

@@ -1,15 +1,15 @@
 """Calibrate ▸ Fleet: the same rig built on many vehicles. Every vehicle's measured (as-built) sensor poses, imported
 from installation checks, extrinsics, nuScenes tables, Kalibr camchains or variants (or typed in), against the plan;
 how each sensor moves over months; which vehicle differs from the rest. Cheap: computed again on every edit while the
-page shows. Every edit is one undo step (project.fleet, saved with the project)."""
+page shows (ui.pagebase.SyncPage: the shell, the out-of-date badge; a fleet of more than ASYNC_POSES poses is worked
+out as a job instead). Every edit is one undo step (project.fleet, saved with the project)."""
 from __future__ import annotations
 
 import os
 import pickle
-import threading
 from types import SimpleNamespace
 
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
                              QLineEdit, QMenu, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
@@ -19,8 +19,9 @@ from ...core import fleet as FL
 from ...core.mathutil import fmt_num, parse_number
 from ...core.project import Variant
 from ..fleetview import DriftChart, FleetMatrix, sensor_color
+from ..pagebase import Section as S, SyncPage
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, StatusLine, button, hline, label, tool_button
+from ..widgets import ROW_H, ScrubSpinBox, StatusLine, button, label, tool_button
 from .recording_ws import Tile
 
 # (key, label, unit, decimals, step, tooltip)
@@ -77,8 +78,13 @@ def _item(text, num=False, editable=False, tip=None, color=None, bold=False, dat
     return it
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)           # generation, FleetResult or the exception
+class _Line(StatusLine):
+    """The page's status line in the footer: what an import matched, why a date was refused. The base writes its own
+    words there too (a failed analysis); it has none while all is well, and then the page's stay."""
+
+    def setText(self, text):
+        if text:
+            self.set('serious' if text.startswith('Failed') else None, text)
 
 
 def _pose_count(p) -> int:
@@ -93,58 +99,41 @@ def _fit(t, rows, most=6):
     t.setFixedHeight(ROW_H * (min(max(rows, 1), most) + 1) + 6)
 
 
-class FleetPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: FL.FleetResult | None = None
-        self._dirty = True
+class FleetPage(SyncPage):
+    title = 'Fleet'
+    subtitle = 'the rig on every vehicle'
+    blurb = ('Each vehicle built to this design and its measurements (records): the measured poses of its sensors on '
+             'a date, from an installation check, an extrinsics export, nuScenes tables, a Kalibr camchain or a '
+             'variant. Compared with the plan, over time and across the fleet.')
+    # what core.fleet.run reads: the records and the tolerances (project.fleet) and the plan: the active variant, or
+    # the chosen one of the list (S.VARIANT counts the list too: a variant other than the active one changes only
+    # through an edit of the list or after a switch, and both move it)
+    depends = {S.FLEET, S.VARIANT}
+    export_tip = ('The fleet as JSON (every record and the analysis), the matrix as CSV and a PNG of the matrix and '
+                  'drift charts')
+    export_caption = 'Export the fleet into'
+    exported_text = 'Exported the fleet to {folder}'
+    job_title = 'Fleet analysis'
+    side_min_width = 340
+    split_sizes = (370, 996)
+
+    def init_state(self):
         self._filling = False
         self.sel_vehicle = ''              # vehicle id
         self.sel_record = ''               # record id (of the selected vehicle)
         self.sel_cell = None               # (vehicle id, plan tag)
         self._edits_vid = ''               # the vehicle the name, VIN and note fields show
-        self._gen = 0                      # bumped by every refresh; a worker's result for an older one is dropped
-        self.busy = False                  # a big fleet is being analysed on a worker thread
-        self._sig = _Sig()
-        self._sig.done.connect(self._done)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.setHandleWidth(2)
-        right.addWidget(self._top())
-        right.addWidget(self._bottom())
-        right.setSizes([640, 300])
-        split.addWidget(right)
-        split.setSizes([430, 1170])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._on_change)
-        self.refresh()
+        self._summary = ''
+        self.fields, self.v_edits, self.tiles = {}, {}, {}
+        self.findings: list[StatusLine] = []
 
     # ------------------------------------------------------------------ the left panel
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 6)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Fleet'))
-        top.addStretch(1)
-        top.addWidget(label('the rig on every vehicle', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Each vehicle built to this design and its measurements (records): the measured poses '
-                           'of its sensors on a date, from an installation check, an extrinsics export, nuScenes '
-                           'tables, a Kalibr camchain or a variant. Compared with the plan, over time and across the '
-                           'fleet.',
-                           muted=True, small=True, wrap=True))
+        lay.addWidget(w)
         # ---- the plan and the tolerances
         ll.addSpacing(4)
         ll.addWidget(label('Plan', bold=True))
@@ -158,7 +147,6 @@ class FleetPage(QWidget):
         grid.setVerticalSpacing(2)
         grid.setHorizontalSpacing(6)
         grid.setColumnStretch(2, 1)
-        self.fields = {}
         for i, (key, text, unit, dec, step, tip) in enumerate(FIELDS):
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=110)
             f.setToolTip(tip)
@@ -192,7 +180,6 @@ class FleetPage(QWidget):
         vg = QGridLayout()
         vg.setVerticalSpacing(2)
         vg.setHorizontalSpacing(6)
-        self.v_edits = {}
         for i, (key, text, tip) in enumerate((('name', 'Name', 'The vehicle\'s name in this page (V1, a fleet number)'),
                                                ('vin', 'VIN', 'Vehicle identification number'),
                                                ('note', 'Note', 'Anything worth knowing: build date, rig revision'))):
@@ -261,29 +248,27 @@ class FleetPage(QWidget):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch if c else QHeaderView.ResizeMode.ResizeToContents)
         self.ptable.itemChanged.connect(self._pose_edited)
         ll.addWidget(self.ptable)
-        ll.addStretch(1)
-        self.status = StatusLine(None, '')
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
+
+    def build_footer(self, row):
+        # the page's own status line takes the place of the base's label (same place, same name)
+        self.status.hide()
+        self.status = _Line(None, '')
+        self.footer.layout().insertWidget(1, self.status)
         self.b_median = button('Variant from the fleet median', 'ghost', None,
                                'Copy the plan with every sensor measured on two or more vehicles moved to the fleet\'s '
                                'median as-built pose, as one undo step')
         self.b_median.clicked.connect(lambda: self.make_median_variant())
-        bl.addWidget(self.b_median)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The fleet as JSON (every record and the analysis), the '
-                                                           'matrix as CSV and a PNG of the matrix and drift charts')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(380)
-        return sc
+        row.addWidget(self.b_median)
 
     # ------------------------------------------------------------------ the right side
+    def build_main(self):
+        right = QSplitter(Qt.Orientation.Vertical)
+        right.setHandleWidth(2)
+        right.addWidget(self._top())
+        right.addWidget(self._bottom())
+        right.setSizes([640, 300])
+        return right
+
     def _top(self):
         tw = QWidget()
         tw.setObjectName('panel')
@@ -292,7 +277,6 @@ class FleetPage(QWidget):
         tl.setSpacing(8)
         tiles = QHBoxLayout()
         tiles.setSpacing(8)
-        self.tiles = {}
         for key, caption, tip in (
                 ('vehicles', 'Vehicles', 'Vehicles in the fleet and their records'),
                 ('within', 'Within tolerance', 'Measured sensors within the tolerance in their latest record'),
@@ -353,7 +337,6 @@ class FleetPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
         nl.addWidget(sc, 1)
-        self.findings: list[StatusLine] = []
         sp.addWidget(nw)
         sp.setSizes([780, 420])
         return sp
@@ -368,7 +351,7 @@ class FleetPage(QWidget):
             if not isinstance(p.fleet, dict):
                 p.fleet = {}
             return fn(p.fleet)
-        return self.ctx.store.edit('fleet', run, f'Fleet · {text}')
+        return self.ctx.store.edit(S.FLEET, run, f'Fleet · {text}')
 
     def _set(self, text, **kw):
         """Change settings as one undo step; False when nothing changes (a clamped value shows what is stored)."""
@@ -377,7 +360,7 @@ class FleetPage(QWidget):
             setattr(st, k, v)
         new = FL.FleetSettings.from_dict(st.to_dict()).to_dict()
         if new == self.settings.to_dict():
-            self._sync_settings()
+            self._sync()
             return False
 
         def fn(f):
@@ -564,7 +547,7 @@ class FleetPage(QWidget):
         n = len(FL.median_poses(res))
         if self.ctx.store.project.variant_by_uid(res.variant_uid) is None:
             return None
-        v = self.ctx.store.edit('variants', lambda p: FL.median_variant(p, res),
+        v = self.ctx.store.edit(S.VARIANTS, lambda p: FL.median_variant(p, res),
                                 'Fleet · variant from the fleet median')
         win = getattr(self.ctx, 'window', None)
         if win is not None and hasattr(win, '_fill_variant_combo'):
@@ -636,70 +619,77 @@ class FleetPage(QWidget):
 
     # ------------------------------------------------------------------ state
     def _reselect(self):
-        """After an edit that moved the selection: the edit's own refresh ran already while the page shows."""
-        if self._dirty or self.result is None:
-            self.refresh()
+        """After an edit that moved the selection: the edit's own run came first while the page shows."""
+        if self.busy:
+            return                                  # the run in progress fills everything when it is in
+        if self.result is None or self.is_stale():
+            self.run()
         else:
             self._fill_selection()
 
-    def _on_change(self, *_):
-        if self.isVisible():
-            self.refresh()
-        else:
-            self._dirty = True
+    def _fresh(self):
+        if self.busy and self._running_key == self.current_key():
+            return                                  # this very fleet is being analysed already
+        super()._fresh()
 
-    def _on_replaced(self):
+    def refresh_status(self):
+        super().refresh_status()
+        self.b_export.setEnabled(self.result is not None and bool(self.result.vehicles))
+
+    def _project_replaced(self, *_):
         self.sel_vehicle, self.sel_record, self.sel_cell = '', '', None
-        self._on_change()
+        super()._project_replaced(*_)
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
+    def _drop_job(self):
+        if self._job is not None:
+            self.jobs.forget(self._job)
+            self._job = None
+        self.busy, self._running_key = False, None
 
-    def activate(self):
-        if self._dirty:
-            self.refresh()
-
-    def refresh(self):
-        """Compute the fleet again: at once for a usual fleet, on a worker thread for a big one (a copy of the fleet
-        and the plan, so edits meanwhile cannot disturb it; a newer refresh supersedes it)."""
+    def run(self, quiet=True) -> bool:
+        """Compute the fleet again: at once for a usual fleet, as a job for a big one (on a copy of the fleet and the
+        plan, so edits meanwhile cannot disturb it; a newer run supersedes it)."""
+        if self._shut:
+            return False
         p = self.ctx.store.project
-        self._dirty = False
-        self._gen += 1
+        self._drop_job()
         if _pose_count(p) <= ASYNC_POSES:
-            self.busy = False
-            self._show(FL.run(p))
-            return
+            return super().run(quiet)
+        key, v = self.current_key(), p.variant
+        self._gen += 1
         gen = self._gen
         snap = SimpleNamespace(fleet=pickle.loads(pickle.dumps(p.fleet, pickle.HIGHEST_PROTOCOL)))
         plan = Variant.from_dict(FL.plan_variant(p).to_dict())
-        self.busy = True
+        self.busy, self.error, self._running_key = True, '', key
         self.detail.set(None, 'Analysing the fleet…')
-        sig = self._sig
+        page = self
 
-        def work():
-            try:
-                res = FL.run(snap, variant=plan)
-            except Exception as e:                  # reported on the page, never lost in a thread
-                res = e
-            try:
-                sig.done.emit(gen, res)
-            except RuntimeError:                    # the page was closed meanwhile
-                pass
-        threading.Thread(target=work, daemon=True).start()
+        def work(progress, cancel):
+            return FL.run(snap, variant=plan, progress=progress, cancel=lambda: cancel() or gen != page._gen)
 
-    def _done(self, gen, res):
-        if gen != self._gen:                        # an edit since: its own run follows
+        def done(res):
+            page._done(gen, key, (v.uid, v.name), res)
+
+        def failed(msg):
+            page._failed(gen, msg)
+        self._job = self.jobs.start(self.job_title, work, done, failed, owner=self, quiet=True)
+        if self._job is None:                       # the manager is shut: the window is closing
+            self.busy = False
+            return False
+        return True
+
+    def compute(self, project, engine, progress, cancel):
+        return FL.run(project)
+
+    def _failed(self, gen, msg):
+        if gen != self._gen or self._gone():
             return
-        self.busy = False
-        if isinstance(res, Exception):
-            self.status.set('serious', f'The fleet analysis failed: {type(res).__name__}: {res}')
-            return
-        self._show(res)
+        super()._failed(gen, msg)
+        self.status.set('serious', 'The fleet analysis failed: ' + (msg.splitlines()[0] if msg else 'unknown error'))
 
-    def _show(self, res):
-        self.result = res
+    def show_result(self, res):
+        if res is None:
+            return
         vs = res.vehicles
         ids = [v['id'] for v in vs]
         if self.sel_vehicle not in ids:
@@ -711,7 +701,6 @@ class FleetPage(QWidget):
         self._summary = (f'{len(vs)} vehicle{"" if len(vs) == 1 else "s"} against {res.variant}: '
                          + ('nothing to look at' if not bad else f'{bad} finding{"s" if bad > 1 else ""}')
                          + f' (tolerance {st.pos_tol_mm:g} mm / {st.ang_tol_deg:g}°)')
-        self._sync_settings()
         self._fill_tiles()
         self._fill_fleet()
         self._fill_findings()
@@ -720,9 +709,8 @@ class FleetPage(QWidget):
         self.b_median.setProperty('role', 'primary' if any(f['systematic'] for f in res.fleet) else 'ghost')
         self.b_median.style().unpolish(self.b_median)
         self.b_median.style().polish(self.b_median)
-        self.b_export.setEnabled(bool(vs))
 
-    def _sync_settings(self):
+    def sync_settings(self):
         p = self.ctx.store.project
         st = self.settings
         for key, f in self.fields.items():
@@ -875,9 +863,11 @@ class FleetPage(QWidget):
         self.b_del_pose.setEnabled(bool(tags))
 
     def _fill_selection(self):
+        res = self.result
+        if res is None:                             # the analysis failed: nothing to select in
+            return
         self._fill_vehicles()
         self._fill_records()
-        res = self.result
         self.matrix.set_result(res, self.sel_cell, self.sel_vehicle)
         self.matrix_scroll.setMaximumHeight(self.matrix.minimumHeight() + 4)     # no empty band under a small fleet
         c = res.cell(*self.sel_cell) if self.sel_cell else None
@@ -955,13 +945,10 @@ class FleetPage(QWidget):
         if self.busy:
             self.ctx.msg('The fleet is still being analysed: try again in a moment.', 4000)
             return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the fleet into')
-            if not folder:
-                return []
+        return super().export(folder)
+
+    def write_export(self, res, folder):
         cells = [self.sel_cell] if self.sel_cell else None
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(FL.export(res, self.ctx.store.project, folder, cells=cells),
-                                self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the fleet to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(FL.export(res, self.ctx.store.project, folder, cells=cells),
+                              self.ctx.store.project, folder)

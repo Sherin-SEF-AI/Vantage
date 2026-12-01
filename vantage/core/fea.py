@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
+
 SCHEMA = 'vantage.fea/1'
 FRAME = 'vehicle (ISO 8855, rear axle): x forward, y left, z up'
 PENALTY = 1e3                   # tie stiffness / mean diagonal of K
@@ -913,7 +915,7 @@ def run(project, engine=None, settings: FEASettings | dict | None = None, varian
     res.findings = _findings(res, fr)
     res.seconds = time.perf_counter() - t0
     prog(1.0)
-    _CACHE['last'] = (inputs_key(project, v), res)
+    _CACHE.put(inputs_key(project, v), res)
     return res
 
 
@@ -983,15 +985,12 @@ def _findings(res: FEAResult, fr) -> list:
     return out
 
 
-_CACHE: dict = {}
+_CACHE = ResultCache(1, 'fea')           # the last result only (a frame model is large)
 
 
 def cached(project, variant=None):
     """The last result for these inputs (core.aero uses it for the lock-in check), or None."""
-    hit = _CACHE.get('last')
-    if hit and hit[0] == inputs_key(project, variant):
-        return hit[1]
-    return None
+    return _CACHE.get(inputs_key(project, variant))
 
 
 def inputs_key(project, variant=None) -> str:

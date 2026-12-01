@@ -18,7 +18,8 @@ _unproj_cache = {}
 
 
 def _unproject(intr, w, h):
-    key = (intr.width, intr.height, intr.f_mm, intr.projection, tuple(intr.kb), intr.cx, intr.cy, w, h)
+    key = (intr.width, intr.height, intr.f_mm, intr.projection, tuple(intr.kb), intr.cx, intr.cy, w, h,
+           tuple(getattr(intr, 'radtan', ())))     # (a rectilinear lens's distortion terms change the rays too)
     if key in _unproj_cache:
         return _unproj_cache[key]
     us = (np.arange(w) + 0.5) / w * intr.width

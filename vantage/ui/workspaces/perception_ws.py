@@ -1,25 +1,33 @@
 """Analysis ▸ Perception range: how far out the rig resolves cars, pedestrians, cyclists and signs, per direction,
 against the ranges the dataset needs; and how the cameras overlap for stereo. The weather condition (core.weather)
-applies to the envelopes; every condition is compared in a table with how each lidar and radar degrades."""
+applies to the envelopes; every condition is compared in a table with how each lidar and radar degrades.
+
+Two studies on one page, so it is not a ui.pagebase.PageBase: the perception range belongs to the controller of
+ui.perceptionview (the assistant and the tests read `ctx.perception`), the weather comparison is the page's own and
+runs as a job of the window's JobManager, told out of date by the store's design key. The panes scroll in a small
+window; the status line and the buttons stay in view under the scrolling settings."""
 from __future__ import annotations
 
 import json
 import math
 import os
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6 import sip
+from PyQt6.QtCore import QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QProgressBar, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+                             QHeaderView, QProgressBar, QScrollArea, QSizePolicy, QSplitter, QTableWidget,
+                             QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import perception as PR
 from ...core import weather as W
 from ...core.mathutil import parse_number
+from ..jobs import JobManager
+from ..pagebase import scrolling
 from ..perceptionview import EnvelopeMap, RoseGrid, _envelope, class_color, controller
+from ..store import Section as S, study
 from ..theme import THEME, STATUS, mono, sans
-from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, ToggleSwitch, button, fit_width, hline, hscroll, label
 
 CLASS_COLS = (('name', 'Object', None, 'The object class'),
               ('height', 'Height', 2, 'Height of the object, m'),
@@ -39,6 +47,9 @@ WX_FIELDS = (('visibility_m', 'Visibility', 'm', 0, 50.0,
                'Light on a vertical surface from the sky, the moon or street lights (full moon 0.1–0.3, street '
                'lighting 2–50, an overcast day thousands)'))
 SENSOR_COLS = ('Sensor', 'Kind', 'Clear', 'Now', 'Change', 'Note')
+# what the weather comparison reads (core.weather.run works the perception range out itself, with its own geometry)
+WX_DEPENDS = frozenset({S.VARIANT, S.VEHICLE, S.RIG, S.ROI, S.OBSTACLES, S.LIBRARY, S.ANALYSIS, study('perception'),
+                        study('weather')})
 
 
 def _num_item(text, tone=None, tip=''):
@@ -79,11 +90,6 @@ class WeatherMap(EnvelopeMap):
         p.end()
 
 
-class _WxSig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-
-
 def _table(cols, rows=0):
     t = QTableWidget(rows, cols)
     t.verticalHeader().setVisible(False)
@@ -95,11 +101,24 @@ def _table(cols, rows=0):
 
 
 class PerceptionPage(QWidget):
+    honest_size = True                  # the panes scroll: the window leaves this page's size policy and minimum alone
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self.ctl = controller(ctx)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
+        self._shown = None
+        self._syncing = False
+        # the weather comparison: its own background run (core.weather.run) while the page shows
+        self.wres = None
+        self._wgen = 0
+        self._wkey = None
+        self._wbusy = False
+        self._wjob = None
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -113,20 +132,22 @@ class PerceptionPage(QWidget):
         cl.setSpacing(4)
         head = self._head = QHBoxLayout()
         self.pick = SegmentedControl([('0', 'Car')], '0')
-        self.pick.changed.connect(lambda k: self.map.set_class(int(k)))
+        self.pick.changed.connect(self._pick_class)
         head.addWidget(self.pick)
         head.addStretch(1)
         self.mode = SegmentedControl([('classes', 'All objects'), ('cameras', 'By camera')], 'classes')
-        self.mode.changed.connect(lambda m: self.map.set_mode(m))
+        self.mode.changed.connect(self._pick_mode)
         head.addWidget(self.mode)
         cl.addLayout(head)
         self.map = WeatherMap()
+        self.map.setMinimumSize(360, 360)       # below this the rings' labels run into each other: the pane scrolls
         cl.addWidget(self.map, 1)
-        split.addWidget(cw)
+        split.addWidget(scrolling(cw))
         # ---------------- right: roses, verdicts, stereo pairs
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
         self.roses = RoseGrid()
+        self.roses.setMinimumSize(360, 200)
         rw = QWidget()
         rw.setObjectName('panel')
         rl = QVBoxLayout(rw)
@@ -160,24 +181,17 @@ class PerceptionPage(QWidget):
         right.addWidget(tw)
         right.addWidget(self._weather_panel())
         right.setSizes([330, 360, 380])
-        split.addWidget(right)
+        split.addWidget(scrolling(right))
         split.setSizes([340, 760, 600])
+        for i in (1, 2):
+            split.setStretchFactor(i, 1)
+        self.split = split
         lay.addWidget(split)
+        # bound methods only: Qt drops them with the page (a lambda would keep firing into its deleted widgets)
         self.ctl.changed.connect(self.refresh)
-        ctx.store.changed.connect(lambda *_: self._sync_fields())
-        ctx.store.project_replaced.connect(self._sync_fields)
-        ctx.store.changed.connect(self._weather_edited)
-        ctx.store.project_replaced.connect(self._weather_reset)
-        self._shown = None
-        self._syncing = False
-        # the weather comparison: its own background run (core.weather.run) while the page shows
-        self.wres = None
-        self._wgen = 0
-        self._wkey = None
-        self._wbusy = False
-        self._wsig = _WxSig()
-        self._wsig.done.connect(self._weather_done)
-        self._wsig.failed.connect(self._weather_failed)
+        self.ctl.progress.connect(self._progress)
+        ctx.store.changed.connect(self._store_changed)
+        ctx.store.project_replaced.connect(self._project_replaced)
         self._wtimer = QTimer(self)
         self._wtimer.setSingleShot(True)
         self._wtimer.setInterval(400)
@@ -185,11 +199,19 @@ class PerceptionPage(QWidget):
         self._sync_fields()
         self.refresh()
 
+    def sizeHint(self):
+        # a modest hint, as ui.pagebase.PageBase gives: the window's layout must not follow the widest hidden page
+        return QSize(960, 600)
+
     # ------------------------------------------------------------------ settings panel
     def _left(self):
+        side = self.side = QWidget()
+        side.setObjectName('panel')
+        ol = QVBoxLayout(side)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.setSpacing(0)
         w = QWidget()
         w.setObjectName('panel')
-        w.setMinimumWidth(340)
         ll = QVBoxLayout(w)
         ll.setContentsMargins(8, 6, 8, 8)
         ll.setSpacing(4)
@@ -225,7 +247,7 @@ class PerceptionPage(QWidget):
         b_del = button('Remove', 'ghost', 'minus', 'Remove the selected object class')
         b_del.clicked.connect(self._remove_class)
         b_def = button('Defaults', 'ghost', None, 'Back to the default object classes')
-        b_def.clicked.connect(lambda: self.ctl.set_classes(PR.DEFAULT_CLASSES, 'Perception range · default objects'))
+        b_def.clicked.connect(self._default_classes)
         for b in (b_add, b_del, b_def):
             row.addWidget(b)
         row.addStretch(1)
@@ -260,27 +282,74 @@ class PerceptionPage(QWidget):
         mr.addWidget(self.max_range)
         mr.addStretch(1)
         ll.addLayout(mr)
+        ll.addSpacing(4)
+        ll.addLayout(self._extent_fields())
         ll.addSpacing(6)
         ll.addLayout(self._weather_fields())
         ll.addStretch(1)
+        sc = self.side_scroll = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.Shape.NoFrame)
+        sc.setWidget(w)
+        sc.setMinimumWidth(340)
+        fit_width(sc)                           # … and as wide as the settings need: nothing is cut off on the right
+        ol.addWidget(sc, 1)
+        # the footer stays in view under the scrolling settings
+        foot = self.footer = QWidget()
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(8, 4, 8, 8)
+        fl.setSpacing(4)
         self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
+        fl.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
         self.bar.hide()
-        self.ctl.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+        fl.addWidget(self.bar)
+        row = QWidget()
+        bl = QHBoxLayout(row)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(6)
         bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The ranges, verdicts and stereo pairs as JSON, and the plan as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
+        self.b_export = button('Export…', None, 'export', 'The ranges, verdicts and stereo pairs as JSON, and the plan '
+                                                           'as PNG')
+        self.b_export.clicked.connect(self._export_clicked)
         self.b_run = button('Run', 'primary')
-        self.b_run.clicked.connect(lambda: self.ctl.run())
+        self.b_run.clicked.connect(self._run_clicked)
         bl.addWidget(self.b_export)
         bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        return w
+        fl.addWidget(hscroll(row))
+        ol.addWidget(foot)
+        return side
+
+    def _pick_class(self, k):
+        self.map.set_class(int(k))
+
+    def _pick_mode(self, m):
+        self.map.set_mode(m)
+
+    def _default_classes(self, *_):
+        self.ctl.set_classes(PR.DEFAULT_CLASSES, 'Perception range · default objects')
+
+    def _progress(self, f):
+        self.bar.setValue(int(f * 1000))
+
+    def _run_clicked(self, *_):
+        self.ctl.run()
+
+    def _export_clicked(self, *_):
+        self.export()
+
+    def _wexport_clicked(self, *_):
+        self.export_weather()
+
+    def _store_changed(self, sections=None):
+        self._sync_fields()
+        self._weather_edited()
+
+    def _project_replaced(self, *_):
+        self._sync_fields()
+        self._weather_reset()
 
     def _class_edited(self, item):
         if self._syncing:
@@ -314,9 +383,9 @@ class PerceptionPage(QWidget):
             name = rows[r]['name']
             self.ctl.set_classes(rows[:r] + rows[r + 1:], f'Perception range · remove {name}')
 
-    def _sync_fields(self):
+    def _sync_fields(self, *_):
         st = self.ctl.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             self.classes.setRowCount(len(st.classes))
             for r, c in enumerate(st.classes):
@@ -338,9 +407,57 @@ class PerceptionPage(QWidget):
             for name, f in self.req.items():
                 f.set_value(st.required.get(name, 0.0))     # leaves a field the user is typing in alone
             self.max_range.set_value(st.max_range)
+            self._sync_extent(st)
         finally:
-            self._syncing = False
+            self._syncing = was
         self._sync_weather()
+
+    # ------------------------------------------------------------------ extent occlusion (core.extent)
+    def _extent_fields(self):
+        """Judge an object by its extent, not its centre: the switch, the visible share a detector needs (assumed)
+        and one line saying what it does."""
+        lay = QVBoxLayout()
+        lay.setSpacing(2)
+        row = QHBoxLayout()
+        a = label('By extent', ink2=True)
+        a.setFixedWidth(64)
+        row.addWidget(a)
+        self.sw_extent = ToggleSwitch()
+        self.sw_extent.setToolTip('Off: an object is hidden when its centre is (as before). On: by how much of it '
+                                  'shows past the body, the rig and the housings (core.extent)')
+        self.sw_extent.toggled.connect(self._extent_toggled)
+        row.addWidget(self.sw_extent)
+        row.addSpacing(10)
+        self.min_visible = ScrubSpinBox('', 'plain', 0, '%', step=5.0, width=66)
+        self.min_visible.setToolTip('The share of an object a detector needs to see: assumed 50 % (the critical '
+                                    'targets\' share; KITTI and nuScenes grade visibility in similar steps). Enter '
+                                    'your detector\'s')
+        self.min_visible.committed.connect(self._min_visible_set)
+        row.addWidget(self.min_visible)
+        self.min_visible_tag = label('assumed', muted=True, small=True)
+        row.addWidget(self.min_visible_tag)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addWidget(label('On: an object half hidden behind the bonnet or a mirror counts as seen only when that '
+                            'share of it shows, and its pixel height is the part that shows. Off by default.',
+                            muted=True, small=True, wrap=True))
+        return lay
+
+    def _extent_toggled(self, on):
+        if not self._syncing:
+            self.ctl.set_option(extent_occlusion='on' if on else 'off')
+
+    def _min_visible_set(self, v):
+        if not self._syncing:
+            self.ctl.set_option(extent_min_visible=min(max(float(v) / 100.0, 0.0), 1.0))
+        self._sync_fields()
+
+    def _sync_extent(self, st):
+        on = st.extent_occlusion == 'on'
+        self.sw_extent.setChecked(on)
+        self.min_visible.set_value(st.extent_min_visible * 100.0)
+        self.min_visible.setEnabled(on)
+        self.min_visible_tag.setText('assumed' if abs(st.extent_min_visible - 0.5) < 1e-9 else 'yours')
 
     # ------------------------------------------------------------------ weather: settings
     def _weather_fields(self):
@@ -411,7 +528,7 @@ class PerceptionPage(QWidget):
 
         def fn(p):
             p.analysis.weather = new
-        self.ctx.store.edit('analysis', fn, text)
+        self.ctx.store.edit_study('weather', fn, text)          # its own section: no coverage analysis for it
         return True
 
     def _pick_condition(self, *_):
@@ -454,7 +571,7 @@ class PerceptionPage(QWidget):
     def _sync_weather(self):
         st = self._wst()
         c = st.selected()
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             i = self.cond.findData(c.id)
             if i != self.cond.currentIndex():
@@ -473,7 +590,7 @@ class PerceptionPage(QWidget):
             self.wx_note.setText(W.NOTES.get(c.id, '') + ('' if c.clear else ' Typical models: ' +
                                  'see the Weather tab\'s notes.'))
         finally:
-            self._syncing = False
+            self._syncing = was
 
     # ------------------------------------------------------------------ weather: the comparison
     def _weather_panel(self):
@@ -488,7 +605,7 @@ class PerceptionPage(QWidget):
         top.addStretch(1)
         self.b_wexport = button('Export…', 'ghost', 'export', 'The comparison, each sensor per condition and the '
                                                              'findings as JSON and CSV, and a plan PNG')
-        self.b_wexport.clicked.connect(lambda: self.export_weather())
+        self.b_wexport.clicked.connect(self._wexport_clicked)
         top.addWidget(self.b_wexport)
         lay.addLayout(top)
         self.wtabs = QTabWidget()
@@ -498,7 +615,7 @@ class PerceptionPage(QWidget):
         self.wcond.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.wcond.setToolTip('The farthest range straight ahead each object is resolved at under each condition, '
                               'and the sector checks that pass. Pick a row to see its sensors.')
-        self.wcond.currentCellChanged.connect(lambda *_: self._show_sensors())
+        self.wcond.currentCellChanged.connect(self._show_sensors)
         self.wtabs.addTab(self.wcond, 'Ranges')
         self.wsens = _table(len(SENSOR_COLS))
         self.wsens.setHorizontalHeaderLabels(list(SENSOR_COLS))
@@ -530,8 +647,8 @@ class PerceptionPage(QWidget):
         return w
 
     def _weather_key(self):
-        st = self.ctx.store
-        return (id(st.project), st.revision, id(self.ctx.analysis.result))
+        """What the comparison was worked out for: the same again after an undo back to that design."""
+        return self.ctx.store.design_key(WX_DEPENDS)
 
     def _weather_edited(self, *_):
         """A weather edit changes the perception range too: the controller only watches its own settings."""
@@ -547,14 +664,17 @@ class PerceptionPage(QWidget):
 
     def _weather_reset(self, *_):
         self._wgen += 1
-        self.wres, self._wkey, self._wbusy = None, None, False
+        if self._wjob is not None:
+            self.jobs.forget(self._wjob)
+        self.wres, self._wkey, self._wbusy, self._wjob = None, None, False, None
         self._sync_weather()
         self._show_weather()
         if self.ctl.active:
             self._wtimer.start()
 
     def run_weather(self):
-        """core.weather.run on a background thread (geometry once, every condition's thresholds on top)."""
+        """core.weather.run as a job of the window (geometry once, every condition's thresholds on top). It belongs to
+        the project open now: opened another meanwhile, its result is dropped."""
         if self._wbusy or not self.ctl.active and self.isHidden():
             return False
         key = self._weather_key()
@@ -568,27 +688,28 @@ class PerceptionPage(QWidget):
         gen = self._wgen
         self._wbusy = True
         self.wstatus.setText('Comparing the conditions…')
+        page = self
 
-        def thread():
-            try:
-                out = W.run(project, eng, cancel=lambda: gen != self._wgen)
-                self._wsig.done.emit(gen, (key, out))
-            except RuntimeError:            # the window closed while computing
-                pass
-            except Exception as e:
-                try:
-                    self._wsig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
+        def work(progress, cancel):
+            return W.run(project, eng, progress=progress, cancel=lambda: cancel() or gen != page._wgen)
+
+        def done(res):
+            page._weather_done(gen, (key, res))
+
+        def failed(msg):
+            page._weather_failed(gen, msg)
+        self._wjob = self.jobs.start('Weather comparison', work, done, failed, owner=self, quiet=True)
+        if self._wjob is None:                  # the window is closing
+            self._wbusy = False
+            return False
         return True
 
     def _weather_done(self, gen, out):
-        if gen != self._wgen:
+        if gen != self._wgen or sip.isdeleted(self):
             return
-        self._wbusy = False
+        self._wbusy, self._wjob = False, None
         key, res = out
-        if res is None or key[0] != id(self.ctx.store.project):
+        if res is None:
             return
         self.wres, self._wkey = res, key
         self._show_weather()
@@ -596,9 +717,9 @@ class PerceptionPage(QWidget):
             self._wtimer.start()                # edited while it ran
 
     def _weather_failed(self, gen, msg):
-        if gen != self._wgen:
+        if gen != self._wgen or sip.isdeleted(self):
             return
-        self._wbusy = False
+        self._wbusy, self._wjob = False, None
         self.wstatus.setText('Failed: ' + msg.splitlines()[0])
 
     def _show_weather(self):
@@ -662,7 +783,7 @@ class PerceptionPage(QWidget):
         if self.wtabs.tabText(2).split(' ')[0] == 'Findings':
             self.wtabs.setTabText(2, f'Findings {len(res.findings)}' if res.findings else 'Findings')
 
-    def _show_sensors(self):
+    def _show_sensors(self, *_):
         res = self.wres
         if res is None:
             return
@@ -748,7 +869,10 @@ class PerceptionPage(QWidget):
         self.bar.setVisible(ctl.busy)
         self.b_export.setEnabled(pr is not None)
         cond = PR._condition(pr) if pr is not None else None
+        ext = pr is not None and getattr(pr.settings, 'extent_occlusion', 'off') == 'on'
         self.status.setText(ctl.status + (f' · {cond.label()}' if cond is not None and not cond.clear else '')
+                            + (f' · objects judged by their extent ({pr.settings.extent_min_visible * 100:.0f} % '
+                               'visible)' if ext else '')
                             + (' · stale: the design or the settings changed' if ctl.stale and pr else ''))
         self._check_weather_stale()             # the weather changed while it ran
         if pr is self._shown:
@@ -765,7 +889,7 @@ class PerceptionPage(QWidget):
             cur = self.pick.value()
             old = self.pick
             self.pick = SegmentedControl(opts, cur if cur in dict(opts) else '0')
-            self.pick.changed.connect(lambda k: self.map.set_class(int(k)))
+            self.pick.changed.connect(self._pick_class)
             self._head.replaceWidget(old, self.pick)
             old.hide()
             old.setParent(None)

@@ -28,13 +28,15 @@ Rerun: rerun-sdk 0.41 (https://ref.rerun.io/docs/python/0.41.0/rerun/ and
 https://rerun.io/docs/reference/types/archetypes, read 2026-11-04): rr.init, rr.spawn / rr.connect_grpc / rr.save,
 rr.log(path, archetype, static=True) with ViewCoordinates.RIGHT_HAND_Z_UP on 'vehicle', Mesh3D, LineStrips3D,
 Transform3D(translation, mat3x3), Pinhole(image_from_camera, resolution, camera_xyz=RDF), Image, Points3D and
-Boxes3D. Rerun's Pinhole is a pinhole: a fisheye's frustum there is the pinhole with its K (approximate); the true
-field outline is logged beside it as lines, and its Kannala–Brandt terms go on the entity as text.
+Boxes3D. Rerun's Pinhole is a pinhole: a fisheye's frustum there is the pinhole with its K (approximate), and so is
+a rectilinear lens's with radial or tangential terms; the true field outline is logged beside it as lines, and the
+lens's Kannala–Brandt or plumb-bob terms go on the entity as text.
 """
 from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import os
 import struct
@@ -44,6 +46,8 @@ import time
 import zlib
 
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 FRAME = 'vehicle'
 T0_NS = 1_000_000_000           # every message's log time: 1 s (a static scene)
@@ -159,7 +163,8 @@ def _distortion(it):
     """(model, D, approximate) of a resolved lens for CameraCalibration / OpenCV."""
     from .lens import r_of_theta
     if it.projection == 'rectilinear':
-        return 'plumb_bob', [0.0] * 5, False
+        # k1 k2 p1 p2 k3 of a lens that carries them (core.lens: Lens.radtan); zeros for the plain pinhole
+        return 'plumb_bob', [float(v) for v in (tuple(getattr(it, 'radtan', ())) + (0.0,) * 5)[:5]], False
     if it.projection in ('kannala_brandt', 'equidistant'):
         kb = list(it.kb) if it.projection == 'kannala_brandt' else [0.0] * 4
         return 'kannala_brandt', [float(v) for v in kb], False
@@ -254,7 +259,8 @@ def scene_entities(project, engine, result=None, frustum_m=2.0, mask_width=480, 
         fp3 = np.concatenate([fp, np.full(fp.shape[:2] + (1,), gz)], axis=2) if len(fp) else np.zeros((0, 2, 3))
         try:
             mask = _ego_mask(project, engine, cam, it, W2O, mask_width) if mask_width else None
-        except Exception:                                          # no vehicle geometry: no mask
+        except Exception:                                          # noqa: BLE001 — no vehicle geometry: no mask
+            log.debug('%s: no ego mask', cam.tag, exc_info=True)
             mask = None
         out['cameras'].append({'tag': cam.tag, 'uid': cam.uid, 'slot': cam.slot, 'pos': pos, 'R': Ro,
                                'width': it.width, 'height': it.height, 'K': K, 'D': D, 'distortion_model': model,
@@ -503,7 +509,7 @@ def foxglove_available() -> bool:
     try:
         import foxglove                                    # noqa: F401  (the foxglove-sdk package)
         return hasattr(foxglove, 'start_server') and hasattr(foxglove, 'Channel')
-    except Exception:
+    except Exception:                   # noqa: BLE001 — not installed, or an install that does not load
         return False
 
 
@@ -514,6 +520,7 @@ class FoxgloveLive:
     def __init__(self, server, channels, msgs, period_s=2.0):
         self.server, self.channels, self.msgs = server, channels, msgs
         self._stop = threading.Event()
+        self._failed = set()            # topics whose publishing failed (each reported once)
         self.thread = threading.Thread(target=self._run, args=(period_s,), daemon=True)
         self.thread.start()
 
@@ -523,16 +530,18 @@ class FoxgloveLive:
             for topic, _, msg in self.msgs:
                 try:
                     self.channels[topic].log(msg, log_time=now)
-                except Exception:
-                    pass
+                except Exception:                       # noqa: BLE001 — the other topics keep going out
+                    if topic not in self._failed:       # (said once per topic, not every period)
+                        self._failed.add(topic)
+                        log.warning('Foxglove: publishing %s failed; the topic is not sent', topic, exc_info=True)
             self._stop.wait(period)
 
     def stop(self):
         self._stop.set()
         try:
             self.server.stop()
-        except Exception:
-            pass
+        except Exception:                               # noqa: BLE001 — stopping: the SDK's errors are its own types
+            log.debug('Foxglove: stopping the server failed', exc_info=True)
 
 
 def serve_foxglove(project, engine, port=8765, result=None, period_s=2.0, **kw):
@@ -556,7 +565,7 @@ def rerun_available() -> bool:
     try:
         import rerun                                       # noqa: F401  (the rerun-sdk package)
         return hasattr(rerun, 'init') and hasattr(rerun, 'log')
-    except Exception:
+    except Exception:                   # noqa: BLE001 — not installed, or an install that does not load
         return False
 
 
@@ -584,7 +593,9 @@ def log_rerun(rr, ents, root=FRAME) -> list:
                                         camera_xyz=rr.ViewCoordinates.RDF))
         log(f'{base}/lens', rr.TextDocument(f'{c["distortion_model"]} D = {[round(x, 6) for x in c["D"]]}'
                                             + (' (fitted)' if c['approximate'] else '')
-                                            + '; the Pinhole frustum is approximate for a fisheye: see field'))
+                                            + '; the Pinhole frustum is approximate for a fisheye'
+                                            + (' and for these distortion terms' if c['distortion_model'] == 'plumb_bob'
+                                               and any(c['D']) else '') + ': see field'))
         if c['mask'] is not None:
             log(f'{base}/image/ego_mask', rr.Image(c['mask'].astype(np.uint8) * 255))
         strips = [np.asarray(c['outline'], float)] + [np.asarray(e, float) for e in c['edges']]

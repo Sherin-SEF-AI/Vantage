@@ -256,9 +256,19 @@ def _rot_t(T, yaw, pitch, roll):
                     T.stack([-sp, cp * sr, cp * cr])])
 
 
-def _r_t(T, t, f, proj, kb):
-    """lens.r_of_theta in torch (mm on the sensor)."""
+def _radial_top(radial) -> float:
+    """tan θ where a rectilinear lens's radial curve stops rising (lens.radial_limit)."""
+    from .lens import radial_limit
+    return float(radial_limit(radial))
+
+
+def _r_t(T, t, f, proj, kb, radial=None):
+    """lens.r_of_theta in torch (mm on the sensor). radial: a rectilinear lens's (k1, k2, k3), None for none."""
     if proj == 'rectilinear':
+        if radial is not None:
+            tn = T.clamp(T.tan(T.clamp(t, max=math.radians(89.9))), max=_radial_top(radial))
+            t2 = tn * tn
+            return f * tn * (1 + t2 * (radial[0] + t2 * (radial[1] + t2 * radial[2])))
         return f * T.tan(T.clamp(t, max=math.radians(89.9)))
     if proj == 'equidistant':
         return f * t
@@ -275,10 +285,15 @@ def _r_t(T, t, f, proj, kb):
     raise ValueError(proj)
 
 
-def _dr_t(T, t, f, proj, kb):
+def _dr_t(T, t, f, proj, kb, radial=None):
     """lens.dr_dtheta in torch."""
     if proj == 'rectilinear':
         c = T.cos(T.clamp(t, max=math.radians(89.9)))
+        if radial is not None:
+            tn = T.tan(T.clamp(t, max=math.radians(89.9)))
+            t2 = tn * tn
+            slope = 1 + t2 * (3 * radial[0] + t2 * (5 * radial[1] + t2 * 7 * radial[2]))
+            return T.where(tn < _radial_top(radial), f / (c * c) * slope, T.zeros_like(tn))
         return f / (c * c)
     if proj == 'equidistant':
         return f * T.ones_like(t)
@@ -434,9 +449,26 @@ class Surrogate:
         x, y, zc = opt[:, 0], opt[:, 1], opt[:, 2]
         rho = T.sqrt(x * x + y * y + 1e-18)
         th = T.atan2(rho, zc)
-        r = _r_t(T, th, intr.f_mm, intr.projection, intr.kb) / intr.pixel_mm
-        u = intr.cx + x * r / rho
-        v = intr.cy + y * r / rho * intr.aspect
+        radial = getattr(intr, 'radial', None)      # a rectilinear lens's k1, k2, k3 (None: the plain pinhole)
+        if getattr(intr, 'distorted', False):
+            # radial and tangential terms (core.lens.radtan_distort in torch), held on the rising part of the radial
+            # curve as Intrinsics.project_dirs holds them
+            k1, k2, p1, p2, k3 = (float(q) for q in intr.radtan)
+            front = zc > 1e-9
+            zs = T.where(front, zc, T.ones_like(zc))
+            xn, yn = x / zs, y / zs
+            rn = T.sqrt(xn * xn + yn * yn + 1e-18)
+            top = min(_radial_top((k1, k2, k3)), math.tan(math.radians(89.9)))
+            kk = T.where(rn > top, top / rn, T.ones_like(rn))
+            xn, yn = xn * kk, yn * kk
+            r2 = xn * xn + yn * yn
+            rad = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+            u = intr.cx + intr.f_px * (xn * rad + 2 * p1 * xn * yn + p2 * (r2 + 2 * xn * xn))
+            v = intr.cy + intr.f_px * intr.aspect * (yn * rad + p1 * (r2 + 2 * yn * yn) + 2 * p2 * xn * yn)
+        else:
+            r = _r_t(T, th, intr.f_mm, intr.projection, intr.kb) / intr.pixel_mm
+            u = intr.cx + x * r / rho
+            v = intr.cy + y * r / rho * intr.aspect
         ls = T.nn.functional.logsigmoid
         tp = TAU_PX * s
         lv = ls((intr.max_theta - th) / (TAU_THETA * s)) + ls(u / tp) + ls((intr.width - u) / tp) + \
@@ -446,10 +478,11 @@ class Surrogate:
         view = T.exp(lv)
         clear = self._clear(k, d / dist[:, None], dist)
         thc = T.clamp(th, min=1e-4)
-        radial = T.clamp(_dr_t(T, thc, intr.f_mm, intr.projection, intr.kb), min=1e-6) / intr.pixel_mm
-        tang = T.clamp(_r_t(T, thc, intr.f_mm, intr.projection, intr.kb), min=1e-9) / intr.pixel_mm / \
+        # (the density reads the radial terms, as Intrinsics.density_px_per_cm does: not the tangential ones)
+        rad_d = T.clamp(_dr_t(T, thc, intr.f_mm, intr.projection, intr.kb, radial), min=1e-6) / intr.pixel_mm
+        tang = T.clamp(_r_t(T, thc, intr.f_mm, intr.projection, intr.kb, radial), min=1e-9) / intr.pixel_mm / \
             T.sin(T.clamp(thc, max=math.pi - 1e-3))
-        dens = T.sqrt(radial * tang * intr.aspect) / (T.clamp(dist, min=1e-3) * 100.0)
+        dens = T.sqrt(rad_d * tang * intr.aspect) / (T.clamp(dist, min=1e-3) * 100.0)
         return view * clear, dens, u, v, dist
 
     def _clear(self, k, dirs, dist):

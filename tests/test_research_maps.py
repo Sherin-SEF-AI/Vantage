@@ -115,11 +115,12 @@ def test_stereo_on_the_sample(sample, eng):
 
 
 # ---------------------------------------------------------------- BEV grid
-def test_bev_feature_map(sample, eng):
+@pytest.mark.perf
+def test_bev_feature_map(sample, eng, perf_factor):
     p, res = sample
     b = RM.bev_feature_map(p, eng, result=res)
     assert b.n == 200 and b.cell_m == 0.5 and b.stride == 16 and b.feats.shape == (200, 200)
-    assert b.ms < 2000
+    assert b.ms < 2000 * perf_factor
     out = ~b.body
     assert (b.rays[b.body] == 0).all() and (b.feats[b.body] == 0).all()
     assert np.allclose(sum(b.per_cam.values()), b.feats, rtol=1e-5)
@@ -178,14 +179,15 @@ def test_lidar_camera_association_on_the_data_rig(eng):
 
 
 # ---------------------------------------------------------------- probe
+@pytest.mark.perf
 @pytest.mark.parametrize('kind', list(RM.PROBES))
-def test_probe_readout(sample, eng, kind):
+def test_probe_readout(sample, eng, kind, perf_factor):
     import time
     p, res = sample
     t = time.perf_counter()
     r = RM.probe_readout(p, eng, (6.0, 0.5), kind=kind, result=res)
     ms = (time.perf_counter() - t) * 1000
-    assert ms < 100 and r['kind'] == kind and r['seen_by']
+    assert ms < 100 * perf_factor and r['kind'] == kind and r['seen_by']
     assert 'F' in r['seen_by']
     f = next(c for c in r['cameras'] if c['tag'] == 'F')
     w, h = f['bbox_px']

@@ -72,6 +72,7 @@ def data_run(eng):
 
 
 # =========================================================================== optimise_rig
+@pytest.mark.slow
 def test_rig_options_are_valid_and_reproduce_their_figures(data_run):
     p, tc, out, secs, _ = data_run
     assert 'error' not in out, out
@@ -103,6 +104,7 @@ def test_rig_options_are_valid_and_reproduce_their_figures(data_run):
     assert eff['blind_m2']['after'] == pytest.approx(best['metrics']['blind_m2'][1], abs=2e-3)
 
 
+@pytest.mark.slow
 def test_rig_options_are_a_pareto_set_better_than_now(data_run):
     _, _, out, _, _ = data_run
     rows = [(o['metrics']['blind_m2'][1], -o['metrics']['min_density'][1], o['cameras']['count'],
@@ -118,6 +120,7 @@ def test_rig_options_are_a_pareto_set_better_than_now(data_run):
         assert gain >= 0.002 or tol >= 0.005, o
 
 
+@pytest.mark.slow
 def test_rig_search_leaves_the_project_alone_and_keeps_the_budget(data_run, eng):
     p, tc, out, secs, before = data_run
     assert _cams(p) == before and _cams(tc.project) == before
@@ -132,6 +135,7 @@ def test_rig_search_leaves_the_project_alone_and_keeps_the_budget(data_run, eng)
                 or o['worst_blind_under_tolerance_m2'][1] <= o['worst_blind_under_tolerance_m2'][0] - 0.005)
 
 
+@pytest.mark.slow
 def test_locked_cameras_and_their_partners_stay(eng):
     p = _v3()
     p.variant.by_tag('F').locked = True
@@ -149,6 +153,7 @@ def test_locked_cameras_and_their_partners_stay(eng):
     assert 'locked' in R.optimise_rig(_tc(p, eng), **FAST)['error']
 
 
+@pytest.mark.slow
 def test_targets_are_constraints_and_misses_are_flagged(eng):
     p = _v3()
     for tag in ('QL', 'QR'):
@@ -163,6 +168,7 @@ def test_targets_are_constraints_and_misses_are_flagged(eng):
     assert 'meets' in hard['result'] and ('misses' in hard['options'][0]['trade_off'] if hard['options'] else True)
 
 
+@pytest.mark.slow
 def test_the_cameras_objective_drops_a_redundant_pair_as_a_pair(eng):
     p = _v3()
     v = p.variant
@@ -188,6 +194,7 @@ def test_the_cameras_objective_drops_a_redundant_pair_as_a_pair(eng):
     assert best['meets_targets']['count']
 
 
+@pytest.mark.slow
 def test_no_fewer_cameras_is_explained(eng):
     p = _v3()
     out = R.optimise_rig(_tc(p, eng), objective='cameras', count=[4, 6], min_density=3.0, vary=['pitch'], seed=1,
@@ -197,6 +204,7 @@ def test_no_fewer_cameras_is_explained(eng):
         assert out['fewer_cameras'] and all(f['cameras'] < 6 and f['misses'] for f in out['fewer_cameras'])
 
 
+@pytest.mark.slow
 def test_same_seed_same_options(eng):
     p = _v3()
     p.variant.by_tag('QL').pitch -= 12
@@ -223,6 +231,7 @@ def test_a_camera_tilted_away_from_its_optimum_is_brought_back(eng):
     assert ch['mirror_partner'] is True and len(best['changes']) == 1          # the pair moves as one change
 
 
+@pytest.mark.slow
 def test_cancel_stops_the_search_early(eng):
     p = _data_rig()
     ev = threading.Event()
@@ -256,6 +265,7 @@ def test_junk_arguments_give_errors(eng, kw):
     assert isinstance(out, dict) and 'error' in out and isinstance(out['error'], str), (kw, out)
 
 
+@pytest.mark.slow
 def test_hidden_cameras_stay_off_and_a_project_without_cameras_errors(eng):
     p = _v3()
     p.variant.by_tag('R').visible = False

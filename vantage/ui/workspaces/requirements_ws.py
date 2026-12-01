@@ -2,22 +2,22 @@
 one verdict, the evidence behind each value, and the design-review pack.
 
 Cheap metrics (no geometry) are evaluated again on every edit while the page shows; study metrics when the scorecard
-runs (a main-window job with Cancel), each study once for all requirements that need it. After an edit to the design a
+runs (a job of the window's JobManager, with Cancel; its result is dropped when another project was opened meanwhile),
+each study once for all requirements that need it. After an edit to the design a
 study metric keeps its last value, marked stale, until the next run; editing a requirement alone keeps the studies
 (the target is compared again at once)."""
 from __future__ import annotations
 
-import threading
-import traceback
-
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QLineEdit, QMenu, QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
-                             QVBoxLayout, QWidget, QCheckBox)
+                             QLineEdit, QMenu, QProgressBar, QScrollArea, QSizePolicy, QSplitter, QTableWidget,
+                             QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox)
 
 from ...core import requirements as RQ
 from .. import icons
+from ..jobs import JobManager
+from ..pagebase import scrolling
 from ..theme import THEME, STATUS, mono, sans
 from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, button, hline, label
 from .recording_ws import Tile
@@ -26,12 +26,6 @@ JOB = 'requirements'
 COLS = ('ID', 'Requirement', 'Metric', 'Target', 'Value', 'Margin', 'Status', 'Priority')
 STATUS_SEV = {'pass': 'good', 'fail': 'critical'}
 VERDICT_SEV = {'pass': 'good', 'fail': 'critical', 'incomplete': 'warning'}
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
 
 
 def _combo(min_chars=14) -> QComboBox:
@@ -54,6 +48,8 @@ def _table(cols):
 
 
 class RequirementsPage(QWidget):
+    honest_size = True                  # the main window leaves the size policy alone: the panes scroll
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -65,19 +61,19 @@ class RequirementsPage(QWidget):
         self.busy = False
         self.status_text = ''
         self._gen = 0
-        self._dirty = True
+        self._seen = None                                  # the store's design key the scorecard was evaluated on
         self._filling = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(getattr(ctx, 'store', None), self)
+        self._job = None
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
         split.addWidget(self._left())
-        split.addWidget(self._centre())
+        split.addWidget(scrolling(self._centre()))       # a small window scrolls the scorecard, never squeezes it
         split.addWidget(self._right())
         split.setSizes([320, 900, 380])
         lay.addWidget(split)
@@ -86,6 +82,9 @@ class RequirementsPage(QWidget):
         THEME.changed.connect(self._retheme)
         self._new_item()
         self.refresh()
+
+    def sizeHint(self):
+        return QSize(960, 600)          # modest: the window's layout must not follow the widest hidden page
 
     # ------------------------------------------------------------------ layout
     def _left(self):
@@ -347,7 +346,8 @@ class RequirementsPage(QWidget):
 
         def fn(p):
             p.analysis.requirements = new
-        self.ctx.store.edit('analysis', fn, f'Requirements · {text}')
+        # the scorecard's own section: the coverage analysis does not run again for a requirement
+        self.ctx.store.edit_study('requirements', fn, f'Requirements · {text}')
         return True
 
     def _add_items(self, items, text) -> list:
@@ -753,14 +753,21 @@ class RequirementsPage(QWidget):
         return False
 
     # ------------------------------------------------------------------ state
+    def _key(self):
+        return self.ctx.store.design_key(None)
+
     def _on_change(self, sections=None):
-        if self.isVisible():
+        if self.isVisible():                # hidden: evaluated again when the page shows (the key has moved on)
             self.refresh()
-        else:
-            self._dirty = True
+
+    def _drop_job(self):
+        if self._job is not None:
+            self.jobs.forget(self._job)
+            self._job = None
 
     def _reset(self, *_):
         self._gen += 1
+        self._drop_job()
         self.busy = False
         self.full = self.res = None
         self.status_text = ''
@@ -775,16 +782,15 @@ class RequirementsPage(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
-        if self._dirty:
-            self.refresh()
+        self.activate()
 
     def activate(self):
-        if self._dirty:
+        if self._seen != self._key():
             self.refresh()
 
     def refresh(self):
         """Evaluate again (cheap metrics; study metrics from the last run, stale when the design changed)."""
-        self._dirty = False
+        self._seen = self._key()
         p = self.ctx.store.project
         self.res = RQ.reevaluate(p, self.full)
         ids = [i['id'] for i in self.settings.items]
@@ -891,9 +897,7 @@ class RequirementsPage(QWidget):
         self.b_dup.setEnabled(self.sel_id is not None)
 
     def _fill_state(self):
-        win = self.ctx.window
-        running = self.busy and win is not None and JOB in getattr(win, '_jobs', {})
-        self.b_run.setEnabled(not running and bool(self.settings.items))
+        self.b_run.setEnabled(not self.busy and bool(self.settings.items))
         self.bar.setVisible(self.busy)
         self.b_export.setEnabled(self.res is not None and bool(self.res.items))
         res = self.res
@@ -914,8 +918,7 @@ class RequirementsPage(QWidget):
         if not st.items:
             ctx.msg('No requirements to evaluate yet.', 4000)
             return False
-        win = ctx.window
-        if self.busy and win is not None and JOB in getattr(win, '_jobs', {}):
+        if self.busy:
             return False
         prev = self.full
         uid = st.variant if p.variant_by_uid(st.variant) is not None else p.active_uid
@@ -923,9 +926,10 @@ class RequirementsPage(QWidget):
                 not RQ._plan_studies(st.items + [{'metric': 'issues.count'}], {**prev.cache, **prev.errors}):
             res = RQ.run(p, None, st, reuse=prev, revision=ctx.store.revision)       # every study in hand: at once
             self._gen += 1
-            self._done(self._gen, (p, res))
+            self._done(self._gen, res)
             return True
         project = p.snapshot()
+        win = ctx.window
         eng = win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else \
             ctx.analysis.engine.share()
         self._gen += 1
@@ -934,44 +938,50 @@ class RequirementsPage(QWidget):
         self.status_text = 'Evaluating the requirements…'
         self.bar.setValue(0)
         rev = ctx.store.revision
+        page = self
 
         def work(progress, cancel):
-            def prog(f, text=''):
-                if progress is not None:
-                    progress(f, text)
-                self.sig.progress.emit(gen, f)
-            return p, RQ.run(project, eng, st, progress=prog, cancel=cancel, reuse=prev, revision=rev)
-        if not quiet and win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Requirements scorecard', work, lambda out: self._done(gen, out),
-                             lambda m: self._failed(gen, m))
-            if not ok:                      # an earlier run (for a project since replaced) is still finishing
-                self.busy = False
-                self.status_text = 'The previous run is still finishing: try again in a moment.'
-            self._fill_state()
-            return ok
-        self._fill_state()
+            return RQ.run(project, eng, st, progress=progress, cancel=lambda: cancel() or gen != page._gen,
+                          reuse=prev, revision=rev)
 
-        def thread():
-            try:
-                out = work(None, lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except RuntimeError:            # the window closed while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
+        def done(res):
+            page._done(gen, res)
+
+        def failed(msg):
+            page._failed(gen, msg)
+
+        def moved(frac, text=''):
+            page._progress(gen, frac)
+        # bound: the result writes into the project's log, so one for a project since replaced is dropped
+        self._job = self.jobs.start('Requirements scorecard', work, done, failed, kind=JOB, owner=self,
+                                    on_progress=moved, bound=True, exclusive=True, quiet=quiet)
+        if self._job is None:               # an earlier run (for a project since replaced) is still finishing
+            self.busy = False
+            self.status_text = 'The previous run is still finishing: try again in a moment.'
+        self._fill_state()
+        return self._job is not None
+
+    def cancel(self) -> bool:
+        """Abandon the run in progress: whatever it returns is not shown."""
+        if not self.busy:
+            return False
+        self._gen += 1
+        self._drop_job()
+        self.busy = False
+        self.status_text = 'Cancelled'
+        self._fill_state()
         return True
 
-    def _done(self, gen, out):
+    def _progress(self, gen, frac):
+        if gen == self._gen:
+            self.bar.setValue(int(frac * 1000))
+
+    def _done(self, gen, res):
         if gen != self._gen:
             return
-        self.busy = False
-        p, res = out if out is not None else (None, None)
-        if res is None or p is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
+        self.busy, self._job = False, None
+        if res is None:
+            self.status_text = 'Cancelled'
             self._fill_state()
             return
         self.full = res
@@ -985,8 +995,8 @@ class RequirementsPage(QWidget):
     def _failed(self, gen, msg):
         if gen != self._gen:
             return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
+        self.busy, self._job = False, None
+        self.status_text = 'Failed: ' + (msg.splitlines()[0] if msg else 'unknown error')
         self._fill_state()
 
     # ------------------------------------------------------------------ export

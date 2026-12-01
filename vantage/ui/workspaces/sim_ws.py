@@ -7,7 +7,12 @@ after a run, with the same checks; the Ground truth tab shows a drive's labels f
 Where CARLA is (its folder and its client Python) is kept per machine in the settings; the scenario and the rig's
 simulation settings are saved with the project (undoable). The server starts headless in a capped systemd scope; a
 run is a background job: Vantage writes the rig (core.simrig) and runs the bridge (vantage.sim.carla_bridge) in
-CARLA's Python, reading its progress; Cancel stops it and it removes what it wrote."""
+CARLA's Python, reading its progress; Cancel stops it and it removes what it wrote.
+
+Every worker of the page is a job of the window's job manager (ui.jobs): the rig's plan (bound to the project), the
+checks of CARLA's Python and of SUMO, stopping the server, and the drive. The drive is a recording on disk, not a
+result "of the project": it is not stopped when another project is opened (CARLA stays in use until it ends), but
+what it returns is then not taken as the new project's run: the page says where it was written."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -18,9 +23,8 @@ import signal
 import subprocess
 import threading
 import time
-import traceback
 
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                              QHeaderView, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QSplitter,
                              QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
@@ -31,6 +35,7 @@ from ...core import weather as WX
 from ...sim import carla_bridge as CB
 from ...sim import server as SV
 from ...sim import sumo_cosim as SUMO
+from ..jobs import JobManager
 from ..theme import THEME, mono
 from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
 from .recording_ws import Tile
@@ -154,17 +159,6 @@ def parse_fault(tag: str, kind: str, text: str) -> dict:
     return good[0]
 
 
-class _Sig(QObject):
-    plan = pyqtSignal(int, object)
-    plan_failed = pyqtSignal(int, str)
-    check = pyqtSignal(object)
-    progress = pyqtSignal(float, str)
-    done = pyqtSignal(object)
-    failed = pyqtSignal(str)
-    stopped = pyqtSignal()
-    sumo = pyqtSignal(object)
-
-
 def short_path(path, n=60) -> str:
     home = os.path.expanduser('~')
     if path == home or path.startswith(home + os.sep):
@@ -205,15 +199,12 @@ class SimPage(QWidget):
         super().__init__()
         self.ctx = ctx
         self.setObjectName('base')
-        self.sig = _Sig()
-        self.sig.plan.connect(self._plan_done)
-        self.sig.plan_failed.connect(self._plan_failed)
-        self.sig.check.connect(self._check_done)
-        self.sig.progress.connect(self._progress)
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.stopped.connect(self._refresh_server)
-        self.sig.sumo.connect(self._sumo_done)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
+        self._plan_job = None             # the rig's plan in progress (a newer one replaces it)
+        self._shut = False
+        self._run = None                  # (store generation, folder) of the drive in progress
+        self._orphan = False              # … and another project was opened while it records
         self._sumo = None                 # SV.check_sumo's answer for the chosen Python
         self.server: SV.Server | None = None
         self.busy = False
@@ -716,14 +707,27 @@ class SimPage(QWidget):
 
         def fn(p):
             p.analysis.sim = new
-        self.ctx.store.edit('analysis', fn, f'CARLA · {text}')
+        # the study's own section: the coverage analysis does not run again for a simulation setting
+        self.ctx.store.edit_study('sim', fn, f'CARLA · {text}')
         return True
 
-    def _defaults(self):
+    def _defaults(self, *_):
         if self.ctx.store.project.analysis.sim:
             def fn(p):
                 p.analysis.sim = {}
-            self.ctx.store.edit('analysis', fn, 'CARLA · defaults')
+            self.ctx.store.edit_study('sim', fn, 'CARLA · defaults')
+
+    def _side_job(self, title, fn, on_done):
+        """A small job that is not of the project (a check of CARLA's Python, stopping the server): on the window's
+        job manager, listed only once it has taken a while; on_done(result) on the main thread unless the page has
+        gone."""
+        page = self
+
+        def done(res):
+            if not page._shut:
+                on_done(res)
+        return self.jobs.start(title, lambda progress, cancel: fn(), done, None, owner=self, bound=False,
+                               quiet=True) is not None
 
     def _sync_fields(self):
         self._syncing = True
@@ -840,14 +844,10 @@ class SimPage(QWidget):
 
         def work():
             try:
-                res = SV.check_sumo(py, refresh=refresh)
+                return SV.check_sumo(py, refresh=refresh)
             except Exception as e:                    # noqa: BLE001
-                res = {'ok': False, 'text': f'{type(e).__name__}: {e}', 'install': SV.sumo_install_command(py)}
-            try:
-                self.sig.sumo.emit(res)
-            except RuntimeError:
-                pass
-        threading.Thread(target=work, daemon=True).start()
+                return {'ok': False, 'text': f'{type(e).__name__}: {e}', 'install': SV.sumo_install_command(py)}
+        self._side_job('CARLA · looking for SUMO', work, self._sumo_done)
 
     def _sumo_done(self, res):
         self._sumo = res
@@ -1083,14 +1083,10 @@ class SimPage(QWidget):
 
         def work():
             try:
-                res = SV.check_client(py)
+                return SV.check_client(py)
             except Exception as e:                    # noqa: BLE001
-                res = {'ok': False, 'text': f'{type(e).__name__}: {e}'}
-            try:
-                self.sig.check.emit(res)
-            except RuntimeError:
-                pass
-        threading.Thread(target=work, daemon=True).start()
+                return {'ok': False, 'text': f'{type(e).__name__}: {e}'}
+        self._side_job('CARLA · checking its Python', work, self._check_done)
 
     def _check_done(self, res):
         self._check = res
@@ -1128,20 +1124,14 @@ class SimPage(QWidget):
             return
         self.srv_status.set(None, 'Stopping the server…')
 
-        def work():
-            srv.stop()
-            try:
-                self.sig.stopped.emit()
-            except RuntimeError:
-                pass
-        threading.Thread(target=work, daemon=True).start()
+        self._side_job('CARLA · stopping the server', srv.stop, self._refresh_server)
 
     def stop_server_now(self):
         """On quit: the server this page started goes with the app."""
         if self.server is not None:
             self.server.stop(10.0)
 
-    def _refresh_server(self):
+    def _refresh_server(self, *_):
         srv, st = self.server, self.settings
         if srv is not None and srv.running:
             up = SV.port_open('127.0.0.1', srv.port)
@@ -1171,28 +1161,33 @@ class SimPage(QWidget):
         snap = p.snapshot()
         st = self.settings
 
-        def work():
-            try:
-                rig = SR.build(snap, st, tables=False)
-                self.sig.plan.emit(gen, rig)
-            except RuntimeError:
-                pass
-            except Exception as e:                    # noqa: BLE001
-                try:
-                    self.sig.plan_failed.emit(gen, f'{type(e).__name__}: {e}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=work, daemon=True).start()
+        page = self
+
+        def work(progress, cancel):
+            return SR.build(snap, st, tables=False)
+
+        def done(rig):
+            page._plan_done(gen, rig)
+
+        def failed(msg):
+            page._plan_failed(gen, msg.splitlines()[0] if msg else 'unknown error')
+        if self._plan_job is not None:
+            self.jobs.forget(self._plan_job)                # an older plan: its answer is not wanted any more
+        # bound: the plan is of the project open now
+        self._plan_job = self.jobs.start('CARLA · the rig as simulated', work, done, failed, owner=self, bound=True,
+                                         quiet=True)
 
     def _plan_done(self, gen, rig):
-        if gen != self._pgen:
+        if gen != self._pgen or self._shut or rig is None:
             return
+        self._plan_job = None
         self.rig = rig
         self._fill_plan(rig)
 
     def _plan_failed(self, gen, msg):
-        if gen != self._pgen:
+        if gen != self._pgen or self._shut:
             return
+        self._plan_job = None
         self.rig = None
         self.table.setRowCount(0)
         for t in self.tiles.values():
@@ -1283,8 +1278,33 @@ class SimPage(QWidget):
         self.out_dir = ''
         self.out.setPlainText('')
         self.g_status.setText('')
+        if self.busy and self._run is not None:
+            # the drive goes on (it is a recording on disk and CARLA is in use until it ends), but it is not this
+            # project's run: what it returns is not taken (_done), and the page says so meanwhile
+            self._orphan = True
+            self.g_status.setText(self._orphan_text('is still recording into'))
         self.gt.set_run('')
         self._on_change()
+
+    def _orphan_text(self, what) -> str:
+        folder = self._run[1] if self._run is not None else ''
+        return f'A drive started for the project that was open before {what} {short_path(folder)}'
+
+    def shutdown(self):
+        """The window is closing: no job's answer is taken any more (the drive in progress is cancelled by the
+        window's job manager; the server this page started is stopped by the quit handler), and the live rig panel
+        is told, so a live server it started is never left running behind a closed window."""
+        self._shut = True
+        self._pgen += 1
+        self.timer.stop()
+        self.srv_timer.stop()
+        if self._plan_job is not None:
+            self.jobs.forget(self._plan_job)
+            self._plan_job = None
+        live = getattr(self, 'live', None)              # (a page without a live panel has nothing to tell)
+        stop = getattr(live, 'shutdown', None)
+        if callable(stop):
+            stop()
 
     def _on_theme(self, *_):
         self.table.viewport().update()
@@ -1510,6 +1530,8 @@ class SimPage(QWidget):
         snap = p.snapshot()
         python, extra = self.python, self.extra_pythonpath
         self._for_project = p
+        run = self._run = (getattr(self.ctx.store, 'generation', None), folder)
+        self._orphan = False
         self._cancel.clear()
         self.busy = True
         self.result = None
@@ -1519,38 +1541,35 @@ class SimPage(QWidget):
         self.g_status.setText(f'Recording into {short_path(folder)}…')
         self._update_buttons()
         cancel_me = self._cancel
+        page = self
 
         def work(progress, cancel):
-            def prog(f, text=''):
-                progress(f, text)
-                try:
-                    self.sig.progress.emit(f, text)
-                except RuntimeError:
-                    pass
-            return self._work(snap, st, folder, python, extra, no_cams, prog,
+            return page._work(snap, st, folder, python, extra, no_cams, progress,
                               lambda: (cancel is not None and cancel()) or cancel_me.is_set())
+
+        def done(doc):
+            page._done(doc, run)
+
+        def failed(msg):
+            page._failed(msg, run)
+
+        def moved(frac, text=''):
+            page._progress(frac, text)
+        # Not bound to the project: the drive is a recording on disk and CARLA must be tidied up by the bridge, so
+        # opening another project does not stop it. _done and _failed are given the run they belong to and do not
+        # take it as the open project's when another one was opened meanwhile.
         win = self.ctx.window
         if win is not None and hasattr(win, 'run_job'):
-            if win.run_job(JOB, 'CARLA drive', work, self._done, self._failed):
-                return True
-            self.busy = False
-            self.g_status.setText('A CARLA run is already going.')
-            self._update_buttons()
-            return False
-
-        def thread():
-            try:
-                res = work(lambda *a: None, None)
-                self.sig.done.emit(res)
-            except RuntimeError:
-                pass
-            except Exception as e:                    # noqa: BLE001
-                try:
-                    self.sig.failed.emit(f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+            ok = win.run_job(JOB, 'CARLA drive', work, done, failed, on_progress=moved, owner=self)
+        else:
+            ok = self.jobs.start('CARLA drive', work, done, failed, kind=JOB, owner=self, on_progress=moved,
+                                 bound=False, exclusive=True) is not None
+        if ok:
+            return True
+        self.busy, self._run = False, None
+        self.g_status.setText('A CARLA run is already going.')
+        self._update_buttons()
+        return False
 
     def _work(self, snap, st, folder, python, extra, no_cams, progress, cancel):
         """(runs on a worker thread) the rig, then the bridge in CARLA's Python; run.json's document, or None when
@@ -1661,14 +1680,44 @@ class SimPage(QWidget):
                 _signal(self._proc, signal.SIGINT)
             self.g_status.setText('Cancelling: CARLA is being tidied up…')
 
-    def _progress(self, f, text):
-        if self.busy:
+    def _progress(self, f, text=''):
+        if self.busy and not self._shut:
             self.bar.setValue(int(f * 1000))
-            if not self._cancel.is_set():
+            if self._orphan:
+                self.g_status.setText(self._orphan_text('is still recording into') + f' · {f * 100:.0f} %')
+            elif not self._cancel.is_set():
                 self.g_status.setText(f'Recording · {f * 100:.0f} %' + (f' · {text}' if text else ''))
 
-    def _done(self, doc):
-        self.busy = False
+    def _mine(self, run) -> bool:
+        """Is the drive that has just ended the open project's? Not when another project was opened while it ran
+        (run: what run() noted when it started; None: called without one, taken as the open project's)."""
+        return run is None or (run == self._run and not self._orphan
+                               and run[0] == getattr(self.ctx.store, 'generation', None))
+
+    def _done(self, doc, run=None):
+        if self._shut:
+            return
+        if not self._mine(run):
+            # Another project was opened while this drive recorded: it is not that project's run. Nothing of it is
+            # shown as a result or written into the new project's log; the folder is named so it can be opened.
+            if run is not None and run != self._run:
+                return                                   # an older run still (never two at once; belt and braces)
+            folder = run[1] if run is not None else ''
+            self.busy, self._run, self._orphan = False, None, False
+            self.bar.setValue(0)
+            if doc is None:
+                text = 'The drive started for the project that was open before was cancelled.'
+            elif doc.get('status') != 'ok':
+                text = ('The drive started for the project that was open before failed: '
+                        + str(doc.get('error', 'see its report')).splitlines()[0])
+            else:
+                text = (f'The drive started for the project that was open before was recorded to '
+                        f'{short_path(folder)} (Open run… shows it).')
+            self.g_status.setText(text)
+            self.ctx.msg(text, 8000)
+            self._update_buttons()
+            return
+        self.busy, self._run = False, None
         self.bar.setValue(0 if doc is None else 1000)
         if doc is None:
             self.g_status.setText('Cancelled: CARLA was tidied up and what was written removed.')
@@ -1691,10 +1740,15 @@ class SimPage(QWidget):
         self.ctx.msg(f'CARLA drive recorded to {short_path(self.out_dir)}', 6000)
         self._update_buttons()
 
-    def _failed(self, msg):
-        self.busy = False
+    def _failed(self, msg, run=None):
+        if self._shut or (run is not None and run != self._run):
+            return
+        mine = self._mine(run)
+        self.busy, self._run, self._orphan = False, None, False
         self.bar.setValue(0)
-        self.g_status.setText('Failed: ' + msg.splitlines()[0])
+        first = msg.splitlines()[0] if msg else 'unknown error'
+        self.g_status.setText(('Failed: ' if mine else
+                               'The drive started for the project that was open before failed: ') + first)
         self._update_buttons()
 
     @staticmethod

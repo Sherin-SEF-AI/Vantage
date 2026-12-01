@@ -1,6 +1,11 @@
 """Analysis ▸ Lidar and radar coverage: where the lidars and radars reach and what of them the vehicle blocks, how far
 out cameras, lidars and radars detect each object per direction against the perception range's required ranges, and
-whether the lidar points can be projected into each camera."""
+whether the lidar points can be projected into each camera.
+
+The study itself (its settings, the run, the result and its staleness) lives in the context's coverage controller
+(ui.coverageview), which the 3D and plan overlays share; this page is its view, so it is not a
+ui.pagebase.PageBase. It follows the base where that fits: no lambda on the store or the controller, and the side
+panel and the tables scroll in a small window instead of being squeezed."""
 from __future__ import annotations
 
 import math
@@ -8,8 +13,9 @@ import math
 import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import (QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QProgressBar,
-                             QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+                             QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                             QWidget)
 
 from ...core import perception as PR
 from ...core import sensor_coverage as SC
@@ -17,8 +23,9 @@ from ...core import sensors as S
 from ...core.mathutil import parse_number
 from ..coverageview import (EMPTY, SHORT, CoverageMap, VerdictGrid, controller, has_sensors, modality_color,
                             verdict_color)
+from ..pagebase import scrolling
 from ..theme import THEME, STATUS, mono
-from ..widgets import ROW_H, SegmentedControl, button, hline, label
+from ..widgets import ROW_H, SegmentedControl, ToggleSwitch, button, fit_width, hline, label
 
 # (key, header, decimals or None, editable, tooltip)
 CLASS_COLS = (('name', 'Object', None, False, 'The object class (sizes as in the perception range)'),
@@ -95,8 +102,9 @@ class SensorCoveragePage(QWidget):
         head.addWidget(self.reach)
         cl.addLayout(head)
         self.map = CoverageMap()
+        self.map.setMinimumSize(max(self.map.minimumWidth(), 300), max(self.map.minimumHeight(), 260))
         cl.addWidget(self.map, 1)
-        split.addWidget(cw)
+        split.addWidget(scrolling(cw))
         # ---------------- right: verdicts, lidars, cameras
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
@@ -173,20 +181,33 @@ class SensorCoveragePage(QWidget):
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for c in range(1, 6):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        self.overlap.setMinimumHeight(ROW_H * 5)
         ll.addWidget(self.overlap, 1)
         right.addWidget(lw)
         right.setSizes([370, 510])
-        split.addWidget(right)
+        split.addWidget(scrolling(right))           # the tables keep their rows: the pane scrolls
         split.setSizes([330, 760, 600])
         lay.addWidget(split)
         self.ctl.changed.connect(self.refresh)
-        ctx.store.changed.connect(lambda *_: self._sync_fields())
-        ctx.store.project_replaced.connect(self._sync_fields)
+        ctx.store.changed.connect(self._store_changed)
+        ctx.store.project_replaced.connect(self._store_changed)
         THEME.changed.connect(self._retheme)           # a bound slot: disconnected when the page goes
         self._shown = None
         self._syncing = False
         self._sync_fields()
         self.refresh()
+
+    def _store_changed(self, *_):
+        self._sync_fields()
+
+    def _progress(self, f):
+        self.bar.setValue(int(f * 1000))
+
+    def _run_clicked(self, *_):
+        self.ctl.run()
+
+    def _export_clicked(self, *_):
+        self.export()
 
     def _retheme(self, *_):
         """The tables' colours are set when they are filled: fill them again in the new theme."""
@@ -196,9 +217,15 @@ class SensorCoveragePage(QWidget):
 
     # ------------------------------------------------------------------ settings panel
     def _left(self):
+        """The settings in a scroll area (a short window scrolls them); the status and the buttons under it, always
+        in view."""
+        outer = QWidget()
+        outer.setObjectName('panel')
+        ol = QVBoxLayout(outer)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.setSpacing(0)
         w = QWidget()
         w.setObjectName('panel')
-        w.setMinimumWidth(330)
         ll = QVBoxLayout(w)
         ll.setContentsMargins(8, 6, 8, 8)
         ll.setSpacing(4)
@@ -268,26 +295,55 @@ class SensorCoveragePage(QWidget):
             self.req[name] = v
         ll.addLayout(grid)
         ll.addWidget(label('From Analysis ▸ Perception range.', muted=True, small=True))
+        ll.addSpacing(6)
+        er = QHBoxLayout()
+        er.addWidget(label('Cameras: by extent', bold=True))
+        er.addStretch(1)
+        self.sw_extent = ToggleSwitch()
+        self.sw_extent.setToolTip('Camera–lidar fusion. Off: a camera sees an object when its centre is not hidden '
+                                  '(as before). On: when enough of it shows past the body, the rig and the housings '
+                                  '(core.extent)')
+        self.sw_extent.toggled.connect(self._extent_toggled)
+        er.addWidget(self.sw_extent)
+        ll.addLayout(er)
+        self.extent_note = label('', muted=True, small=True, wrap=True)
+        ll.addWidget(self.extent_note)
         ll.addStretch(1)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.Shape.NoFrame)
+        sc.setWidget(w)
+        fit_width(sc)
+        sc.setMinimumWidth(330)
+        ol.addWidget(sc, 1)
+        foot = QWidget()
+        ll = QVBoxLayout(foot)
+        ll.setContentsMargins(8, 4, 8, 8)
+        ll.setSpacing(4)
         self.status = label('', muted=True, small=True, wrap=True)
         ll.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
         self.bar.hide()
-        self.ctl.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
+        self.ctl.progress.connect(self._progress)
         ll.addWidget(self.bar)
         bl = QHBoxLayout()
         bl.addStretch(1)
         self.b_export = button('Export…', None, 'export', 'The ranges, verdicts, lidar figures and camera overlap as '
                                                           'JSON, and the plan as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
+        self.b_export.clicked.connect(self._export_clicked)
         self.b_run = button('Run', 'primary')
-        self.b_run.clicked.connect(lambda: self.ctl.run())
+        self.b_run.clicked.connect(self._run_clicked)
         bl.addWidget(self.b_export)
         bl.addWidget(self.b_run)
         ll.addLayout(bl)
-        return w
+        ol.addWidget(foot)
+        return outer
+
+    def _extent_toggled(self, on):
+        if not self._syncing:
+            self.ctl.set_extent(bool(on))
 
     def _edit_required(self):
         win = self.ctx.window
@@ -345,6 +401,12 @@ class SensorCoveragePage(QWidget):
             req = PR.PerceptionSettings.from_dict(self.ctx.store.project.analysis.perception).required
             for name, v in self.req.items():
                 v.setText(f'{req.get(name, 0.0):g} m')
+            pst = PR.PerceptionSettings.from_dict(self.ctx.store.project.analysis.perception)
+            self.sw_extent.setChecked(st.extent_occlusion == 'on')
+            self.extent_note.setText(
+                f'On: an object counts as seen by a camera when at least {pst.extent_min_visible * 100:.0f} % of it '
+                'shows (the Perception range\'s share' + (', assumed' if abs(pst.extent_min_visible - 0.5) < 1e-9
+                                                          else '') + '). Off by default.')
         finally:
             self._syncing = False
 
@@ -378,7 +440,9 @@ class SensorCoveragePage(QWidget):
         self.bar.setVisible(ctl.busy)
         self.b_export.setEnabled(res is not None)
         status = EMPTY if empty else ctl.status
-        self.status.setText(status + (' · stale: the design or the settings changed' if ctl.stale and res else ''))
+        ext = res is not None and getattr(res.settings, 'extent_occlusion', 'off') == 'on'
+        self.status.setText(status + (' · cameras judged objects by their extent' if ext else '')
+                            + (' · stale: the design or the settings changed' if ctl.stale and res else ''))
         self.map.set_empty(EMPTY if empty else 'Run the lidar and radar coverage')
         if res is self._shown:
             return

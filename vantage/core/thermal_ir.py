@@ -81,6 +81,7 @@ import csv
 import functools
 import io
 import json
+import logging
 import math
 import os
 import time
@@ -1187,7 +1188,9 @@ def _glass_reports(project, engine, cams) -> dict:
         from . import materials as MAT
         vg = engine.vehicle_geom(project) if engine is not None else None
         res = MAT.cached_run(project, vg)
-    except Exception:                       # the materials study is optional here: no glass information
+    except Exception:                       # noqa: BLE001 — the materials study is optional here
+        logging.getLogger(__name__).warning('thermal cameras: the materials study failed; no camera is checked '
+                                            'for glass in front of it', exc_info=True)
         return {}
     return {c['uid']: c for c in res.cameras}
 
@@ -1429,7 +1432,9 @@ def issues(project, vg=None) -> list:
     try:
         from . import materials as MAT
         res = MAT.cached_run(project, vg)
-    except Exception:
+    except Exception:                       # noqa: BLE001 — as above
+        logging.getLogger(__name__).warning('thermal cameras: the materials study failed; no glass finding is '
+                                            'made', exc_info=True)
         return []
     out = []
     for c in th:
@@ -1468,10 +1473,10 @@ def perception_margin(project, cam, cls_name, cond, d_cam, wpx=None, hpx=None, s
 def add_thermal_camera(project, module_id='flir_bosonplus_640', lens_id='bosonplus640_as32', engine=None, tag='T'):
     """Add a thermal camera on the front bumper of the active variant, looking straight ahead and level (a pedestrian
     AEB camera's pose), offset to the left of the centre line (a front camera usually sits on it). Returns it."""
-    from .project import Camera, MAX_CAMERAS, new_uid
+    from .project import Camera, new_uid
     v = project.variant
-    if len(v.cameras) >= MAX_CAMERAS:
-        raise ValueError(f'up to {MAX_CAMERAS} cameras per variant')
+    if len(v.cameras) >= project.max_cameras():
+        raise ValueError(f'up to {project.max_cameras()} cameras per variant')
     vg = engine.vehicle_geom(project) if engine is not None else None
     if vg is not None:
         lo, hi = vg.bbox
@@ -1488,6 +1493,14 @@ def add_thermal_camera(project, module_id='flir_bosonplus_640', lens_id='bosonpl
     cam = Camera(uid=new_uid(), tag=t, name='Thermal front', location='Front bumper', slot=v.free_slot(),
                  x=round(x, 3), y=round(yc + 0.25, 3), z=0.5, yaw=0.0, pitch=0.0, module_id=module_id,
                  lens_id=lens_id, port=0)
+    mesh = getattr(project.vehicle, 'mesh', None)
+    if mesh is not None and mesh.n_tris:
+        # onto the bumper's skin at that spot, its bracket's standoff off it like every camera the app places: the
+        # body's bounding box is the bumper's foremost point, and off the centre line the bumper curves back from it
+        # (the camera hung 28 mm ahead of the Tigor's bumper, more than its bracket reaches)
+        from .samples import snap_point
+        pos, _ = snap_point(mesh, (cam.x, cam.y, cam.z), (1.0, 0.0, 0.0), cam.standoff_mm / 1000.0)
+        cam.x, cam.y, cam.z = (round(float(q), 3) for q in pos)
     v.cameras.append(cam)
     return cam
 

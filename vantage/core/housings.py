@@ -35,13 +35,12 @@ import io
 import json
 import math
 import os
-import threading
 import time
-from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import sensors as S
 from .mathutil import BODY_TO_OPTICAL, euler_zyx, rot_zyx
 from .occlusion import EMBED_TOL_M, FACE_N, FACES, LIGHT, NEAR, OWN_TOL_M, texel_dirs
@@ -64,8 +63,9 @@ ASSUMPTIONS = (
     '96 pixel columns, inside the image circle, with the body and rig in front of a housing hiding it.')
 LIMITS_TEXT = ('Only the vehicle, its rig and its own sensors and cameras block: cables, mounting hardware beyond the '
                'margin, other traffic and the environment are not modelled. The body\'s depth in the cube maps is '
-               'each triangle\'s centroid distance; where that is in doubt next to a housing the texel is tested '
-               'exactly, but a texel is one ray, so housing edges are as sharp as the 0.35° texels allow.')
+               'the distance to the first triangle on each texel\'s centre ray (a depth buffer; at a silhouette a '
+               'triangle\'s outline alone can hold the texel); where that is in doubt next to a housing the texel '
+               'is tested exactly, but a texel is one ray, so housing edges are as sharp as the 0.35° texels allow.')
 
 # dark plastic and metal, per kind (synthetic images)
 RGB = {'lidar': (0.16, 0.17, 0.18), 'radar': (0.09, 0.09, 0.10), 'gnss': (0.20, 0.20, 0.21), 'imu': (0.18, 0.19, 0.20),
@@ -282,8 +282,9 @@ class HousingSet:
 
 def tri_info(geom) -> tuple:
     """(triangles, their lower and upper bounds, the largest centroid-to-corner distance) of an occluder, cached on
-    it. The last bounds how far a cube map's depth can lie from the surface the texel's ray meets (the depth is exact
-    on the triangle drawn there, but at a silhouette that triangle can be another one within a texel)."""
+    it. The last bounds how far a cube map's depth can lie from the surface the texel's ray meets (the depth buffer
+    is exact on the triangle stored there, but at a silhouette that can be a triangle whose outline alone crosses
+    the texel)."""
     info = getattr(geom, '_housing_tri_info', None)
     if info is None:
         tri = np.asarray(geom.tri, float)
@@ -296,8 +297,7 @@ def tri_info(geom) -> tuple:
     return info
 
 
-_SETS = OrderedDict()
-_lock = threading.Lock()
+_SETS = ResultCache(16, 'housing sets')
 
 
 def housing_set(project, variant=None, settings: HousingSettings | None = None, key_=None) -> HousingSet | None:
@@ -306,18 +306,13 @@ def housing_set(project, variant=None, settings: HousingSettings | None = None, 
     k = key_ if key_ is not None else key(project, variant, st)
     if k is None:
         return None
-    with _lock:
-        hs = _SETS.get(k)
-        if hs is not None:
-            _SETS.move_to_end(k)
-            return hs
+    hs = _SETS.get(k)
+    if hs is not None:
+        return hs
     hs = HousingSet(solids(project, variant, st), k, anchors(project, variant))
     if not hs.solids:
         return None
-    with _lock:
-        _SETS[k] = hs
-        while len(_SETS) > 16:
-            _SETS.popitem(last=False)
+    _SETS.put(k, hs)
     return hs
 
 
@@ -566,7 +561,7 @@ def _where(u, v) -> str:
     return f'{hz} side' if hz else 'centre'
 
 
-_VIEWS = OrderedDict()
+_VIEWS = ResultCache(96, 'housings in view')
 
 
 def _cam_key(project, cam) -> tuple:
@@ -587,11 +582,9 @@ def view_shares(project, cam, vg=None, settings: HousingSettings | None = None, 
     if hk is None or not _finite(cam):
         return InView(cam.uid, cam.tag)
     ck = (_cam_key(project, cam), hk, getattr(vg, 'version', None), GRID_W)
-    with _lock:
-        hit = _VIEWS.get(ck)
-        if hit is not None:
-            _VIEWS.move_to_end(ck)
-            return hit
+    hit = _VIEWS.get(ck)
+    if hit is not None:
+        return hit
     hs = housing_set(project, v, st, hk)
     others = [h for h in (hs.solids if hs is not None else []) if h.uid != cam.uid]
     intr = resolve(project.module_for(cam), project.lens_for(cam))
@@ -647,10 +640,7 @@ def view_shares(project, cam, vg=None, settings: HousingSettings | None = None, 
         mask[who == r.pop('_k')] = i
     out = InView(cam.uid, cam.tag, rows, [h.name for h in others if contains(h, pos, -0.001)], npx,
                  mask.reshape(gh, gw))
-    with _lock:
-        _VIEWS[ck] = out
-        while len(_VIEWS) > 96:
-            _VIEWS.popitem(last=False)
+    _VIEWS.put(ck, out)
     return out
 
 
@@ -712,9 +702,8 @@ def issues(project, vg=None) -> list:
 
 
 def clear_cache():
-    with _lock:
-        _SETS.clear()
-        _VIEWS.clear()
+    _SETS.clear()
+    _VIEWS.clear()
 
 
 # =========================================================================== the report

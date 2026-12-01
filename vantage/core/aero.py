@@ -67,6 +67,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
+
 SCHEMA = 'vantage.aero/1'
 FRAME = 'vehicle (ISO 8855, rear axle): x forward, y left, z up'
 R_AIR = 287.05
@@ -799,7 +801,7 @@ def inputs_key(project, variant=None) -> str:
                                                        sort_keys=True, default=str)
 
 
-_ISSUES: dict = {}
+_ISSUES = ResultCache(8, 'aero issues')
 
 
 def issues(project, vg=None) -> list:
@@ -808,14 +810,13 @@ def issues(project, vg=None) -> list:
     if not any(p.visible for p in getattr(project, 'rig', []) or []):
         return []
     key = inputs_key(project)
-    if key in _ISSUES:
-        return list(_ISSUES[key])
+    hit = _ISSUES.get(key)
+    if hit is not None:
+        return list(hit)
     res = run(project, fea_result=None)
     out = [rules.Issue(f['severity'], f['message'], f'{res.variant} · aerodynamics', list(f['uids']), 'aero')
            for f in res.findings if f['severity'] in ('critical', 'serious', 'warning')]
-    if len(_ISSUES) > 8:
-        _ISSUES.pop(next(iter(_ISSUES)))
-    _ISSUES[key] = out
+    _ISSUES.put(key, out)
     return list(out)
 
 

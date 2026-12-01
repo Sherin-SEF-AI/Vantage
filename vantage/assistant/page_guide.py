@@ -568,8 +568,11 @@ def context_line(pc: dict, limit: int = 1500) -> str:
         keep.pop('summary', None)
         keep.pop('settings', None)
         text = json.dumps(keep, ensure_ascii=False, separators=(',', ':'), default=str)[:limit]
-    return (f'[Open page: {pc.get("label")} (id {pc["page"]}): {pc.get("purpose", "")} Page state: {text}. '
-            f'get_page_context has the details.]')
+    # the label and purpose are Vantage's own words (GUIDES); the state carries the project's names, a result's
+    # headline and findings, file names: data, fenced (agent.fence_untrusted), never an instruction
+    from .agent import fence_untrusted
+    return (f'[Open page: {pc.get("label")} (id {pc["page"]}): {pc.get("purpose", "")} Page state: '
+            f'{fence_untrusted(text, "page state", inline=True)}. get_page_context has the details.]')
 
 
 def guide_of(page_or_label: str) -> Guide | None:
@@ -1267,8 +1270,8 @@ _G = [
     Guide('clock_tree', 'Clock tree and time sync',
           'The rig\'s clock distribution from GNSS through the grandmaster and switches to every sensor, a fault '
           'scenario run as a Monte Carlo, and the projection error the timestamp errors make.',
-          needs=(NEED_CAMERAS,), result='res', module='clock_tree', settings='clock_tree', run='b_run',
-          run_text='Run', auto=True, export='b_export', before=('timing',),
+          needs=(NEED_CAMERAS,), result='res', module='clock_tree', settings='clock_tree', stale='stale',
+          run='b_run', run_text='Run', auto=True, export='b_export', before=('timing',),
           after=(Next('timing', 'The trigger plan these clocks drive.'),)),
     Guide('isp', 'Exposure metering and HDR seams',
           'Each camera\'s auto-exposure metering mask and the AE rectangles to load into the ISP, and how far the '
@@ -1287,7 +1290,8 @@ _G = [
     Guide('gnss', 'GNSS and IMU',
           'The sky each GNSS antenna sees, the dual-antenna heading baseline, the lever arms from the IMU, and how '
           'well each sensor\'s world pose will be known.', needs=(NEED_GNSS,), result='result', module='gnss',
-          auto=True, export='b_export', after=(Next('timing', 'The sensors\' sync against the GNSS time.'),)),
+          stale='stale', auto=True, export='b_export',
+          after=(Next('timing', 'The sensors\' sync against the GNSS time.'),)),
     Guide('exposure', 'Sun glare and dirt',
           'Which cameras get the sun in their image over the campaign (where, when, at which headings), the flare '
           'risk, the lidars\' solar background, and how exposed each lens and window is to dirt and spray.',
@@ -1451,7 +1455,7 @@ _G = [
           'The rig\'s tolerances (mounting, thermal, vibration, calibration) carried to what its perception sees, '
           'with error bars, measured on recordings with ground truth.',
           needs=(_need_recordings('robust_perception', 'robust_perception'), NEED_YOLOX), result='result',
-          module='robust_perception', settings='robust_perception', run='b_run', run_text='Run',
+          module='robust_perception', settings='robust_perception', stale='stale', run='b_run', run_text='Run',
           long='many builds through the detector (minutes of CPU)', plan_kind='robust_perception', export='b_export',
           findings=_f_robust, before=('tolerance', 'fleet_twin', 'rig_perception'),
           after=(Next('perf_model', 'Add its records to the learned model.', 'b_store', here=True),)),
@@ -1484,4 +1488,8 @@ _G = [
 ]
 from .page_guide17 import guides as _guides17                                  # noqa: E402  (round 17's pages)
 _G += _guides17(Guide, Need, Next, NEED_CAMERAS, NEED_LIDAR)
+from .page_guide18 import guides as _guides18                                  # noqa: E402  (round 18's pages)
+_G += _guides18(Guide, Need, Next, NEED_CAMERAS, NEED_LIDAR)
+from .page_guide19 import guides as _guides19                                  # noqa: E402  (round 19's pages)
+_G += _guides19(Guide, Need, Next, NEED_CAMERAS, NEED_LIDAR)
 GUIDES: dict = {g.page: g for g in _G}

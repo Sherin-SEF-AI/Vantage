@@ -526,6 +526,7 @@ def fake_run(tmp_path_factory):
     return {'out': out, 'report': rep, 'project': p, 'rig': doc, 'log': list(fc.LOG), 'world': fc.STATE['world']}
 
 
+@pytest.mark.slow
 def test_bridge_spawns_records_and_tidies_up(fake_run):
     rep, log, out = fake_run['report'], fake_run['log'], fake_run['out']
     assert rep['status'] == 'ok' and rep['traffic'] == 6
@@ -559,6 +560,7 @@ def test_bridge_spawns_records_and_tidies_up(fake_run):
     assert all(c['frames'] == c['planned_frames'] for c in ds['channels'])
 
 
+@pytest.mark.slow
 def test_nuscenes_tables_are_consistent(fake_run):
     out = fake_run['out']
     V = os.path.join(out, 'nuscenes', 'v1.0-vantage')
@@ -590,6 +592,7 @@ def _q2R(q):
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
+@pytest.mark.slow
 def test_lidar_ground_points_land_on_the_checker_they_hit_in_the_images(fake_run):
     """End to end through independent paths: the fake's lidar (CARLA's ray-cast convention) and its cameras (CARLA's
     pinhole views of a 2 m ground checker), the frames conversion, the remap through Vantage's lens and the nuScenes
@@ -665,6 +668,7 @@ def test_lidar_ground_points_land_on_the_checker_they_hit_in_the_images(fake_run
     assert near > 100 and near_ok / near > 0.98, (near_ok, near)
 
 
+@pytest.mark.slow
 def test_recording_reads_back_in_the_drive_log_and_as_built_checks(fake_run):
     from vantage.core import asbuilt as AB
     from vantage.core import drivelog as DL
@@ -699,6 +703,7 @@ def test_recording_reads_back_in_the_drive_log_and_as_built_checks(fake_run):
     assert est and max(abs(v) for e in est for v in e) < 0.5, est
 
 
+@pytest.mark.slow
 def test_bridge_cancel_and_error_tidy_up(tmp_path):
     from vantage.core import simrig
     from vantage.sim import carla_bridge as CB
@@ -736,6 +741,7 @@ def test_bridge_cancel_and_error_tidy_up(tmp_path):
         assert not os.listdir(os.path.join(out, 'rosbag')) if os.path.isdir(os.path.join(out, 'rosbag')) else True
 
 
+@pytest.mark.subprocess
 def test_bridge_command_line_with_the_fake(tmp_path):
     """python -m vantage.sim.carla_bridge as the user runs it (here with the fake carla on PYTHONPATH)."""
     from vantage.core import simrig
@@ -795,6 +801,7 @@ def _iou(a, b):
     return ix * iy / u if u > 0 else 0.0
 
 
+@pytest.mark.slow
 def test_ground_truth_index_masks_objects_and_coco(fake_run):
     """The index read back: every written camera frame has its label images at the image's size; the instance image
     holds exactly the frame's objects (their pixel counts and tight boxes); objects are the spawned vehicles (their
@@ -862,6 +869,7 @@ def test_ground_truth_index_masks_objects_and_coco(fake_run):
     del cv2
 
 
+@pytest.mark.slow
 def test_range_image_matches_the_lidar(fake_run):
     """The range images against the lidar, two independent paths: lidar points on the static ground (labelled so by
     lidarseg), each moved into the global frame with the ego pose at its own firing time (the bag's t), then into
@@ -936,6 +944,7 @@ def test_range_image_matches_the_lidar(fake_run):
         (np.median(np.abs(z)), np.percentile(np.abs(z), 90))
 
 
+@pytest.mark.slow
 def test_lidarseg_and_panoptic_in_the_official_layout(fake_run):
     """nuScenes-lidarseg and -panoptic as the devkit reads them (lidarseg.json / panoptic.json rows token =
     sample_data_token, <token>_lidarseg.bin uint8 per point, <token>_panoptic.npz 'data' uint16 = index · 1000 +
@@ -1002,6 +1011,7 @@ def test_lidarseg_and_panoptic_in_the_official_layout(fake_run):
         abs(rep['range_rms_diff_m'] - 0.015) < 0.002                # the ray-cast lidar's noise only
 
 
+@pytest.mark.slow
 def test_faults_change_what_carla_records_and_the_calibration_states_the_plan(tmp_path):
     """Every fault kind on a small rig: the camera's views spawned at its rotated mount (the labels follow the image),
     the radar moved; the calibration the plan's; the camera stamped 5 ms late with its ego pose at the stamp; lidar
@@ -1091,6 +1101,7 @@ def test_faults_change_what_carla_records_and_the_calibration_states_the_plan(tm
     assert ds['faults_injected'] == rep['faults_injected']
 
 
+@pytest.mark.slow
 def test_scenarios_play_out_deterministically(tmp_path):
     """Each built-in scenario on the fake: its actors where it puts them, its events when they happen; the same seed
     gives the same drive; the ground truth names the scenario's actors (a walker is a pedestrian, a cyclist a
@@ -1139,6 +1150,7 @@ def test_scenarios_play_out_deterministically(tmp_path):
     assert _tables(a['out'])['ego_pose'] == _tables(b['out'])['ego_pose']
 
 
+@pytest.mark.slow
 def test_walkers_on_the_sidewalks(tmp_path):
     """Pedestrians on CARLA's walker AI in a free drive: as many as asked, walking (their AI started, then stopped
     before anything is destroyed), annotated and labelled as pedestrians; the same seed puts them in the same places."""
@@ -1171,6 +1183,7 @@ def test_walkers_on_the_sidewalks(tmp_path):
         [a['translation'] for a in other['sample_annotation'] if a['instance_token'] in peds]
 
 
+@pytest.mark.slow
 def test_actors_scene_places_every_actor_and_labels_it(tmp_path):
     """ACTORS.json around a still ego at a given spawn point: every actor where its pose says (box bottom centre and
     heading in the ego's vehicle frame), a traffic light reported as not spawnable, no traffic; the ground truth names
@@ -1228,6 +1241,7 @@ def test_actors_scene_places_every_actor_and_labels_it(tmp_path):
             'movable_object.barrier'} <= annotated and 'static.manmade' not in annotated
 
 
+@pytest.mark.subprocess
 def test_the_bridge_never_hangs_on_a_dead_server(tmp_path, monkeypatch):
     """A server that stops answering mid-run (the fake's tick never returns, as a crashed server's client call): the
     watchdog ends the bridge after twice --timeout with run.json saying so (exit 4) and what was written removed; a
@@ -1296,6 +1310,7 @@ def test_tidying_up_stops_at_a_dead_server():
     assert calls == ['get_settings']
 
 
+@pytest.mark.subprocess
 def test_tidy_after_a_killed_bridge(tmp_path):
     """A bridge killed mid-run (no tidying) leaves the server synchronous with its actors; tidy_server (--tidy)
     destroys what bridges spawned, by their role names, and nothing else, and puts the world back in asynchronous
@@ -1344,6 +1359,7 @@ def test_tidy_after_a_killed_bridge(tmp_path):
     assert r.returncode == 0 and json.loads(r.stdout)['synchronous'] is False
 
 
+@pytest.mark.subprocess
 def test_bridge_command_line_flags(tmp_path):
     """--faults, --scenario with --scenario-params, --ground-truth and --actors none on the command line over the
     rig's settings; a fault naming no sensor of the rig fails before anything starts (exit 2)."""
@@ -1380,6 +1396,7 @@ def test_bridge_command_line_flags(tmp_path):
     assert r.returncode == 2 and 'no sensor NOPE' in r.stderr and not (tmp_path / 'out2').exists()
 
 
+@pytest.mark.slow
 def test_range_only_ground_truth(tmp_path):
     """Only the range asked for: the depth camera alone beside each view, range images and no labels or objects."""
     from vantage.core import groundtruth as GT
@@ -1520,6 +1537,7 @@ def _stacked_overlaps(root) -> list:
     return bad
 
 
+@pytest.mark.gui
 def test_sim_page_tiles_heading_and_table_never_overlap(app, win):
     """The demo showed the top tiles over "The rig in CARLA": the splitter squeezed the pane below its contents'
     height (its minimum hint knows nothing of the wrapped notes). At the demo's 1600 × 900 with the assistant open,
@@ -1570,6 +1588,8 @@ def test_sim_page_tiles_heading_and_table_never_overlap(app, win):
         pump(app, 0.2)
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_sim_page_plan_edit_undo_run_and_open_checks(app, win, tmp_path, monkeypatch):
     from vantage.sim import server as SV
     from vantage.ui.workspaces.sim_ws import SimPage
@@ -1619,6 +1639,8 @@ def test_sim_page_plan_edit_undo_run_and_open_checks(app, win, tmp_path, monkeyp
     assert dl.result.metrics['streams'] > 0
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_a_bridge_that_dies_without_its_report_leaves_no_half_recording(app, win, tmp_path):
     """CARLA's client library aborts the bridge when the server dies mid-run, so no run.json: the page removes what it
     wrote (as the bridge does on an error), keeps the rig and the log, writes run.json with the reason, and shows no
@@ -1657,6 +1679,7 @@ def test_a_bridge_that_dies_without_its_report_leaves_no_half_recording(app, win
     assert not doc2['server_stopped'] and doc2['tidied']['synchronous'] is False, doc2
 
 
+@pytest.mark.gui
 def test_sim_page_ground_truth_scenario_faults_and_actors(app, win, tmp_path):
     """The page's round-8 sections driven like a user: a ground-truth switch, the scenario chooser and its fields,
     the faults table (add, type values, change kind and sensor, remove), an actors scene from a file; every edit one
@@ -1762,6 +1785,8 @@ def test_sim_page_ground_truth_scenario_faults_and_actors(app, win, tmp_path):
     pump(app, 0.2)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_open_run_shows_a_finished_drive_and_its_ground_truth(app, win, fake_run, tmp_path):
     """Open run… on a drive recorded before (the bridge's own, as a headless --carla-run makes one): refused for a
     folder without run.json or with another schema; else its report as after a run, the Drive-log check, As-built
@@ -1976,6 +2001,7 @@ def test_exposure_settings_round_trip_and_old_rigs_read_as_manual(tmp_path):
     assert simrig.settings_of(p).exposure == 'manual'
 
 
+@pytest.mark.slow
 def test_bridge_meters_each_camera_and_records_at_that_exposure(tmp_path, monkeypatch):
     """The fake renders the scene brighter than the target (a level 255 sky…); with the fake made to respond to
     exposure_compensation through the measured response, the bridge's metered drive records its cameras at the
@@ -2033,6 +2059,7 @@ def glob_jpgs(out, tag):
     return [p for p in glob.glob(os.path.join(out, '**', '*.jpg'), recursive=True) if f'CAM_{tag}' in p]
 
 
+@pytest.mark.slow
 def test_a_running_marker_is_never_a_drive(tmp_path, fake_run):
     """(round 15) The bridge's start marker (status 'running', left by a run killed before its report) reads as no
     report; a finished in-process run states when it ended (its start unknown without the command line)."""

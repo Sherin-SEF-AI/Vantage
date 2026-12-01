@@ -166,18 +166,24 @@ def compute_roi(vg: VehicleGeom, roi: ROI, cell: float) -> RoiGrid:
 
 
 def _poly_mask(P, x0, y0, cell, nx, ny):
-    from PyQt6.QtGui import QImage, QPainter, QPolygonF, QColor
-    from PyQt6.QtCore import QPointF, Qt
-    img = QImage(nx, ny, QImage.Format.Format_Grayscale8)
-    img.fill(0)
-    p = QPainter(img)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(255, 255, 255))
-    p.drawPolygon(QPolygonF([QPointF((x - x0) / cell, (y - y0) / cell) for x, y in P]))
-    p.end()
-    ptr = img.constBits()
-    ptr.setsize(img.sizeInBytes())
-    return (np.frombuffer(ptr, np.uint8).reshape(ny, img.bytesPerLine())[:, :nx] > 127).copy()
+    """The cells (ny, nx) of the grid whose centre lies inside the polygon P (K, 2; metres), by the even-odd rule:
+    a scanline fill in numpy, no Qt. Per row, every edge that crosses the row's centre line toggles the cells to the
+    right of the crossing. A centre exactly on the outline is in when the inside lies towards lower x or y of it.
+
+    (Until 0.10.0 QPainter filled the polygon. It rounds the outline to 1/64 of a cell, so it could differ from this
+    exact fill in cells whose centre lies within 1/128 of a cell of the outline, and only there:
+    tests/test_r18_extent.py compares the two.)"""
+    P = np.asarray(P, float).reshape(-1, 2)
+    xa, ya = (P[:, 0] - x0) / cell, (P[:, 1] - y0) / cell          # the corners, in cells
+    xb, yb = np.roll(xa, -1), np.roll(ya, -1)
+    yc = np.arange(ny) + 0.5
+    cross = (ya[None, :] < yc[:, None]) != (yb[None, :] < yc[:, None])           # (rows, edges)
+    jj, ee = np.nonzero(cross)
+    x = xa[ee] + (yc[jj] - ya[ee]) * (xb[ee] - xa[ee]) / (yb[ee] - ya[ee])
+    first = np.clip(np.floor(x - 0.5) + 1, 0, nx).astype(np.intp)   # the first cell whose centre is right of it
+    toggles = np.zeros((ny, nx + 1), np.int32)
+    np.add.at(toggles, (jj, first), 1)
+    return (np.cumsum(toggles, axis=1)[:, :nx] & 1).astype(bool)
 
 
 # ------------------------------------------------------------------ per-camera evaluation
@@ -446,6 +452,7 @@ class Engine:
         shape = (grid.ny, grid.nx)
         evals = []
         cubes = {}
+        from scipy import ndimage                # (here, not at the top: it is slow to import and not always needed)
         for k, cam in enumerate(cams):
             intr = resolve(project.module_for(cam), project.lens_for(cam))
             cube = self.cube(cam.pos(), vg)
@@ -461,7 +468,6 @@ class Engine:
             dens = np.where(vis, dens.reshape(shape), 0).astype(np.float32)
             fld = fld.reshape(shape)
             fld = np.where(grid.body, -1.0, fld)
-            from scipy import ndimage
             # light smoothing so outlines follow the footprint, not the 5 cm cell steps
             segs = iso_segments(ndimage.gaussian_filter(np.clip(fld, -0.3, 0.3), 0.9), 0.0, grid.x0, grid.y0, grid.cell)
             # keep segments inside the ROI neighbourhood
@@ -518,17 +524,23 @@ class Engine:
             'cell': grid.cell, 'z': z,
         }
         per = {}
+        if n > 1:
+            top, second = _top_two(D)
+            # cells of the region two cameras both see, every pair at once (whole numbers, exact in float64)
+            Vr = V[:, roi].astype(np.float64)
+            shared = np.rint(Vr @ Vr.T).astype(np.int64)
         for i, e in enumerate(evals):
             mine = roi & V[i]
             unique = mine & (count == 1)
-            others = np.delete(D, i, axis=0).max(axis=0) if n > 1 else np.zeros_like(best_d)
+            # the best density of the other cameras: the best of all, or the second best where this one is the best
+            others = np.where(top == i, second, best_d) if n > 1 else np.zeros_like(best_d)
             if_rm_blind = float((roi & (count - V[i].astype(np.int8) == 0)).sum() * a)
             if_rm_below = float((roi & (others < mind)).sum() * a)
             bestmine = roi & (best == i)
             ov = {}
             for j, f in enumerate(evals):
                 if j != i:
-                    s = float((mine & V[j]).sum() * a)
+                    s = float(shared[i, j] * a)
                     if s > 0:
                         ov[f.uid] = s
             per[e.uid] = {'seen_m2': float(mine.sum() * a), 'unique_m2': float(unique.sum() * a), 'overlaps': ov,
@@ -576,6 +588,16 @@ class Engine:
         cube = self.cube(cam.pos() if pos is None else pos)
         vis, dens, focus, _ = eval_points(P, cam, intr, cube, R_override=R_override, pos_override=pos)
         return vis, dens
+
+
+def _top_two(D: np.ndarray):
+    """For densities D (n ≥ 2 cameras, ny, nx): (the camera with the highest density per cell, the second highest
+    density per cell). The best of the cameras other than i is then the second highest where i is that camera and the
+    highest elsewhere: two passes over the grid in place of one per camera."""
+    top = np.argmax(D, axis=0)
+    rest = D.copy()
+    np.put_along_axis(rest, top[None], -np.inf, axis=0)
+    return top, rest.max(axis=0)
 
 
 # ------------------------------------------------------------------ seams and stitching

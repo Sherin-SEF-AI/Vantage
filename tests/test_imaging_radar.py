@@ -460,6 +460,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page(app, win, tmp_path):
     from vantage.ui.workspaces.imaging_radar_ws import ImagingRadarPage
     store = win.ctx.store

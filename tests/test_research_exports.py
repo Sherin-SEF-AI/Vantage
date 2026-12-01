@@ -32,6 +32,7 @@ def test_every_bridge_is_registered_off_by_default():
     assert {'Research', 'AV stack'} <= set(ex.GROUPS)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('fid', ['plucker_rays', 'occupancy_density', 'rectify_maps', 'rig_gap', 'stress_test',
                                  'gsplat_bridge', 'foxglove_mcap', 'stack_autoware', 'stack_navsim', 'stack_hugsim',
                                  'stack_openpcdet', 'stack_lerobot'])
@@ -64,6 +65,7 @@ def test_the_exported_variant_is_the_one_bridged(tmp_path):
     assert len([c for c in cams.values() if c['data_path']]) == len(four.cameras) and p.active_uid != four.uid
 
 
+@pytest.mark.gui
 def test_menus_streaming_and_rig_comparison(app, win, tmp_path):  # noqa: F811
     menus = {a.text().replace('&', ''): a.menu() for a in win.menuBar().actions()}
     subs = {a.text(): a.menu() for a in menus['Export'].actions() if a.menu()}

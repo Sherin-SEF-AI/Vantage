@@ -1,0 +1,56 @@
+name: Bug report
+description: Something does not work, gives a wrong figure, or crashes
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Security problems: please do not post them here, see SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got instead. A wrong figure - say which one, and what you believe it should be.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: From starting the app (or the exact command line). Attach the project file if you can share it - or say whether the built-in sample (File > Open sample, `vantage --sample`) shows it too.
+      placeholder: |
+        1. Open the sample project
+        2. Go to the Coverage page
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Vantage version
+      description: Help > About, or `vantage --version`
+      placeholder: 0.11.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed how
+      options:
+        - Linux bundle (x86_64)
+        - Linux bundle (arm64 / Jetson)
+        - From source (pip / run_vantage.py)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution and version, graphics card and driver if the 3D view is involved, Python version when running from source
+      placeholder: Ubuntu 24.04, NVIDIA RTX 3060 (driver 550), Python 3.12
+  - type: textarea
+    id: output
+    attributes:
+      label: Messages and self-test
+      description: Any error text or traceback, and the output of `vantage --self-test` if the problem is with starting or drawing. Remove API keys and private paths first.
+      render: text

@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/project.schema.json",
-  "title": "Vantage project (project.json inside a .vantage file), format version 1",
+  "title": "Vantage project (project.json inside a .vantage file), format version 2",
   "description": "A .vantage file is a ZIP archive: project.json (this schema), mesh.npz (the vehicle body: vertices float32 (V,3) metres in the vehicle frame, faces int32 (F,3), face_part int32 (F,), face_zone int16 (F,)) and optionally thumb.png. Vehicle frame: ISO 8855, x forward, y left, z up, metres, origin at the rear-axle centre on the ground. Orientations: intrinsic Z-Y-X yaw, pitch, roll in degrees, pitch positive DOWN, the body's optical axis along +x. docs/project-format.md explains every part. The schema is strict (unknown keys are errors) so that it documents every field Vantage writes; Vantage's own reader is tolerant: it ignores unknown keys and fills missing ones with defaults.",
   "type": "object",
   "required": ["format", "version"],
   "additionalProperties": false,
   "properties": {
     "format": {"const": "vantage", "description": "Marks the file as a Vantage project."},
-    "version": {"type": "integer", "minimum": 1, "description": "Format version; 1 since Vantage 0.1. New fields are added without a new version (older readers ignore them, newer ones fill them in)."},
+    "version": {"type": "integer", "minimum": 1, "maximum": 2, "description": "Format version: 2 (1 from Vantage 0.1 to 0.10; format 2 added the compute platforms and units to ecu). New fields are added without a new version (older readers ignore them, newer ones fill them in); a version is raised only by a change an older reader would misread. Vantage migrates an older file when it reads it and refuses a newer one (docs/project-format.md, Versioning)."},
     "name": {"type": "string", "description": "The project's name."},
     "created": {"type": "number", "description": "When the project was created, seconds since 1970-01-01 UTC."},
     "saved_at": {"type": "number", "description": "When the file was saved, seconds since 1970-01-01 UTC."},
@@ -125,8 +125,17 @@
         "dynamic_range_db": {"type": "number", "minimum": 0}, "ip_rating": {"type": "string"},
         "temp_c": {"type": "array", "maxItems": 2, "items": {"type": "number"}, "description": "Operating temperature range, °C."},
         "chroma": {"type": "string"}, "url": {"type": "string"}, "modality": {"type": "string", "enum": ["rgb", "nir", "lwir", "event"], "description": "What the module senses: rgb (default), nir, lwir (thermal, 8–14 µm) or event (a neuromorphic sensor)."},
-        "chroma": {"type": "string"}, "url": {"type": "string"}, "modality_params": {"type": "object", "description": "Datasheet figures of a thermal or event module (NETD, band, contrast threshold …), as core.thermal_ir and core.event_camera read them."},
-        "chroma": {"type": "string"}, "url": {"type": "string"}, "note": {"type": "string"}
+        "chroma": {"type": "string"}, "url": {"type": "string"}, "modality_params": {"type": "object", "description": "Datasheet figures of a thermal or event module (NETD, band, contrast threshold …), as core.thermal_ir and core.event_camera read them; any module's may hold readout_ms, its rolling-shutter readout time (core.motion_blur)."},
+        "chroma": {"type": "string"}, "url": {"type": "string"}, "note": {"type": "string"},
+        "modes": {"type": "array", "description": "Readout modes other than the full frame (core.sensor_modes): windows of the full output frame, optionally binned. Absent: the full frame only.",
+          "items": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {
+            "id": {"type": "string", "minLength": 1}, "label": {"type": "string"},
+            "width_px": {"type": "integer", "minimum": 1}, "height_px": {"type": "integer", "minimum": 1},
+            "x0_px": {"type": "integer", "minimum": 0, "description": "Window origin on the full output frame, full-frame pixels."},
+            "y0_px": {"type": "integer", "minimum": 0},
+            "scale": {"type": "integer", "minimum": 1, "description": "1: a crop at full pixel size; 2: 2 × 2 binning …"},
+            "fps": {"type": "number", "minimum": 0, "description": "0: the module's frame rate."},
+            "source": {"type": "string", "description": "Where the mode comes from and what is assumed about it."}}}}
       }
     },
     "lens": {
@@ -150,7 +159,10 @@
         "aspect": {"type": "number", "exclusiveMinimum": 0, "description": "fy / fx."},
         "measured": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}, "description": "Measured [θ degrees, image height mm] samples the model was fitted to."},
         "fit_rms_px": {"type": "number", "minimum": 0},
-        "builtin": {"type": "boolean"}, "note": {"type": "string"}
+        "builtin": {"type": "boolean"}, "note": {"type": "string"},
+        "maker": {"type": "string", "description": "The lens maker, when the source names it."},
+        "module_weight_g": {"type": "number", "minimum": 0, "description": "The camera's weight with this lens fitted, g, when the source states it per lens (absent: the module's weight)."},
+        "radtan": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"type": "number"}, "description": "A rectilinear lens's radial and tangential terms k1, k2, p1, p2, k3 (OpenCV's plumb-bob order). Written only when a term is not zero; absent: no distortion."}
       }
     },
     "sensor_model": {
@@ -183,7 +195,7 @@
         "gyro_noise_density": {"type": "number", "minimum": 0, "description": "rad/s/√Hz."},
         "gyro_random_walk": {"type": "number", "minimum": 0, "description": "rad/s²/√Hz."},
         "ranging": {"type": "string", "enum": ["", "fmcw", "mimo"], "description": "How a lidar or radar ranges when it is not the usual: fmcw (a coherent FMCW lidar) or mimo (a 4D imaging radar); empty: the usual pulsed lidar or radar."},
-        "params": {"type": "object", "description": "The ranging model's datasheet figures (chirp, wavelength, array layout …), as core.fmcw_lidar and core.imaging_radar read them."},
+        "params": {"type": "object", "description": "The ranging model's datasheet figures (chirp, wavelength, array layout …), as core.fmcw_lidar and core.imaging_radar read them; a lidar's may also hold scan_pattern, its scan pattern as data (kind rings | rosette | raster and that kind's keys: core.lidar_patterns, docs/lidar-scan-patterns.md)."},
         "note": {"type": "string"}, "url": {"type": "string", "description": "The maker's page or datasheet the figures are from."},
         "builtin": {"type": "boolean"}
       }
@@ -211,13 +223,15 @@
         "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
         "yaw": {"type": "number"}, "pitch": {"type": "number"}, "roll": {"type": "number"},
         "module_id": {"type": "string"}, "lens_id": {"type": "string"},
-        "port": {"type": "integer", "minimum": 0, "description": "GMSL port 1..8 (0: unassigned)."},
+        "port": {"type": "integer", "minimum": 0, "description": "Camera port (0: unassigned): 1..8 on the default platform; with several compute units the ports count through the units in order (ecu.units)."},
         "sync": {"type": "string", "description": "Trigger line (A–H)."},
         "cable_m": {"type": "number", "minimum": 0}, "standoff_mm": {"type": "number", "description": "Optical centre off the surface, mm."},
         "bracket": {"type": "string"}, "snap_normal": {"type": "boolean"}, "locked": {"type": "boolean"}, "visible": {"type": "boolean"},
         "link_uid": {"type": "string", "description": "uid of the mirrored partner camera (empty: none)."},
         "route_extra_m": {"type": "number"}, "route_note": {"type": "string"},
-        "calib": {"$ref": "#/$defs/unit_calibration"}
+        "calib": {"$ref": "#/$defs/unit_calibration"},
+        "mode_id": {"type": "string", "description": "The module's sensor mode the camera records in (absent: the full frame)."},
+        "mode_y0_px": {"type": "integer", "minimum": -1, "description": "The mode window's first row on the full frame (-1 or absent: the mode's own)."}
       }
     },
     "unit_calibration": {
@@ -244,7 +258,7 @@
         "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
         "yaw": {"type": "number"}, "pitch": {"type": "number"}, "roll": {"type": "number"},
         "phase_deg": {"type": "number", "minimum": 0, "exclusiveMaximum": 360, "description": "Spinning lidar: the sensor-frame azimuth it faces at the top of each sync period."},
-        "port": {"type": "string"}, "visible": {"type": "boolean"}, "locked": {"type": "boolean"}
+        "port": {"type": "string", "description": "Network port or link, free text; with several compute units it names the sensor's unit at its start ('2:eth1', 'U2:eth0', or the unit's name and a colon), else the first unit."}, "visible": {"type": "boolean"}, "locked": {"type": "boolean"}
       }
     },
     "roi": {
@@ -277,7 +291,7 @@
         "bowl": {"type": "object"}, "volume": {"type": "object"}, "guidelines": {"type": "object"},
         "stitched": {"type": "object"}, "assistant": {"type": "object"}, "perception": {"type": "object"},
         "sensor_coverage": {"type": "object"}, "timing": {"type": "object"}, "recording": {"type": "object"},
-        "gnss": {"type": "object"}, "power": {"type": "object"}, "exposure": {"type": "object"},
+        "gnss": {"type": "object"}, "power": {"type": "object"}, "compute_links": {"type": "object"}, "exposure": {"type": "object"},
         "brackets": {"type": "object"}, "dataset": {"type": "object"}, "lidar_calib": {"type": "object"},
         "drivelog": {"type": "object", "description": "The drive-log check (core/drivelog.py DriveLogSettings): path, variant_uid, camera_stamp, lidar_stamp, frames_per_camera, tolerance_deg, search_deg, drop_factor, freeze_frames, sync_tol_ms, sync_sweeps, mappings {bag path: {topic: tag}}.",
                      "properties": {"freeze_frames": {"type": "integer", "minimum": 1, "maximum": 10000, "description": "Repeats of one image in a row (identical content) that make a camera frozen, a fault; fewer are a warning. Default 3."}}},
@@ -320,6 +334,12 @@
         "thermal_intrinsics": {"type": "object", "description": "Focal drift per °C from temperature sweeps (core/thermal_intrinsics.py)."},
         "sotif": {"type": "object", "description": "ISO 21448 triggering conditions and the ODD bound (core/sotif.py)."},
         "cleaning": {"type": "object", "description": "Washer nozzles, air knives, heaters on the rig (core/cleaning.py)."},
+        "resolution": {"type": "object", "description": "Effective resolution: the slant of the ground and the system MTF (core/resolution.py; docs/effective-resolution.md)."},
+        "motion": {"type": "object", "description": "Motion blur at speed and rolling-shutter effects (core/motion_blur.py; docs/motion-and-shutter.md)."},
+        "lidar_patterns": {"type": "object", "description": "Lidar scan patterns: points on a target, line gaps, field coverage (core/lidar_patterns.py; docs/lidar-scan-patterns.md)."},
+        "traffic": {"type": "object", "description": "Traffic occlusion: neighbouring vehicles as occluders in fixed scenes, what the rig keeps (core/traffic_occlusion.py; docs/traffic-occlusion.md)."},
+        "stitch360": {"type": "object", "description": "The 360 video stitch: horizon, up and down, sphere, sampling and seams of an equirectangular panorama (core/stitch360.py; docs/stitch360.md)."},
+        "mast360": {"type": "object", "description": "The 360 camera on its mast: heights, clearance, tube, GNSS mask and the printable parts' figures (core/mast360.py; docs/mast360.md)."},
         "copilot": {
           "type": "object",
           "description": "The Copilot's approval records (vantage/assistant/copilot.py): every plan the user approved, newest last (at most 60). An audit trail: undo never removes one, and the content hash leaves them out.",
@@ -428,18 +448,58 @@
     },
     "ecu": {
       "type": "object",
-      "description": "The computer the cameras connect to, for cable routing and the link budget.",
+      "description": "The rig's compute: the first unit's own figures, the platform it is and any further units, for cable routing, the link budget, the power and recording budgets (docs/compute-platforms.md).",
       "additionalProperties": false,
       "properties": {
         "name": {"type": "string"}, "location": {"type": "string"},
         "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
-        "ports": {"type": "integer", "minimum": 0},
+        "ports": {"type": "integer", "minimum": 0, "description": "The first unit's camera ports."},
         "route_factor": {"type": "number", "minimum": 0, "description": "Routing slack over the Manhattan length."},
         "service_loop_m": {"type": "number", "minimum": 0},
         "link_gbps": {"type": "number", "minimum": 0, "description": "GMSL2 forward channel per camera link."},
         "csi_gbps_per_deser": {"type": "number", "minimum": 0},
         "bpp": {"type": "integer", "minimum": 1, "description": "Bits per pixel the ECU receives (16 = YUV 4:2:2)."},
-        "overhead": {"type": "number", "minimum": 1, "description": "Blanking and protocol overhead factor."}
+        "overhead": {"type": "number", "minimum": 1, "description": "Blanking and protocol overhead factor."},
+        "platform": {"type": "string", "description": "The first unit's compute platform: a library id (jetson_agx_orin_gmsl2_2x4, drive_agx_orin_devkit, …) or one of platforms; empty: the default, the Jetson AGX Orin with 2 x 4-port GMSL2."},
+        "platform_synced": {"type": "string", "description": "The platform whose figures ports, link_gbps and csi_gbps_per_deser were taken from (Vantage sets it). Equal to platform: a figure of the three that differs from the platform's is an edit and wins. Not equal: the three are stale and the platform's figures apply."},
+        "platforms": {"type": "object", "description": "The project's own compute platforms by id (an id that is also in the library replaces the library's platform in this project).", "additionalProperties": {"$ref": "#/$defs/compute_platform"}},
+        "units": {
+          "type": "array", "description": "Further compute units after the first; their camera ports follow the first unit's.",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"}, "platform": {"type": "string", "description": "A library id or one of platforms (empty: the default platform)."},
+              "location": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}
+            }
+          }
+        }
+      }
+    },
+    "compute_platform": {
+      "type": "object",
+      "description": "A compute platform (vantage.core.platforms.Platform): its camera deserializers, Ethernet ports, power and storage. A figure of 0 or an empty text is not stated.",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"}, "name": {"type": "string"}, "short": {"type": "string", "description": "What a unit of it is called."}, "vendor": {"type": "string"},
+        "deserializers": {
+          "type": "array", "description": "The deserializers in port order; an entry's count repeats it.",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "count": {"type": "integer", "minimum": 1}, "ports": {"type": "integer", "minimum": 1, "description": "Camera ports of one deserializer."},
+              "link": {"type": "string", "description": "GMSL2, GMSL3, FPD-Link III or another link's name."},
+              "link_gbps": {"type": "number", "exclusiveMinimum": 0, "description": "Forward-channel rate of one camera link, Gbit/s."},
+              "csi_lanes": {"type": "integer", "minimum": 1}, "csi_gbps_per_lane": {"type": "number", "exclusiveMinimum": 0},
+              "chip": {"type": "string"}
+            }
+          }
+        },
+        "ethernet": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {"count": {"type": "integer", "minimum": 0}, "gbps": {"type": "number", "minimum": 0}}}},
+        "cpu": {"type": "string"}, "gpu": {"type": "string"},
+        "power_w": {"type": "object", "additionalProperties": false, "properties": {"idle": {"type": "number", "minimum": 0}, "typical": {"type": "number", "minimum": 0}, "max": {"type": "number", "minimum": 0, "description": "The top power mode: what the power budget counts."}}},
+        "storage": {"type": "object", "additionalProperties": false, "properties": {"nvme_slots": {"type": "integer", "minimum": 0}, "write_mb_s": {"type": "number", "minimum": 0, "description": "Sustained write of one drive, MB/s."}, "interface": {"type": "string"}}},
+        "basis": {"type": "object", "description": "Where each figure comes from: figure -> 'datasheet: source' or 'assumed: why'.", "additionalProperties": {"type": "string"}},
+        "note": {"type": "string"}, "builtin": {"type": "boolean"}
       }
     },
     "photos": {

@@ -348,6 +348,8 @@ def test_gnss_and_imu_in_rules_recording_and_exports(tmp_path):
 from test_gui import app, win, pump, settle, _wait     # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_add_edit_pick_drag_and_delete_sensors(app, win, tmp_path):
     from PyQt6.QtCore import QPointF, Qt
     from PyQt6.QtGui import QMouseEvent
@@ -428,6 +430,8 @@ def test_add_edit_pick_drag_and_delete_sensors(app, win, tmp_path):
     settle(app, win)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_add_gnss_antennas_and_an_imu(app, win):
     from PyQt6.QtCore import Qt
     from vantage.ui import sensorview as SV

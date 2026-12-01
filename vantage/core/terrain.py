@@ -36,12 +36,12 @@ import io
 import json
 import math
 import os
-import threading
 import time
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import loadcases as LC
 from . import suspension as SU
 from .mathutil import euler_zyx
@@ -556,8 +556,7 @@ def _key(project, feats) -> str:
                        getattr(project.analysis, 'suspension', None)], sort_keys=True, default=str)
 
 
-_CACHE: dict = {}
-_LOCK = threading.Lock()
+_CACHE = ResultCache(16, 'terrain')
 
 
 def active(project, variant=None) -> Terrain | None:
@@ -567,20 +566,16 @@ def active(project, variant=None) -> Terrain | None:
     if not st.active:
         return None
     key = _key(project, st.features)
-    with _LOCK:
-        hit = _CACHE.get(key)
+    hit = _CACHE.get(key)
     if hit is not None:
         return hit
     ter = build(project, st)
-    with _LOCK:
-        if len(_CACHE) > 16:
-            _CACHE.pop(next(iter(_CACHE)))
-        _CACHE[key] = ter
+    _CACHE.put(key, ter)
     return ter
 
 
 # =========================================================================== clearance
-_UNDER: dict = {}
+_UNDER = ResultCache(8, 'terrain underside')
 
 
 def underside(mesh, cell=0.04, top=0.6) -> np.ndarray:
@@ -589,8 +584,7 @@ def underside(mesh, cell=0.04, top=0.6) -> np.ndarray:
     if mesh is None or getattr(mesh, 'n_tris', 0) == 0:
         return np.zeros((0, 3))
     key = (id(mesh), mesh.n_tris, cell, top)
-    with _LOCK:
-        hit = _UNDER.get(key)
+    hit = _UNDER.get(key)
     if hit is not None:
         return hit
     from .mesh import ROLE_GLASS, ROLE_MOUNTABLE
@@ -620,10 +614,7 @@ def underside(mesh, cell=0.04, top=0.6) -> np.ndarray:
         first = np.ones(len(order), bool)
         first[1:] = code[order][1:] != code[order][:-1]
         P = P[order[first]]
-    with _LOCK:
-        if len(_UNDER) > 8:
-            _UNDER.pop(next(iter(_UNDER)))
-        _UNDER[key] = P
+    _UNDER.put(key, P)
     return P
 
 
@@ -665,15 +656,14 @@ def clearance(ter: Terrain, project, variant=None, under=None, devices=True) -> 
     return out
 
 
-_DRIVE: dict = {}
+_DRIVE = ResultCache(32, 'terrain drive-over')
 
 
 def _drive_steps(ter: Terrain, project, i: int, step=0.1) -> dict:
     """The car standing on the road at each step of driving over primitive i, and its body's clearance on the way
     (cached per road: a camera moved does not repeat this)."""
     ck = (ter.key, i, step) if ter.key else None
-    with _LOCK:
-        hit = _DRIVE.get(ck) if ck is not None else None
+    hit = _DRIVE.get(ck) if ck is not None else None
     if hit is not None:
         return hit
     f = ter.features[i]
@@ -700,10 +690,7 @@ def _drive_steps(ter: Terrain, project, i: int, step=0.1) -> dict:
     if not math.isfinite(out['body_m']):
         out['body_m'] = None
     if ck is not None:
-        with _LOCK:
-            if len(_DRIVE) > 32:
-                _DRIVE.pop(next(iter(_DRIVE)))
-            _DRIVE[ck] = out
+        _DRIVE.put(ck, out)
     return out
 
 
@@ -1147,7 +1134,7 @@ def _findings(res: TerrainResult, project) -> list:
     return out
 
 
-_ISSUES: dict = {}
+_ISSUES = ResultCache(16, 'terrain issues')
 
 
 def issues(project, vg=None) -> list:
@@ -1162,8 +1149,7 @@ def issues(project, vg=None) -> list:
     key = _key(project, st.features) + json.dumps(
         [[c.uid, c.visible, c.x, c.y, c.z] for c in v.cameras] + [[s.uid, s.visible, s.x, s.y, s.z]
                                                                    for s in v.sensors], default=str)
-    with _LOCK:
-        hit = _ISSUES.get(key)
+    hit = _ISSUES.get(key)
     if hit is not None:
         return list(hit)
     ter = active(project)
@@ -1176,10 +1162,7 @@ def issues(project, vg=None) -> list:
     for f in _findings(res, project):
         if f['severity'] in ISSUE_SEVERITIES:
             out.append(rules.Issue(f['severity'], f['message'], f'{v.name} · road', list(f['uids']), 'terrain'))
-    with _LOCK:
-        if len(_ISSUES) > 16:
-            _ISSUES.pop(next(iter(_ISSUES)))
-        _ISSUES[key] = out
+    _ISSUES.put(key, out)
     return list(out)
 
 

@@ -37,6 +37,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -735,7 +736,7 @@ def _regenerate(project, engine, st, variant, progress, cancel, rec, previous, r
         try:
             mounts[c.uid] = rules.mount_info(project, c, vg)
         except Exception:                          # noqa: BLE001  as batch mode: a camera off the mesh has none
-            pass
+            logging.getLogger(__name__).debug('no mount information for %s', c.tag, exc_info=True)
     try:
         issues = rules.collect_issues(project, res, vg, mounts, eng)
     except Exception as e:                          # noqa: BLE001
@@ -870,7 +871,7 @@ def _run_command(rec: RunRecord, command: str, timeout_s, cancel, on_output, out
             try:
                 on_output(text)
             except Exception:                       # noqa: BLE001  a closed page must not stop the command
-                pass
+                logging.getLogger(__name__).debug('the output callback failed', exc_info=True)
 
     def flush():
         with lock:
@@ -1198,19 +1199,38 @@ def _file_hash(path: str) -> str | None:
 
 
 _APP = None
+_FONT_LOADER = None             # vantage.ui.theme.load_fonts once the UI is imported (register_font_loader)
 
 
-def ensure_app():
+def register_font_loader(fn):
+    """The layer above registers how Vantage's fonts are loaded into Qt (vantage.ui.theme does, when it is
+    imported), so core never imports the UI. Without one, ensure_app loads the font files itself."""
+    global _FONT_LOADER
+    _FONT_LOADER = fn
+
+
+def _load_fonts():
+    """Vantage's own fonts (vantage/resources/fonts) into Qt's font database: what vantage.ui.theme.load_fonts
+    does, for a process that never imports the UI (batch mode's watch loop called from a script)."""
+    from PyQt6.QtGui import QFontDatabase
+    fdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'resources', 'fonts')
+    if os.path.isdir(fdir):
+        for fn in sorted(os.listdir(fdir)):
+            if fn.lower().endswith(('.ttf', '.otf')):
+                QFontDatabase.addApplicationFont(os.path.join(fdir, fn))
+
+
+def ensure_app(load_fonts=None):
     """A QApplication (offscreen unless set otherwise) with Vantage's fonts: the PDF exports draw with Qt. Kept alive
-    here (an application nobody holds is destroyed at once)."""
+    here (an application nobody holds is destroyed at once). load_fonts: how to load the fonts (default: the loader
+    the UI registered, else the font files of vantage/resources/fonts loaded here)."""
     global _APP
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     from PyQt6.QtWidgets import QApplication
     app = QApplication.instance()
     if app is None:
         app = _APP = QApplication(sys.argv[:1])
-    from ..ui.theme import load_fonts
-    load_fonts()
+    (load_fonts or _FONT_LOADER or _load_fonts)()
     return app
 
 

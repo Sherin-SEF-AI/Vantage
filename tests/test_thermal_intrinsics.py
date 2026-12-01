@@ -284,6 +284,7 @@ def test_run_findings_issues_lens_at_and_exports(tmp_path):
     assert resolve(m, TI.lens_at(p, cam, 80.0)).f_px == pytest.approx(resolve(m, l80).f_px, rel=1e-6)
 
 
+@pytest.mark.slow
 def test_simulated_sweep_through_the_real_calibration_pipeline_recovers_the_drift():
     """Render checkerboards through the true intrinsics at each temperature, calibrate them (calib.calibrate), fit:
     the recovered drift per K agrees with the truth within 3 of its standard errors."""
@@ -309,6 +310,7 @@ def test_simulated_sweep_through_the_real_calibration_pipeline_recovers_the_drif
     assert TI.simulate_sweep(m, lens, st, cancel=lambda: True) is None
 
 
+@pytest.mark.slow
 def test_validation_checks_run():
     from vantage.validation.suite import Outcome, ValidationSettings, Ctx
     specs = TI.validation_checks()
@@ -338,6 +340,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_simulates_fits_compensates_uses_exports_and_undoes(app, win, tmp_path):
     from vantage.ui.workspaces.thermal_intrinsics_ws import ThermalIntrinsicsPage
     pg = _open(win, 'thermal_intrinsics', ThermalIntrinsicsPage)

@@ -6,11 +6,9 @@ calibrates checkerboards, so it runs as a background job."""
 from __future__ import annotations
 
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
                              QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -18,17 +16,12 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLay
 from ...core import calib as CL
 from ...core import thermal_intrinsics as TI
 from ..charts import ChartBase
+from ..pagebase import SyncPage
 from ..theme import THEME, mono, sans
-from ..widgets import ScrubSpinBox, SegmentedControl, StatusLine, button, fit_width, hline, label
+from ..widgets import ScrubSpinBox, SegmentedControl, StatusLine, button, label
 
 JOB = 'thermal_sweep'
 SEV = {'warning': 'warning', 'note': 'good', 'good': 'good', 'serious': 'serious', 'critical': 'critical'}
-
-
-class _Sig(QObject):
-    progress = pyqtSignal(int, float, str)
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
 
 
 # ---------------------------------------------------------------------- chart
@@ -145,47 +138,39 @@ class CurveChart(ChartBase):
 
 
 # ---------------------------------------------------------------------- the page
-class ThermalIntrinsicsPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result = None
+class ThermalIntrinsicsPage(SyncPage):
+    """The curves are fitted on the spot after every edit while the page shows (ui.pagebase.SyncPage). The simulated
+    sweep is a job of its own (`busy` is true while it runs): a background job bound to the project, so a sweep that
+    comes back after another project was opened is dropped, never written into the new one."""
+    title = 'Thermal intrinsics'
+    subtitle = 'focal drift per °C'
+    blurb = ('Lens calibrations of one camera taken at several temperatures give its focal length, principal point '
+             'and distortion as curves of temperature; a capture is then compensated for its own temperature.')
+    depends = None              # the cameras, their modules and lenses, and the sweeps kept with the settings
+    study_id = 'thermal_intrinsics'
+    export_tip = ('The curves as JSON and CSV, OpenCV YAML per camera with the thermal fields, a Kalibr camchain '
+                  'with a thermal block')
+    export_caption = 'Export the thermal curves into'
+    exported_text = 'Exported the thermal curves to {folder}'
+    side_min_width = 320
+    split_sizes = (360, 1240)
+
+    def init_state(self):
         self.cam_uid = ''
         self.param = 'fx'
-        self.busy = False
-        self._gen = 0
-        self._dirty = True
-        self.sig = _Sig()
-        self.sig.progress.connect(self._progress)
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([360, 1240])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_change)
-        THEME.changed.connect(self._on_change)
+        self.fields = {}
+        self.findings = []
+        self._sweep_gen = 0                 # the simulated sweep's own counter (the base's _gen counts the fits)
+
+    def build_main(self):
+        return self._right()
 
     # ------------------------------------------------------------------ panels
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Thermal intrinsics'))
-        top.addStretch(1)
-        top.addWidget(label('focal drift per °C', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Lens calibrations of one camera taken at several temperatures give its focal length, '
-                           'principal point and distortion as curves of temperature; a capture is then compensated '
-                           'for its own temperature.', muted=True, small=True, wrap=True))
         self.cam = QComboBox()
         self.cam.setToolTip('The camera unit whose temperature sweep is shown')
         self.cam.currentIndexChanged.connect(self._pick_cam)
@@ -207,11 +192,11 @@ class ThermalIntrinsicsPage(QWidget):
         bl = QHBoxLayout()
         self.b_import = button('Import…', None, 'import', 'Calibration files (OpenCV YAML/XML, ROS camera_info, '
                                                           'Kalibr, JSON) with a temperature field each')
-        self.b_import.clicked.connect(lambda: self.import_files())
+        self.b_import.clicked.connect(self._import_clicked)
         self.b_remove = button('Remove', 'ghost', None, 'Remove the selected calibrations')
         self.b_remove.clicked.connect(self._remove)
         self.b_clear = button('Clear', 'ghost', None, 'Remove every calibration of this camera')
-        self.b_clear.clicked.connect(lambda: self.set_records([], 'cleared'))
+        self.b_clear.clicked.connect(self._clear_clicked)
         for b in (self.b_import, self.b_remove, self.b_clear):
             bl.addWidget(b)
         bl.addStretch(1)
@@ -236,7 +221,6 @@ class ThermalIntrinsicsPage(QWidget):
         self.degree.changed.connect(lambda k: self._set(f'fit {k}', degree=k))
         g.addWidget(label('Degree', ink2=True), 0, 0)
         g.addWidget(self.degree, 0, 1)
-        self.fields = {}
         for i, (key, text, unit, dec, step, tip) in enumerate((
                 ('reference_c', 'Reference', '°C', 1, 1.0, 'The temperature the reference intrinsics refer to'),
                 ('warn_px', 'Drift limit', 'px', 2, 0.1, 'A drift over the operating range above this is flagged'),
@@ -297,29 +281,25 @@ class ThermalIntrinsicsPage(QWidget):
         bl = QHBoxLayout()
         self.b_sim = button('Simulate a sweep', None, 'sparkle', 'Render and calibrate the camera at each '
                                                                  'temperature (replaces its calibrations)')
-        self.b_sim.clicked.connect(lambda: self.simulate())
+        self.b_sim.clicked.connect(self._simulate_clicked)
         bl.addWidget(self.b_sim)
         bl.addStretch(1)
         ll.addLayout(bl)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default settings (calibrations kept)')
         self.b_defaults.clicked.connect(self._defaults)
-        bl.addWidget(self.b_defaults)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The curves as JSON and CSV, OpenCV YAML per camera with the '
-                                                          'thermal fields, a Kalibr camchain with a thermal block')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(320)
-        return sc
+        row.addWidget(self.b_defaults)
+
+    def _import_clicked(self, *_):
+        self.import_files()
+
+    def _clear_clicked(self, *_):
+        self.set_records([], 'cleared')
+
+    def _simulate_clicked(self, *_):
+        self.simulate()
 
     def _right(self):
         w = QWidget()
@@ -335,6 +315,7 @@ class ThermalIntrinsicsPage(QWidget):
         self.pick.changed.connect(self._pick_param)
         rl.addWidget(self.pick)
         self.chart = CurveChart()
+        self.chart.setMinimumSize(max(self.chart.minimumWidth(), 360), max(self.chart.minimumHeight(), 200))
         rl.addWidget(self.chart, 2)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(['Parameter', 'At T_ref', 'per K', '± σ', 'per K²', 'Residual σ',
@@ -364,12 +345,7 @@ class ThermalIntrinsicsPage(QWidget):
         self.find_lay.setContentsMargins(0, 0, 0, 0)
         self.find_lay.setSpacing(4)
         self.find_lay.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(self.find_host)
-        sc.setMinimumHeight(90)
-        rl.addWidget(sc, 1)
-        self.findings = []
+        rl.addWidget(self.find_host)            # no list of its own: the pane scrolls, each finding its full height
         return w
 
     # ------------------------------------------------------------------ settings and records
@@ -382,6 +358,8 @@ class ThermalIntrinsicsPage(QWidget):
         return d if isinstance(d, dict) else {}
 
     def _set(self, text, **kw):
+        if self._syncing:
+            return False
         st = self.settings
         for k, v in kw.items():
             setattr(st, k, v)
@@ -390,20 +368,13 @@ class ThermalIntrinsicsPage(QWidget):
             self._sync_fields()
             return False
         sweeps = self._store().get('sweeps')
-
-        def fn(p):
-            p.analysis.thermal_intrinsics = dict(new, **({'sweeps': sweeps} if sweeps else {}))
-        self.ctx.store.edit('analysis', fn, f'Thermal intrinsics · {text}')
-        return True
+        return self.edit_settings(dict(new, **({'sweeps': sweeps} if sweeps else {})), f'Thermal intrinsics · {text}')
 
     def _defaults(self):
         d = self._store()
         if any(k != 'sweeps' for k in d):
             sweeps = d.get('sweeps')
-
-            def fn(p):
-                p.analysis.thermal_intrinsics = {'sweeps': sweeps} if sweeps else {}
-            self.ctx.store.edit('analysis', fn, 'Thermal intrinsics · defaults')
+            self.edit_settings({'sweeps': sweeps} if sweeps else {}, 'Thermal intrinsics · defaults')
 
     def records(self) -> list:
         return TI.sweeps_of(self.ctx.store.project).get(self.cam_uid, [])
@@ -413,11 +384,7 @@ class ThermalIntrinsicsPage(QWidget):
             return False
         cam = self._camera()
         new = TI.with_sweep(self._store(), self.cam_uid, recs)
-
-        def fn(p):
-            p.analysis.thermal_intrinsics = new
-        self.ctx.store.edit('analysis', fn, f'Thermal intrinsics · {cam.tag if cam else ""} {text}'.strip())
-        return True
+        return self.edit_settings(new, f'Thermal intrinsics · {cam.tag if cam else ""} {text}'.strip())
 
     def import_files(self, paths=None, temp_c=None):
         """Add the calibrations in these files to the camera's sweep (a file dialog when paths is None). A record
@@ -479,15 +446,17 @@ class ThermalIntrinsicsPage(QWidget):
 
     # ------------------------------------------------------------------ the simulated sweep
     def simulate(self, wait=False):
+        """Render and calibrate the camera at each temperature as a background job (wait is kept for older callers:
+        the job always runs in the background; `busy` says when it has ended)."""
         cam = self._camera()
-        if cam is None or self.busy:
+        if cam is None or self.busy or self._shut:
             return False
         p = self.ctx.store.project
         m, lens = p.module_for(cam), p.nominal_lens_for(cam)
         st = self.settings
         base = dict(cam.calib) if cam.calib else None
-        self._gen += 1
-        gen, uid = self._gen, cam.uid
+        self._sweep_gen += 1
+        gen, uid = self._sweep_gen, cam.uid
         self.busy = True
         self.b_sim.setEnabled(False)
         self.status.setText(f'Simulating a sweep of {cam.tag}: {st.sweep_steps} calibrations…')
@@ -495,32 +464,35 @@ class ThermalIntrinsicsPage(QWidget):
         def work(progress, cancel):
             return uid, TI.simulate_sweep(m, lens, st, base_rec=base, progress=progress, cancel=cancel,
                                           serial=f'{cam.tag}-SIM{st.seed}')
+
+        def done(out):
+            self._sweep_done(gen, out)
+
+        def failed(msg):
+            self._sweep_failed(gen, msg)
+
+        def moved(f, text=''):
+            self._sweep_progress(gen, f, text)
+        # bound: its result is written into the project (the camera's calibrations), so it belongs to this one
         win = self.ctx.window
-        if not wait and win is not None and hasattr(win, 'run_job'):
-            if win.run_job(JOB, f'Thermal sweep · {cam.tag}', work, lambda out: self._thread_done(gen, out),
-                           lambda msg: self._failed(gen, msg)):
-                return True
+        title = f'Thermal sweep · {cam.tag}'
+        if win is not None and hasattr(win, 'run_job'):
+            ok = win.run_job(JOB, title, work, done, failed, on_progress=moved, bound=True)
+        else:
+            ok = self.jobs.start(title, work, done, failed, kind=JOB, owner=self, on_progress=moved, bound=True,
+                                 exclusive=True) is not None
+        if not ok:                                    # one is running already (or the window is closing)
+            self.busy = False
+            self.b_sim.setEnabled(True)
+            self.refresh_status()
+        return bool(ok)
 
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except Exception as e:                    # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        th = threading.Thread(target=thread, daemon=True)
-        th.start()
-        self._thread = th
-        return True
-
-    def _progress(self, gen, f, text):
-        if gen == self._gen and text:
+    def _sweep_progress(self, gen, f, text=''):
+        if gen == self._sweep_gen and self.busy and text:
             self.status.setText(f'{f * 100:.0f} % · {text}')
 
-    def _thread_done(self, gen, out):
-        if gen != self._gen:
+    def _sweep_done(self, gen, out):
+        if gen != self._sweep_gen or self._gone():
             return
         self.busy = False
         self.b_sim.setEnabled(True)
@@ -537,28 +509,19 @@ class ThermalIntrinsicsPage(QWidget):
         self.sim_truth = (uid, sim)
         self.ctx.msg(f'Simulated {len(sim["records"])} calibrations', 5000)
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
+    def _sweep_failed(self, gen, msg):
+        if gen != self._sweep_gen or self._gone():
             return
         self.busy = False
         self.b_sim.setEnabled(True)
         self.status.setText(f'The sweep failed: {msg.splitlines()[0]}')
 
     # ------------------------------------------------------------------ state
-    def _on_change(self, *_):
-        if self.isVisible():
-            self.refresh()
-        else:
-            self._dirty = True
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
-
-    def activate(self):
-        if self._dirty:
-            self.refresh()
+    def _project_replaced(self, *_):
+        # a sweep still running was for the project before: its job is dropped by the manager and never calls back
+        self._sweep_gen += 1
+        self.busy = False
+        super()._project_replaced(*_)
 
     def _pick_cam(self, i):
         uid = self.cam.itemData(i)
@@ -569,6 +532,9 @@ class ThermalIntrinsicsPage(QWidget):
     def _pick_param(self, k):
         self.param = k
         self._show_curve()
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
         st = self.settings.to_dict()
@@ -583,8 +549,22 @@ class ThermalIntrinsicsPage(QWidget):
                 combo.setCurrentIndex(i)
                 combo.blockSignals(False)
 
-    def refresh(self):
-        self._dirty = False
+    def compute(self, project, engine, progress, cancel):
+        return TI.run(project)
+
+    def describe(self, res):
+        mt = res.metrics
+        return (f'{mt["with_sweep"]} of {mt["cameras"]} cameras have a temperature sweep'
+                + (f' · largest drift {mt["worst_drift_px"]:.2f} px ({mt["worst_tag"]})'
+                   if mt['worst_drift_px'] is not None else ''))
+
+    def refresh_status(self):
+        super().refresh_status()
+        self.b_export.setEnabled(self.result is not None and bool(self.result.curves))     # nothing fitted: nothing
+
+    def show_result(self, res):
+        if res is None:
+            return
         p = self.ctx.store.project
         cams = [c for c in p.variant.cameras if c.visible]
         if self.cam_uid not in {c.uid for c in cams}:
@@ -600,8 +580,6 @@ class ThermalIntrinsicsPage(QWidget):
         if i >= 0:
             self.cam.setCurrentIndex(i)
         self.cam.blockSignals(False)
-        self._sync_fields()
-        self.result = TI.run(p)
         # ---- records table
         recs = sorted(self.records(), key=lambda r: float(r['temp_c']))
         m = None
@@ -628,7 +606,6 @@ class ThermalIntrinsicsPage(QWidget):
             w.hide()
             w.deleteLater()
         self.findings = []
-        res = self.result
         items = res.findings if res.findings else (
             [{'severity': 'good', 'message': f'Every fitted camera drifts less than {res.settings.warn_px:g} px over its '
                                              'operating range.'}] if res.curves else [])
@@ -636,12 +613,6 @@ class ThermalIntrinsicsPage(QWidget):
             w = StatusLine(SEV.get(f['severity'], 'warning'), f['message'])
             self.find_lay.insertWidget(self.find_lay.count() - 1, w)
             self.findings.append(w)
-        mt = res.metrics
-        if not self.busy:
-            self.status.setText(f'{mt["with_sweep"]} of {mt["cameras"]} cameras have a temperature sweep'
-                                + (f' · largest drift {mt["worst_drift_px"]:.2f} px ({mt["worst_tag"]})'
-                                   if mt['worst_drift_px'] is not None else ''))
-        self.b_export.setEnabled(bool(res.curves))
 
     def _show_curve(self):
         res = self.result
@@ -715,14 +686,10 @@ class ThermalIntrinsicsPage(QWidget):
 
     # ------------------------------------------------------------------ export
     def export(self, folder=None):
-        res = self.result
-        if res is None or not res.curves:
+        if self.result is None or not self.result.curves:
             return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the thermal curves into')
-            if not folder:
-                return []
+        return super().export(folder)
+
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(TI.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the thermal curves to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(TI.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

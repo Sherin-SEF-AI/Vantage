@@ -81,16 +81,16 @@ from __future__ import annotations
 
 import copy
 import csv
-import hashlib
 import io
 import json
+import logging
 import math
 import os
-import threading
-from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
+
+from .cache import ResultCache, digest, safe_key
 
 SCHEMA = 'vantage.cleaning/1'
 FRAME = 'vehicle (ISO 8855, rear axle): x forward, y left, z up'
@@ -673,7 +673,9 @@ def dirt_scores(project, engine=None) -> dict:
     from . import exposure as EXP
     try:
         ex = EXP.run(project, engine)
-    except Exception:                                            # noqa: BLE001
+    except Exception:                                            # noqa: BLE001 — every score is then 0
+        logging.getLogger(__name__).warning('cleaning: the sun and dirt exposure failed; every dirt score is 0',
+                                            exc_info=True)
         return {}
     return {it.uid: float(it.dirt.get('score', 0.0)) for it in (ex.items if ex else []) if it.kind in
             ('camera', 'lidar')}
@@ -937,7 +939,7 @@ def power_loads(project, res: CleaningResult | None = None) -> list:
 def power_budget(project, res: CleaningResult | None = None):
     """core.power's budget with the cleaning's loads added as other loads (the project is not changed)."""
     from . import power as PW
-    st = PW.PowerSettings.from_dict(getattr(project.analysis, 'power', None))
+    st = PW.settings_of(project)
     d = st.to_dict()
     d['other'] = [r for r in d['other'] if not str(r[0]).startswith('Cleaning:')] + power_loads(project, res)
     return PW.run(project, None, PW.PowerSettings.from_dict(d))
@@ -1024,8 +1026,9 @@ def _findings(p, res: CleaningResult, scores) -> list:
     try:
         from . import weather as W
         wiped = W.wiped_shares(p, None)
-    except Exception:                                            # noqa: BLE001
-        pass
+    except Exception:                                            # noqa: BLE001 — the findings without the wipers
+        logging.getLogger(__name__).warning('cleaning: the wiped shares could not be worked out; the findings '
+                                            'take no wiper into account', exc_info=True)
     cleaned = {t_['uid'] for t_ in res.targets if t_['washers'] or t_['airs']}
     for o in list(p.variant.cameras) + [s for s in p.variant.sensors if p.sensor_model_for(s).is_lidar]:
         if not getattr(o, 'visible', True):
@@ -1047,8 +1050,7 @@ def _findings(p, res: CleaningResult, scores) -> list:
 
 
 # =========================================================================== cache and issues
-_CACHE: OrderedDict = OrderedDict()
-_LOCK = threading.Lock()
+_CACHE = ResultCache(8, 'cleaning')
 
 
 def cache_key(project, settings: CleaningSettings | None = None, variant=None) -> str:
@@ -1059,29 +1061,21 @@ def cache_key(project, settings: CleaningSettings | None = None, variant=None) -
            'sens': [project.sensor_model_for(s).to_dict() for s in v.sensors], 'ecu': project.ecu.__dict__,
            'exposure': getattr(project.analysis, 'exposure', None), 'harness': getattr(project.analysis, 'harness',
                                                                                          None)}
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
+    return digest(doc)
 
 
 def _cache_put(key, res):
-    with _LOCK:
-        _CACHE.pop(key, None)
-        _CACHE[key] = res
-        while len(_CACHE) > 8:
-            _CACHE.popitem(last=False)
+    _CACHE.put(key, res)
 
 
 def cached(project, settings=None, variant=None) -> CleaningResult | None:
-    try:
-        key = cache_key(project, settings, variant)
-    except Exception:                                            # noqa: BLE001
-        return None
-    with _LOCK:
-        return _CACHE.get(key)
+    """The result for exactly this design and these settings when it has been computed, else None. A project too
+    incomplete to key has none (the failure is logged, core.cache)."""
+    return _CACHE.get(safe_key(cache_key, project, settings, variant, what='cleaning'))
 
 
 def clear_cache():
-    with _LOCK:
-        _CACHE.clear()
+    _CACHE.clear()
 
 
 def issues(project, vg=None) -> list:

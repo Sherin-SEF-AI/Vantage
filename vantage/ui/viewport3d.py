@@ -210,6 +210,8 @@ class TriDraw:
     depth: bool = True
     normals: np.ndarray | None = None   # (K,3,3) per-vertex normals: smooth shading in the shader renderer
     outline: tuple | None = None        # RGBA 0..1: a crisp screen-space outline around these triangles (selection)
+    plain: bool = False                 # the colours are data (a sky dome's open and blocked cells): the shader
+                                        # renderer draws them as given, not shaded (the other renderers always do)
 
 
 @dataclass

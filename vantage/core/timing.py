@@ -24,13 +24,13 @@ speed times the exposure, the rolling-shutter skew between the first and the las
 readout. Turning (yaw rate), pitching and the object's own motion are not modelled.
 
 Deserializers. Sub-millisecond sync between cameras needs them on one deserializer and one trigger line: each
-deserializer (GMSL ports 1-4 on A, 5-8 on B, as ECU.deserializer) starts its links' frames from its own frame-sync
-input. A stereo pair (two visible cameras of the same module and lens whose optical axes are within STEREO_AXIS_DEG,
-standing STEREO_BASELINE_M apart side by side: the baseline at least 45° off their mean axis) on different
-deserializers or trigger lines is a warning, with the port moves that fix it; so is a trigger line driving cameras on
-both deserializers when they would fit on one. A line with more cameras than one deserializer has links cannot, so
-that is a note: wire the line to the frame-sync input of both. Cameras without a port or a hardware trigger input are
-left out of the trigger lines.
+deserializer (the boards and ports of the project's compute platform, core.platforms: GMSL ports 1-4 on A and 5-8 on B
+by default) starts its links' frames from its own frame-sync input. A stereo pair (two visible cameras of the same
+module and lens whose optical axes are within STEREO_AXIS_DEG, standing STEREO_BASELINE_M apart side by side: the
+baseline at least 45° off their mean axis) on different deserializers or trigger lines is a warning, with the port
+moves that fix it; so is a trigger line driving cameras on both deserializers when they would fit on one. A line with
+more cameras than one deserializer has links cannot, so that is a note: wire the line to the frame-sync input of both.
+Cameras without a port or a hardware trigger input are left out of the trigger lines.
 
 Times are in milliseconds after the sync pulse, modulo the reference lidar's period.
 """
@@ -458,21 +458,34 @@ def suggested_phases(res: TimingResult) -> dict:
 # =========================================================================== deserializers
 STEREO_AXIS_DEG = 10.0           # a stereo pair: optical axes this close ...
 STEREO_BASELINE_M = (0.05, 2.0)  # ... this far apart, side by side (the baseline at least 45° off the mean axis)
-LINKS_PER_DESER = 4              # GMSL ports 1-4 on deserializer A, 5-8 on B (project.ECU.deserializer)
+LINKS_PER_DESER = 4              # the default platform, when no project is given: ports 1-4 on A, 5-8 on B
 
 
-def deserializer_of(port) -> str:
-    """'A' for GMSL ports 1-4, 'B' for 5 and up (as ECU.deserializer); '' for an unassigned port."""
+def _layout(src):
+    """The compute layout (core.platforms.Layout) of a project, its ECU record, or a layout itself."""
+    from . import platforms
+    return src if isinstance(src, platforms.Layout) else platforms.layout(src)
+
+
+def deserializer_of(port, src=None) -> str:
+    """The deserializer a camera port is on, by name; '' for an unassigned port. With src (a project, its ECU record
+    or a core.platforms.Layout) it is the compute platform's board: 'A', 'B', 'C' … on the first unit, '2A' … on a
+    second, and a port past the last one counts on the last board. Without src it is the default platform's: 'A' for
+    ports 1-4, 'B' for 5 and up."""
     try:
         port = int(port)
     except (TypeError, ValueError):
         return ''
-    return '' if port <= 0 else ('A' if port <= LINKS_PER_DESER else 'B')
+    if port <= 0:
+        return ''
+    boards = _layout(src).boards if src is not None else []
+    if not boards:
+        return 'A' if port <= LINKS_PER_DESER else 'B'
+    return next((b.name for b in boards if port in b.ports), boards[-1].name)
 
 
-def _deser_ports(d, ecu) -> list:
-    n = max(int(getattr(ecu, 'ports', 8) or 8), 1)
-    return [p for p in range(1, n + 1) if deserializer_of(p) == d]
+def _deser_ports(d, lay) -> list:
+    return [p for b in lay.boards if b.name == d for p in b.ports]
 
 
 def _cam_ok(c) -> bool:
@@ -511,28 +524,34 @@ def _cap(t: str) -> str:
     return t[:1].upper() + t[1:]
 
 
-def _free_ports(var, d, ecu, moving=()) -> list:
+def _free_ports(var, d, lay, moving=()) -> list:
     used = {c.port for c in var.cameras if c.port and c.uid not in moving}
-    return [p for p in _deser_ports(d, ecu) if p not in used]
+    return [p for p in _deser_ports(d, lay) if p not in used]
 
 
 def deserializer_check(project, variant=None) -> list:
     """Cameras that need sub-millisecond sync but sit on different deserializers or trigger lines: stereo pairs, and
-    trigger lines that drive cameras on both deserializers. [{'severity': 'warning' | 'note', 'kind': 'stereo' |
-    'trigger', 'message', 'tags', 'uids'}]; a note when a line has more cameras than one deserializer has links."""
+    trigger lines that drive cameras on more than one deserializer. [{'severity': 'warning' | 'note', 'kind':
+    'stereo' | 'trigger', 'message', 'tags', 'uids'}]; a note when a line has more cameras than one deserializer has
+    links. The deserializers and their ports are the project's compute platform's (core.platforms.layout)."""
     var = project.variant_by_uid(variant) if isinstance(variant, str) else variant
     var = var or project.variant
-    ecu = project.ecu
+    lay = _layout(project)
+    order = {b.name: i for i, b in enumerate(lay.boards)}       # the boards in the platform's order: A, B, C … 2A
+    size = {b.name: len(b.ports) for b in lay.boards}
+
+    def deser(c):
+        return deserializer_of(c.port, lay)
     out = []
     for a, b, ang, L in stereo_pairs(project, var):
-        da, db = deserializer_of(a.port), deserializer_of(b.port)
+        da, db = deser(a), deser(b)
         trig = bool(project.module_for(a).hw_sync)
         la, lb = _letter(a), _letter(b)
         why, fix = [], []
         if da and db and da != db:
             why.append(f'on different deserializers ({a.tag} on {da}, port {a.port}; {b.tag} on {db}, port {b.port})')
             for keep, move in ((a, b), (b, a)):
-                free = _free_ports(var, deserializer_of(keep.port), ecu, {move.uid})
+                free = _free_ports(var, deser(keep), lay, {move.uid})
                 if free:
                     fix.append(f'move {move.tag} to port {free[0]}')
                     break
@@ -548,30 +567,33 @@ def deserializer_check(project, variant=None) -> list:
                                    f'line. {_cap("; ".join(fix))}.'})
     groups = {}
     for c in var.cameras:
-        if _cam_ok(c) and _letter(c) and project.module_for(c).hw_sync and deserializer_of(c.port):
+        if _cam_ok(c) and _letter(c) and project.module_for(c).hw_sync and deser(c):
             groups.setdefault(_letter(c), []).append(c)
     for letter, cs in sorted(groups.items()):
-        ds = sorted({deserializer_of(c.port) for c in cs})
+        ds = sorted({deser(c) for c in cs}, key=lambda d: (order.get(d, len(order)), d))
         if len(ds) < 2:
             continue
-        by = '; '.join(f'{d}: {" ".join(c.tag for c in cs if deserializer_of(c.port) == d)}' for d in ds)
+        by = '; '.join(f'{d}: {" ".join(c.tag for c in cs if deser(c) == d)}' for d in ds)
         tags, uids = [c.tag for c in cs], [c.uid for c in cs]
-        if len(cs) > LINKS_PER_DESER:
+        both = 'both' if len(ds) == 2 else f'all {len(ds)}'
+        links = max(size.get(d, LINKS_PER_DESER) for d in ds)   # what the largest of the line's deserializers takes
+        if len(cs) > links:
             out.append({'severity': 'note', 'kind': 'trigger', 'tags': tags, 'uids': uids,
                         'message': f"Trigger line {letter} drives {len(cs)} cameras, more than one deserializer's "
-                                   f'{LINKS_PER_DESER} links ({by}): wire the line to the frame-sync input of both '
+                                   f'{links} links ({by}): wire the line to the frame-sync input of {both} '
                                    f'deserializers so their frames start together.'})
             continue
-        count = {d: sum(deserializer_of(c.port) == d for c in cs) for d in ds}
-        target = max(ds, key=lambda d: (count[d], d == 'A'))
-        movers = [c for c in cs if deserializer_of(c.port) != target]
-        free = _free_ports(var, target, ecu, {c.uid for c in movers})
+        count = {d: sum(deser(c) == d for c in cs) for d in ds}
+        target = max(ds, key=lambda d: (count[d], -order.get(d, len(order))))   # a tie: the first board
+        movers = [c for c in cs if deser(c) != target]
+        free = _free_ports(var, target, lay, {c.uid for c in movers})
         fix = (' Move ' + ', '.join(f'{c.tag} to port {p}' for c, p in zip(movers, free)) + '.'
                if len(free) >= len(movers) else
                f" Swap ports so the line's cameras share deserializer {target}.")
         out.append({'severity': 'warning', 'kind': 'trigger', 'tags': tags, 'uids': uids,
-                    'message': f'Trigger line {letter} drives cameras on both deserializers ({by}): sub-millisecond '
-                               f'sync needs them on one (or the line wired to the frame-sync input of both).{fix}'})
+                    'message': f'Trigger line {letter} drives cameras on {both} deserializers ({by}): '
+                               f'sub-millisecond sync needs them on one (or the line wired to the frame-sync input '
+                               f'of {both}).{fix}'})
     return out
 
 

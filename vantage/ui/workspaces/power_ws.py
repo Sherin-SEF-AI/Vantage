@@ -1,21 +1,23 @@
 """Analysis ▸ Power budget: what every device of the rig draws, whether the DC-DC converter, the fuses and the power
 cables carry it, the alternator's margin while driving, the engine-off runtime on the auxiliary battery and the heat
-the enclosure must shed. Cheap: computed again on every edit while the page shows."""
+the enclosure must shed. Cheap: computed again on every edit while the page shows (ui.pagebase.SyncPage: the shell,
+the out-of-date mark, the export)."""
 from __future__ import annotations
 
 import re
 
 from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QPainter
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QScrollArea,
+                             QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import power as PW
 from ...core.mathutil import parse_number
 from .. import icons
 from ..charts import ChartBase
+from ..pagebase import SyncPage
 from ..theme import THEME, STATUS, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, label
 from .recording_ws import SENSOR_COLORS, SEV_WORD, ShareBar, Tile, _table
 
 # hue families apart from the eight camera colours: lidar and radar as on the recording page, GNSS and IMU from their
@@ -134,19 +136,31 @@ def _combo(value, tip=''):
 
 
 # ---------------------------------------------------------------------- the page
-class PowerPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: PW.PowerResult | None = None
-        self._dirty = True
+class PowerPage(SyncPage):
+    title = 'Power budget'
+    subtitle = 'every device, the supply'
+    blurb = ('What every device draws, whether the DC-DC converter, the fuses and the power cables carry it, the '
+             'alternator\'s margin while driving and how long the auxiliary battery runs the rig with the engine off. '
+             'Library power figures are nominal; the peak factors typical.')
+    depends = None              # every device, its model, the ECU, the cable routes, the cleaning layout: all of it
+    settings_key = 'power'
+    export_tip = 'Every device\'s power, current and cable, the circuits and the findings as JSON and CSV'
+    export_caption = 'Export the power budget into'
+    exported_text = 'Exported the power budget to {folder}'
+    side_min_width = 320
+    split_sizes = (350, 1250)
+
+    def init_state(self):
         self._busy = False                     # filling the tables: their edits are not the user's
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+        self.fields = {}
+        self.findings: list[StatusLine] = []
+
+    @property
+    def _dirty(self) -> bool:
+        """Nothing worked out yet, or what is held is older than the project (worked out when the page shows)."""
+        return self.result is None or self.is_stale()
+
+    def build_main(self):
         # ---------------- right: totals, shares, the device table; circuits and findings under it
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
@@ -222,37 +236,19 @@ class PowerPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
         fl.addWidget(sc, 1)
-        self.findings: list[StatusLine] = []
         low.addWidget(fw)
         low.setSizes([560, 700])
         right.addWidget(low)
         right.setSizes([600, 300])
-        split.addWidget(right)
-        split.setSizes([350, 1250])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_change)
-        THEME.changed.connect(self._on_change)
-        self.refresh()
+        return right
 
     # ------------------------------------------------------------------ settings panel
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
         w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Power budget'))
-        top.addStretch(1)
-        top.addWidget(label('every device, the supply', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('What every device draws, whether the DC-DC converter, the fuses and the power cables carry '
-                           'it, the alternator\'s margin while driving and how long the auxiliary battery runs the '
-                           'rig with the engine off. Library power figures are nominal; the peak factors typical.',
-                           muted=True, small=True, wrap=True))
-        self.fields = {}
         group = None
         grid = None
         for g, key, text, unit, dec, step, scale, tip in FIELDS:
@@ -322,38 +318,17 @@ class PowerPage(QWidget):
         ob.addWidget(self.b_remove)
         ob.addStretch(1)
         ll.addLayout(ob)
-        ll.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         # the status and the buttons stay in view under the scrolling settings
-        out = QWidget()
-        out.setObjectName('panel')
-        ol = QVBoxLayout(out)
-        ol.setContentsMargins(0, 0, 0, 8)
-        ol.setSpacing(4)
-        ol.addWidget(sc, 1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        self.status.setContentsMargins(8, 0, 8, 0)
-        ol.addWidget(self.status)
-        bl = QHBoxLayout()
-        bl.setContentsMargins(8, 0, 8, 0)
         b_def = self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default power settings')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'Every device\'s power, current and cable, the circuits and '
-                                                           'the findings as JSON and CSV')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ol.addLayout(bl)
-        out.setMinimumWidth(320)
-        return out
+        row.addWidget(b_def)
 
     @property
     def settings(self) -> PW.PowerSettings:
-        return PW.PowerSettings.from_dict(self.ctx.store.project.analysis.power)
+        return PW.settings_of(self.ctx.store.project)       # (the compute power: the platform's until one is typed)
 
     def _apply(self, text, change):
         """change(settings) edits a copy of the settings; the result (clamped) is saved as one undo step. False when
@@ -367,7 +342,7 @@ class PowerPage(QWidget):
 
         def fn(p):
             p.analysis.power = new
-        self.ctx.store.edit('analysis', fn, f'Power budget · {text}')
+        self.ctx.store.edit_study('power', fn, f'Power budget · {text}')    # its own section: no coverage re-analysis
         return True
 
     def _set(self, text, **kw):
@@ -380,7 +355,10 @@ class PowerPage(QWidget):
         if self.ctx.store.project.analysis.power:
             def fn(p):
                 p.analysis.power = {}
-            self.ctx.store.edit('analysis', fn, 'Power budget · defaults')
+            self.ctx.store.edit_study('power', fn, 'Power budget · defaults')
+
+    def sync_settings(self):
+        self._sync_fields()
 
     def _sync_fields(self):
         st = self.settings
@@ -589,26 +567,17 @@ class PowerPage(QWidget):
         return True
 
     # ------------------------------------------------------------------ state
-    def _on_change(self, *_):
-        if self.isVisible():
-            self.refresh()
-        else:
-            self._dirty = True                 # computed when the page shows again
+    def compute(self, project, engine, progress, cancel):
+        return PW.run(project)
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
+    def describe(self, res):
+        bad = sum(f['severity'] in PW.ISSUE_SEVERITIES for f in res.findings)
+        return f'{res.variant}: ' + ('every check passes' if res.worst() == 'good' else
+                                     f'{bad} finding{"s" if bad > 1 else ""} to look at')
 
-    def activate(self):
-        if self._dirty:
-            self.refresh()
-
-    def refresh(self):
-        p = self.ctx.store.project
-        res = self.result = PW.run(p)
-        self._dirty = False
-        self._sync_fields()
+    def show_result(self, res):
+        if res is None:
+            return
         st, t = res.settings, res.totals
         sev = {f['kind']: f['severity'] for f in reversed(res.findings)}       # the worst of each kind
         self._tiles(res, sev)
@@ -644,10 +613,6 @@ class PowerPage(QWidget):
                 w.icon.setPixmap(icons.pixmap('help', THEME.color('muted'), 12))
             self.find_lay.insertWidget(self.find_lay.count() - 1, w)
             self.findings.append(w)
-        worst = res.worst()
-        bad = sum(f['severity'] in PW.ISSUE_SEVERITIES for f in res.findings)
-        self.status.setText(f'{res.variant}: ' + ('every check passes' if worst == 'good' else
-                                                   f'{bad} finding{"s" if bad > 1 else ""} to look at'))
 
     def _tiles(self, res, sev):
         st, t = res.settings, res.totals
@@ -810,15 +775,6 @@ class PowerPage(QWidget):
                          f'fuse blows within seconds at {PW.INRUSH_BLOW:g}×')
 
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the power budget into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(PW.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the power budget to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(PW.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

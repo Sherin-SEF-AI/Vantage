@@ -114,10 +114,16 @@ def _ref_lidar(ctx):
 
 
 def _lens_sidecar(cm) -> dict:
-    """The lens as the pinhole formats cannot carry it: Kannala-Brandt k1..k4 (cv2.fisheye) or none (rectilinear)."""
+    """The lens as the pinhole formats cannot carry it: Kannala-Brandt k1..k4 (cv2.fisheye), a rectilinear lens's
+    plumb-bob terms (k1 k2 p1 p2 k3, cv2.undistort) where it has them, or none."""
     pin = EX._pinhole(cm)
-    return {'model': 'pinhole (no distortion)' if pin else 'kannala_brandt (cv2.fisheye k1..k4)',
-            'coefficients': [] if pin else [EX._sig(k) for k in cm.k],
+    rt = EX._radtan(cm) if pin else []
+    if any(rt):
+        model, coeffs = 'plumb_bob (cv2 k1 k2 p1 p2 k3)', rt
+    else:
+        model, coeffs = ('pinhole (no distortion)', []) if pin else ('kannala_brandt (cv2.fisheye k1..k4)',
+                                                                     [EX._sig(k) for k in cm.k])
+    return {'model': model, 'coefficients': coeffs,
             'image_size': [int(cm.intr.width), int(cm.intr.height)], 'camera': cm.cam.tag,
             'source': 'unit_calibration' if cm.cam.calib else 'library_lens'}
 
@@ -236,7 +242,7 @@ in metres, roll pitch yaw in radians as URDF fixed axes (R = Rz(yaw) Ry(pitch) R
   Autoware documents base_link as the centre of the rear axle but not its height: if your vehicle description puts it
   at axle height, subtract {f'{wr:.3f} m (the rear wheel radius here)' if wr else 'the wheel radius'} from the z of
   every entry in `sensors_calibration.yaml`.
-- **sensor_kit_base_link**: {'at the base of the first lidar, with base_link\'s axes' if kit_origin == 'lidar' else 'at base_link'}.
+- **sensor_kit_base_link**: {"at the base of the first lidar, with base_link's axes" if kit_origin == 'lidar' else 'at base_link'}.
 - **cameras**: `cameraN/camera_link` has the camera body's axes (x along the optical axis, y left, z up); Autoware's
   monocular_camera.xacro adds `camera_optical_link` at rpy (-pi/2, 0, -pi/2), the OpenCV optical frame the images and
   `camera_info/` are in. The camera numbering is the cameras' slot order; rename to your launch files' names.
@@ -261,8 +267,9 @@ def export_navsim(project, engine, out_dir, result=None) -> list:
 
     Limits: NAVSIM evaluates on nuPlan's recorded rig (OpenScene data); this file describes the Vantage rig in its
     conventions for a dataset of your own or a synthetic one. ``distortion`` is nuPlan's 5-coefficient plumb bob
-    (k1, k2, p1, p2, k3, the uncertain part): a fisheye lens cannot be written in it, so it is zeros and the
-    Kannala-Brandt terms are in ``vantage_lens`` (undistort the images first). The slots are filled by nearest nominal
+    (k1, k2, p1, p2, k3, the uncertain part): a rectilinear lens's own terms go there; a fisheye lens cannot be
+    written in it, so it is zeros and the Kannala-Brandt terms are in ``vantage_lens`` (undistort the images first).
+    The slots are filled by nearest nominal
     yaw (evenly spaced, an assumption; nuPlan's own camera angles differ)."""
     ctx = _ctx(project, result)
     ref = _ref_lidar(ctx)
@@ -284,7 +291,9 @@ def export_navsim(project, engine, out_dir, result=None) -> list:
         pin = EX._pinhole(cm)
         cams[name] = {'data_path': f'{name}/<frame>.jpg', 'sensor2lidar_rotation': _mat(T[:3, :3], 10),
                       'sensor2lidar_translation': [_r(v, 6) for v in T[:3, 3]], 'cam_intrinsic': _mat(cm.K, 6),
-                      'distortion': [0.0] * 5, 'vantage_lens': dict(_lens_sidecar(cm), exact_in_distortion=pin)}
+                      # nuPlan's plumb bob holds a rectilinear lens's own terms (zeros without them); not a fisheye's
+                      'distortion': EX._radtan(cm) if pin else [0.0] * 5,
+                      'vantage_lens': dict(_lens_sidecar(cm), exact_in_distortion=pin)}
     x, y, z, w = quat_from_matrix(T_vl[:3, :3])
     doc = {'lidar2ego_translation': [_r(v, 6) for v in T_vl[:3, 3]],
            'lidar2ego_rotation': [_r(w, 10), _r(x, 10), _r(y, 10), _r(z, 10)], 'cams': cams,
@@ -323,8 +332,9 @@ def export_hugsim(project, engine, out_dir, result=None) -> list:
     1.568) m, nuScenes' figure), Vantage's rear-axle frame. Uncertain: the lidar frame is taken as nuScenes' LIDAR_TOP
     axes (x right, y forward, z up; HUGSIM's traj2control says so) at the first lidar. HUGSIM renders every camera
     relative to CAM_FRONT, so the camera nearest straight ahead is CAM_FRONT; the others take nuScenes' names by
-    nearest yaw (CAM_<TAG> past six). Its 3DGS rasteriser is a pinhole: a fisheye camera is written as the pinhole
-    of the same focal length and principal point (its field is then 2·atan(W / 2f), not the lens's)."""
+    (k1, k2, p1, p2, k3, the uncertain part): a rectilinear lens's own terms go there; a fisheye lens cannot be
+    written in it, so it is zeros and the Kannala-Brandt terms are in ``vantage_lens`` (undistort the images first).
+    The slots are filled by nearest nominal"""
     import yaml
     ctx = _ctx(project, result)
     ref = _ref_lidar(ctx)
@@ -357,6 +367,11 @@ def export_hugsim(project, engine, out_dir, result=None) -> list:
             f'lidar ({ref[1].tag if ref else "none: the vehicle frame"}, nuScenes LIDAR_TOP axes) -> camera.\n'
             f'# Rotations: scipy intrinsic XYZ Euler, degrees. Pinhole intrinsics: a fisheye lens is its same-focal '
             f'pinhole.\n')
+    bent = [named.get(cm.cam.uid, f'CAM_{cm.tag.upper()}') for cm in ctx.models
+            if EX._pinhole(cm) and any(EX._radtan(cm))]
+    if bent:                            # (a rig without such a lens gets the header it always had)
+        head += (f'# {", ".join(bent)}: the lens has radial/tangential terms (k1 k2 p1 p2 k3) this format cannot '
+                 f'carry: undistort the images with them (cv2.undistort) before use.\n')
     if 'CAM_FRONT' not in cams:
         head += '# WARNING: no camera looks ahead: HUGSIM renders relative to CAM_FRONT and needs one.\n'
     return [_write(out_dir, 'hugsim/vantage_camera.yaml', head + yaml.safe_dump(doc, sort_keys=False))]

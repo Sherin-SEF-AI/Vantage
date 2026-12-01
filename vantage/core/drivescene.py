@@ -1509,7 +1509,9 @@ def _flakes(img, rate, seed, night):
 class LidarSim:
     """One lidar's beams: channels × columns in firing order. A spinning lidar's column j fires j/J of a period after
     each sync pulse, facing phase ∓ 360·j/J (cw/ccw); a fixed-field or non-repetitive scanner's columns sweep its
-    field from one edge to the other over the frame."""
+    field from one edge to the other over the frame. A lidar whose model describes a rosette or raster scan pattern
+    (core.lidar_patterns) fires that pattern's own points instead: one channel, a column per point with its own
+    direction and firing time, generated for each sweep's own time (a rosette does not repeat); its ring is 0."""
 
     def __init__(self, project, engine, sensor, model=None):
         m = model or project.sensor_model_for(sensor)
@@ -1537,6 +1539,45 @@ class LidarSim:
             bd = engine.cube(self.pos).lookup(self.dir_v.reshape(-1, 3))[0].reshape(self.C, J).astype(float)
             self.body_d = np.where(np.isfinite(bd) & (bd > OWN_MOUNT_M), bd, np.inf)
         self.r_max_cap = m.range_max_m if m.range_max_m > 0 else math.inf
+        # -- scan pattern (core.lidar_patterns, round 18): None for the default rings, simulated as above
+        from .lidar_patterns import counter as _pattern_counter
+        self.pattern = _pattern_counter(m)
+        self._one_sweep = False
+        self._cube = None
+        if self.pattern is not None:
+            if engine is not None and engine.vehicle_geom(project) is not None:
+                self._cube = engine.cube(self.pos)
+            self._load_points(0.0)          # (the sizes .C and .J of a frame; every sweep loads its own points)
+        # -- end scan pattern
+
+    # -- scan pattern (round 18)
+    def _load_points(self, t0: float):
+        """The pattern's points fired in [t0, t0 + period), as one channel with a column per point."""
+        from .lidar_patterns import pattern_directions
+        D, T = pattern_directions(self.m, t0, t0 + self.period)
+        if not len(D):                      # (a period too short for a point: one beam along the axis)
+            D, T = np.array([[1.0, 0.0, 0.0]]), np.array([t0])
+        self.C, self.J = 1, len(D)
+        self.E = np.zeros(1)
+        self.az = np.degrees(np.arctan2(D[:, 1], D[:, 0]))
+        self.t_col = np.asarray(T, float) - t0
+        self.dir_s = D[None]                                            # (1, J, 3) sensor frame
+        self.dir_v = self.dir_s @ self.R_vs.T
+        self.body_d = np.full((1, self.J), np.inf)
+        if self._cube is not None:
+            bd = self._cube.lookup(self.dir_v.reshape(-1, 3))[0].reshape(1, self.J).astype(float)
+            self.body_d = np.where(np.isfinite(bd) & (bd > OWN_MOUNT_M), bd, np.inf)
+
+    def _cull_points(self, ps, i, O_mid, yaw_mid, grow):
+        """_cull for a pattern's points: those within the part's bounding sphere as seen from the sensor."""
+        q = (ps.bc[i] - O_mid) @ (_rz(yaw_mid) @ self.R_vs)
+        dd = float(np.linalg.norm(q))
+        rad = ps.br[i] + grow
+        if dd <= rad:
+            return slice(0, 1), np.arange(self.J)
+        a = math.asin(min(1.0, rad / dd)) + math.radians(0.3)
+        return slice(0, 1), np.nonzero(self.dir_s[0] @ (q / dd) >= math.cos(min(a, math.pi)))[0]
+    # -- end scan pattern
 
     def _columns(self, a_lo, a_hi, margin):
         """Columns whose azimuth (sensor frame, degrees) lies within [a_lo, a_hi] (a_hi - a_lo < 360)."""
@@ -1546,6 +1587,8 @@ class LidarSim:
 
     def _cull(self, ps, i, O_mid, yaw_mid, grow):
         """(channel slice, column indices) of the beams that may meet part i this sweep."""
+        if self.pattern is not None:        # -- scan pattern (round 18): points, not channels × columns
+            return self._cull_points(ps, i, O_mid, yaw_mid, grow)
         allc = slice(0, self.C)
         step = 360.0 / max(self.J, 1) + 0.05
         if self.level:
@@ -1616,6 +1659,14 @@ class LidarSim:
     def sweep(self, scene: Scene, t0: float, noise_m=0.015, drop_self=True, seed=0, wx=None) -> dict:
         """One sweep starting at t0 (a sync pulse): every return in the sensor frame at its own firing time. wx: a
         core.weather SceneWeather (None: clear)."""
+        # -- scan pattern (round 18): this sweep's own points, on a copy (the simulator object is shared and kept)
+        if self.pattern is not None and not self._one_sweep:
+            import copy
+            me = copy.copy(self)
+            me._one_sweep = True
+            me._load_points(float(t0))
+            return me.sweep(scene, t0, noise_m, drop_self, seed, wx)
+        # -- end scan pattern
         drive = scene.drive
         tc = t0 + self.t_col
         x, y, psi = drive.pose(tc)

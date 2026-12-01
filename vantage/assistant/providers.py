@@ -29,13 +29,37 @@ CLAUDE_MODELS = {
                                      10, 'Faster, lower cost · adaptive thinking', vision=True),
 }
 # USD per million tokens: input, output, 5-minute cache write, cache read. Source: Anthropic's model documentation
-# (the model-migration guide's "Migrating to Claude Opus 5.5" and "Migrating to Claude Sonnet 5.5"), read 2026-10-28.
+# (the model-migration guide's "Migrating to Claude Opus 5.5" and "Migrating to Claude Sonnet 5.5"), read 2026-11-25.
 PRICES = {
     'claude-opus-5-5': {'input': 4.00, 'output': 20.00, 'cache_write': 5.00, 'cache_read': 0.20},
-    'claude-sonnet-5-5': {'input': 2.00, 'output': 10.00, 'cache_write': 2.50, 'cache_read': 0.20},
+    'claude-sonnet-5-5': {'input': 2.00, 'output': 10.00, 'cache_write': 2.50, 'cache_read': 0.10},
 }
-PRICE_SOURCE = {CLAUDE: 'Anthropic\'s model documentation, read 2026-10-28 (USD per million tokens)',
+PRICES_AS_OF = '2026-11-25'          # the day PRICES was read; a cost from it is an estimate, never an invoice
+PRICE_SOURCE = {CLAUDE: f'Anthropic\'s model documentation, read {PRICES_AS_OF} (USD per million tokens)',
                 GROQ: 'your entry in Preferences ▸ Assistant (Groq\'s prices are not bundled)'}
+
+
+def price_of(provider, model, groq_prices: dict | None = None) -> dict | None:
+    """The prices of a model (USD per million tokens: input, output and, for Claude, cache_write and cache_read), or
+    None when this build has none: a model that is not in PRICES, or Groq without the user's own prices. Never a
+    guess from a similar model's price."""
+    if provider == CLAUDE:
+        return PRICES.get(model)
+    if provider == GROQ and groq_prices and groq_prices.get('input') is not None \
+            and groq_prices.get('output') is not None:
+        return groq_prices
+    return None
+
+
+def estimate_cost(provider, model, input_tokens=0, output_tokens=0, cache_write=0, cache_read=0,
+                  groq_prices: dict | None = None) -> float | None:
+    """The estimated cost in USD of a call's tokens, None when the model has no price (price_of). The one place a
+    cost is computed: the usage line (Usage.cost) and the ledger (assistant/ledger.py) both come here."""
+    pr = price_of(provider, model, groq_prices)
+    if pr is None:
+        return None
+    return (input_tokens * pr['input'] + output_tokens * pr['output'] +
+            cache_write * pr.get('cache_write', pr['input']) + cache_read * pr.get('cache_read', pr['input'])) / 1e6
 
 
 def claude_available() -> bool:
@@ -110,14 +134,10 @@ class Usage:
         """USD, or None when a price is unknown."""
         total = 0.0
         for m, (i, o, w, r) in self.by_model.items():
-            if self.provider == CLAUDE:
-                pr = PRICES.get(m)
-            else:
-                pr = groq_prices if groq_prices and groq_prices.get('input') is not None else None
-            if pr is None:
+            c = estimate_cost(self.provider, m, i, o, w, r, groq_prices)
+            if c is None:
                 return None
-            total += (i * pr['input'] + o * pr['output'] + w * pr.get('cache_write', pr['input']) +
-                      r * pr.get('cache_read', pr['input'])) / 1e6
+            total += c
         return total
 
     def line(self, groq_prices: dict | None = None) -> str:

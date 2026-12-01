@@ -492,6 +492,7 @@ def drive(tmp_path_factory):
     return {'p': p, 'v': v, 'eng': eng, 'path': str(path), 'truth': truth, 'res': res, 'st': st}
 
 
+@pytest.mark.slow
 def test_every_topic_is_mapped_to_its_sensor(drive):
     res = drive['res']
     assert res.mapping['/F/image'] == 'F' and res.mapping['/L1/points'] == 'L1'
@@ -502,6 +503,7 @@ def test_every_topic_is_mapped_to_its_sensor(drive):
     assert res.stream('RD1')['expected_hz'] == 13.9 and res.stream('RD1')['status'] == 'ok'
 
 
+@pytest.mark.slow
 def test_the_camera_dropping_frames_is_found_with_its_count(drive):
     res, truth = drive['res'], drive['truth']
     kept = [j for j, _ in truth['frames']['MR']]
@@ -515,6 +517,7 @@ def test_the_camera_dropping_frames_is_found_with_its_count(drive):
     assert res.metrics['worst_drop'] == 'MR'
 
 
+@pytest.mark.slow
 def test_the_late_camera_and_the_lidar_phase_are_measured(drive):
     res = drive['res']
     L = res.sync['lidar']
@@ -533,6 +536,7 @@ def test_the_late_camera_and_the_lidar_phase_are_measured(drive):
     assert res.metrics['worst_sync_tag'] == 'R'
 
 
+@pytest.mark.slow
 def test_the_rotated_camera_is_recovered_and_the_others_pass(drive):
     res = drive['res']
     ml = res.extrinsic('ML')
@@ -553,6 +557,7 @@ def test_the_rotated_camera_is_recovered_and_the_others_pass(drive):
     assert res.metrics['worst_rotation_tag'] == 'ML'
 
 
+@pytest.mark.slow
 def test_missing_topic_wrong_size_and_a_clock_ahead(drive):
     res = drive['res']
     qr, ql, rd3 = res.stream('QR'), res.stream('QL'), res.stream('RD3')
@@ -566,6 +571,7 @@ def test_missing_topic_wrong_size_and_a_clock_ahead(drive):
     assert {t for f in faults for t in f['tags']} == {'MR', 'QL', 'QR', 'RD3', 'L1', 'R', 'ML'}
 
 
+@pytest.mark.slow
 def test_data_rates_come_from_the_message_bytes(drive):
     res = drive['res']
     rd = RB.BagReader(drive['path'])
@@ -586,6 +592,7 @@ def test_data_rates_come_from_the_message_bytes(drive):
     assert res.data['totals']['bytes'] == sum(sizes.values())
 
 
+@pytest.mark.slow
 def test_imu_at_rest_and_gnss_fix_shares(drive):
     res = drive['res']
     imu = next(r for r in res.imu if r['tag'] == 'IMU1')
@@ -598,6 +605,7 @@ def test_imu_at_rest_and_gnss_fix_shares(drive):
     assert gn['status'] == 'warning'
 
 
+@pytest.mark.slow
 def test_summary_doc_files_and_export(drive, tmp_path):
     res, p = drive['res'], drive['p']
     sm = DL.summary(res)
@@ -623,6 +631,7 @@ def test_summary_doc_files_and_export(drive, tmp_path):
     assert rows[0].startswith('sensor,kind,topic') and len(rows) == 1 + len(res.streams)
 
 
+@pytest.mark.slow
 def test_the_corrected_variant_takes_the_confident_rotation(drive):
     res, p, v = drive['res'], drive['p'], drive['v']
     nv = DL.corrected_variant(p, res)
@@ -635,6 +644,7 @@ def test_the_corrected_variant_takes_the_confident_rotation(drive):
     assert DL.corrected_variant(p, res, tags=[]) is None
 
 
+@pytest.mark.slow
 def test_a_mapping_edit_checks_again_from_the_same_scan(drive):
     res, p = drive['res'], drive['p']
     st = DL.DriveLogSettings.from_dict(dict(drive['st'].to_dict(),
@@ -645,6 +655,7 @@ def test_a_mapping_edit_checks_again_from_the_same_scan(drive):
     assert res2.extrinsic('ML')['delta_deg'] == pytest.approx(res.extrinsic('ML')['delta_deg'], abs=1e-9)
 
 
+@pytest.mark.slow
 def test_without_an_engine_the_own_vehicle_still_hides_what_it_hides(drive):
     """A run given no engine left the own vehicle out of the rotation check: the image edges on it were kept and so
     were the lidar edges it hides from a camera. On the sample's synthetic urban drive the roof lidar sees building
@@ -662,6 +673,7 @@ def test_without_an_engine_the_own_vehicle_still_hides_what_it_hides(drive):
     assert res2.stream('L1')['blocked_share'] == pytest.approx(res.stream('L1')['blocked_share'])
 
 
+@pytest.mark.slow
 def test_a_mirror_camera_off_its_plan_is_recovered(drive):
     """MR on the right mirror, its plan yawed 0.6° from the pose its images were rendered at: the own vehicle is
     masked at the plan pose (as on a real rig) and the correction back to the true pose is found. In the garage its
@@ -681,6 +693,7 @@ def test_a_mirror_camera_off_its_plan_is_recovered(drive):
     assert r['corrected_deg'][0] == pytest.approx(yaw0, abs=0.15)
 
 
+@pytest.mark.slow
 def test_a_variant_without_sensors_and_cancel(drive):
     from vantage.core.project import Variant
     p = drive['p']
@@ -701,6 +714,7 @@ def test_a_variant_without_sensors_and_cancel(drive):
     assert DL.run(p, drive['path'], drive['st'], cancel=late_cancel, scan=drive['res'].scan) is None
 
 
+@pytest.mark.slow
 def test_a_bag_without_odometry_or_point_times(drive, tmp_path):
     """The stamps-only phase (the first column at the start stamp) and no travel compensation are said so."""
     src = RB.BagReader(drive['path'])
@@ -764,6 +778,7 @@ def frozen(drive, tmp_path_factory):
     return {'path': str(out), 'seen': seen, 'res': DL.run(drive['p'], str(out), drive['st'], engine=drive['eng'])}
 
 
+@pytest.mark.slow
 def test_a_frozen_camera_is_found_with_its_time_range(drive, frozen):
     """F's driver stalls: its 10th to 14th frames are its 9th image again, at its own rate (the stamps stay regular,
     so the rate and drop checks see nothing); R repeats one image once. F froze (a fault, with the time range), R gets
@@ -787,6 +802,7 @@ def test_a_frozen_camera_is_found_with_its_time_range(drive, frozen):
     assert drive['res'].metrics['frozen_frames'] == 0              # the drive itself: every frame differs
 
 
+@pytest.mark.slow
 def test_the_search_finds_the_rotation_when_the_coarse_map_is_flat(drive, monkeypatch):
     """On a textured scene nearly every pixel lies within the coarse width of a Canny edge and the coarse map goes
     flat (on a CARLA drive a camera pitched 1° read −0.08° while only it seeded the search). With the coarse map
@@ -818,6 +834,7 @@ def test_frames_split_between_two_rotations_are_found():
     assert DL._split_frames(np.array(main + other), best, pitch_free, tol) is None
 
 
+@pytest.mark.slow
 def test_kerb_height_edges_are_left_out(drive):
     """Lidar depth edges within GROUND_EDGE_M of the ground plane (kerbs, the feet of the garage's pillars and boxes
     here) never reach the score; the rotations are found as before."""
@@ -891,6 +908,7 @@ def test_a_nuscenes_folder_is_read(tmp_path):
     assert any('nuScenes' in n for n in res.notes)
 
 
+@pytest.mark.slow
 def test_a_dataset_written_by_core_dataset(tmp_path):
     """End to end with the synthetic dataset module (nuScenes folder and ROS 2 bag of the same drive)."""
     DS = pytest.importorskip('vantage.core.dataset', reason='core/dataset.py is not there')
@@ -936,6 +954,8 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_opens_runs_shows_exports_applies_and_undoes(app, win, drive, tmp_path):
     from vantage.ui.workspaces.drivelog_ws import DriveLogPage
     p, _ = make_project()
@@ -1009,6 +1029,8 @@ def test_page_opens_runs_shows_exports_applies_and_undoes(app, win, drive, tmp_p
     assert pg.result is None and pg.streams.rowCount() == 0
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_shows_a_frozen_camera_and_its_threshold_is_undoable(app, win, frozen):
     """The frozen drive on the page: F's run on the timeline (amber, from the held frame to its last repeat, with its
     times in the row's tip), its fault among the findings, the frozen frames on the drops tile; the freeze threshold

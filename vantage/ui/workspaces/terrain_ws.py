@@ -3,26 +3,30 @@ road) and what it changes against flat ground; how braking, accelerating and cor
 
 The coverage analysis (heat maps, metrics, Issues) uses the road as soon as it has a primitive and is switched on; the
 plan and 3D views draw it. This page runs the study (core.terrain.run: the road ahead and behind, the bumps' and
-kerbs' first-seen distances, clearance, the body motion cases with their ground figures) as a main-window job with
-Cancel, and again by itself after edits while it shows and a run is quick. The motion sliders update their read-out
-live (statics only) and are saved when let go."""
+kerbs' first-seen distances, clearance, the body motion cases with their ground figures) as a job of the window's
+JobManager (ui.jobs) with Cancel, and again by itself after edits while it shows and a run is quick; a result for a
+project since replaced is dropped. The motion sliders update their read-out live (statics only) and are saved when
+let go.
+
+The road's settings are an edit of the whole 'analysis' section, not of a study's own: the coverage engine reads the
+road, so the coverage analysis must run again after them."""
 from __future__ import annotations
 
 import json
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QProgressBar, QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
-                             QVBoxLayout, QWidget)
+                             QProgressBar, QScrollArea, QSizePolicy, QSlider, QSplitter, QTableWidget,
+                             QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import suspension as SU
 from ...core import terrain as TR
 from ..charts import ChartBase
+from ..jobs import JobManager
+from ..pagebase import Section as S, scrolling
 from ..planview import PlanView
 from ..theme import THEME, STATUS, mono, sans
 from ..widgets import (fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label,
@@ -50,12 +54,6 @@ DYN_FIELDS = (
 )
 PRESETS = (('Hard braking', -0.8, 0.0), ('Accelerate', 0.3, 0.0), ('Corner left', 0.0, 0.5),
            ('Corner right', 0.0, -0.5))
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
 
 
 def controller(ctx) -> 'TerrainController':
@@ -91,15 +89,15 @@ class TerrainController(QObject):
         self.status = ''
         self.active = False
         self._gen = 0
-        self._for = None
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.progress.emit(f) if g == self._gen else None)
+        self._for = None                   # inputs_key of the project the result was worked out for
+        self._job = None
+        self.quiet = False                 # the run in progress was started by the page itself, not by Run
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(getattr(ctx, 'store', None), self)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(300)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
+        self.timer.timeout.connect(self._auto_run)
         ctx.store.changed.connect(self._on_edit)
         ctx.store.project_replaced.connect(self._reset)
 
@@ -115,7 +113,8 @@ class TerrainController(QObject):
 
         def fn(p):
             p.analysis.terrain = new
-        self.ctx.store.edit('analysis', fn, f'Road and body motion · {text}')
+        # the whole analysis section, not edit_study: the coverage engine reads the road (core.analysis.Engine)
+        self.ctx.store.edit(S.ANALYSIS, fn, f'Road and body motion · {text}')
         return True
 
     def set_enabled(self, on: bool) -> bool:
@@ -171,10 +170,13 @@ class TerrainController(QObject):
         if self.active and self._quick() and not self.busy:
             self.timer.start()
 
+    def _auto_run(self):
+        self.run(quiet=True)
+
     def _on_edit(self, *_):
         if not (self.active or self.result is not None):
             return
-        if self._for is None or inputs_key(self.ctx.store.project) != self._for[1]:
+        if self._for is None or inputs_key(self.ctx.store.project) != self._for:
             self._mark_stale()
 
     def set_active(self, on: bool):
@@ -182,8 +184,14 @@ class TerrainController(QObject):
         if on and (self.result is None or self.stale) and self._quick():
             self.timer.start()
 
+    def _drop_job(self):
+        if self._job is not None:
+            self.jobs.forget(self._job)
+            self._job = None
+
     def _reset(self, *_):
         self._gen += 1
+        self._drop_job()                    # (the manager drops a job of the project that has gone anyway)
         self.result, self._for, self.stale, self.busy, self.status = None, None, False, False, ''
         self.changed.emit()
         if self.active:
@@ -191,62 +199,69 @@ class TerrainController(QObject):
 
     # ---- run
     def run(self, quiet=False) -> bool:
+        """The study for the project as it is, as a job of this project. quiet: started by the page itself after an
+        edit (listed in the job bar only once it lasts); a run the user starts supersedes it, and waits for one the
+        user started before (False: cancel that first)."""
         ctx = self.ctx
         p = ctx.store.project
         win = ctx.window
         if p.vehicle.mesh is None or getattr(p.vehicle.mesh, 'n_tris', 0) == 0:
-            if not (win is not None and JOB in win._jobs):
+            if not (self.busy and not self.quiet):
                 self._gen += 1
+                self._drop_job()
                 self.busy = False
             self.result, self._for, self.stale, self.status = None, None, False, EMPTY
             self.changed.emit()
             return False
         if self.busy:
-            if quiet or (win is not None and JOB in win._jobs):
+            if quiet or not self.quiet:
                 return False
-            self._gen += 1
+            self._gen += 1                  # the user's run takes over from the page's own
+            self._drop_job()
         project = p.snapshot()
         eng = win._shared_engine() if win is not None else ctx.analysis.engine.share()
         self._gen += 1
         gen = self._gen
-        self.busy = True
-        self.status = 'Studying the road and the body motion…'
-        key = (p, inputs_key(p))
+        key = inputs_key(p)
+        ctl = self
 
         def work(progress, cancel):
-            return key, TR.run(project, eng, progress=progress, cancel=cancel)
-        if not quiet and win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Road and body motion', work, lambda out: self._done(gen, out),
-                             lambda m: self._failed(gen, m))
-            self.changed.emit()
-            return ok
-        self.changed.emit()
+            return TR.run(project, eng, progress=progress, cancel=lambda: cancel() or gen != ctl._gen)
 
-        def thread():
-            try:
-                out = work(lambda f, *_: self.sig.progress.emit(gen, f), lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except RuntimeError:            # the window closed while computing
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
+        def done(res):
+            ctl._done(gen, key, res)
+
+        def failed(msg):
+            ctl._failed(gen, msg)
+
+        def moved(frac, text=''):
+            if gen == ctl._gen:
+                ctl.progress.emit(frac)
+        self._job = self.jobs.start('Road and body motion', work, done, failed, kind=JOB, owner=self,
+                                    on_progress=moved, bound=True, quiet=quiet)
+        if self._job is None:               # the window is closing
+            return False
+        self.busy, self.quiet = True, bool(quiet)
+        self.status = 'Studying the road and the body motion…'
+        self.changed.emit()
         return True
 
-    def _done(self, gen, out):
+    def cancel(self) -> bool:
+        """Ask the run in progress to stop; the page says Cancelled when its work has looked."""
+        if not self.busy or self._job is None:
+            return False
+        return self.jobs.cancel(self._job)
+
+    def _done(self, gen, key, res):
         if gen != self._gen:
             return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status = 'Cancelled' if res is None else ''
+        self.busy, self._job = False, None
+        if res is None:
+            self.status = 'Cancelled'
             self.changed.emit()
             return
         self.result, self._for = res, key
-        self.stale = key[1] != inputs_key(self.ctx.store.project)
+        self.stale = key != inputs_key(self.ctx.store.project)
         bad = sum(f['severity'] in TR.ISSUE_SEVERITIES for f in res.findings)
         road = f'{len(res.features)} road primitive{"s" * (len(res.features) != 1)}' if res.road else 'flat ground'
         self.status = (f'{res.variant}: {road} · {len(res.motion["cases"])} motion cases · '
@@ -259,8 +274,8 @@ class TerrainController(QObject):
     def _failed(self, gen, msg):
         if gen != self._gen:
             return
-        self.busy = False
-        self.status = 'Failed: ' + msg.splitlines()[0]
+        self.busy, self._job = False, None
+        self.status = 'Failed: ' + (msg.splitlines()[0] if msg else 'unknown error')
         self.changed.emit()
 
 
@@ -513,16 +528,19 @@ def _m(v, nd=1):
 
 # =========================================================================== the page
 class TerrainPage(QWidget):
+    honest_size = True                  # the main window leaves the size policy alone: the panes scroll
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self.ctl = controller(ctx)
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.rows: list[FeatureRow] = []
         self.findings: list[StatusLine] = []
         self._shown = None
         self._syncing = False
-        self._dirty = True
+        self._seen = None                  # the store's design key the fields were last set from
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -555,7 +573,10 @@ class TerrainPage(QWidget):
         cl.addWidget(self.chart, 1)
         centre.addWidget(cw)
         centre.setSizes([560, 300])
-        split.addWidget(centre)
+        # honest minimum heights: in a low window the pane scrolls; squeezed, the wrapped texts ran into each other
+        pw.setMinimumHeight(280)
+        cw.setMinimumHeight(200)
+        split.addWidget(scrolling(centre))              # a small window scrolls the panes, never squeezes them
         # ---------------- right: tiles, tables, findings
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
@@ -618,23 +639,39 @@ class TerrainPage(QWidget):
         self.find_lay.setContentsMargins(0, 0, 0, 0)
         self.find_lay.setSpacing(4)
         self.find_lay.addStretch(1)
+        # the assumptions scroll with the findings: squeezed under them in a low window, their wrapped text was cut
+        # off top and bottom and ran into the last finding
+        self.assume = label(TR.ASSUMPTIONS, muted=True, small=True, wrap=True)
+        fbody = QWidget()
+        fb = QVBoxLayout(fbody)
+        fb.setContentsMargins(0, 0, 0, 0)
+        fb.setSpacing(8)
+        fb.addWidget(self.find_host, 1)
+        fb.addWidget(self.assume)
         sc = QScrollArea()
         sc.setWidgetResizable(True)
-        sc.setWidget(self.find_host)
+        sc.setWidget(fbody)
         fl.addWidget(sc, 1)
-        self.assume = label(TR.ASSUMPTIONS, muted=True, small=True, wrap=True)
-        fl.addWidget(self.assume)
         right.addWidget(fw)
         right.setSizes([560, 300])
-        split.addWidget(right)
+        tw.setMinimumHeight(340)
+        fw.setMinimumHeight(240)
+        split.addWidget(scrolling(right))
         split.setSizes([360, 640, 640])
         lay.addWidget(split)
         self.ctl.changed.connect(self.refresh)
+        self.ctl.progress.connect(self._progress)
         ctx.store.changed.connect(self._on_store)
         ctx.store.project_replaced.connect(self._on_store)
         THEME.changed.connect(self._retheme)          # a bound slot: disconnected when the page goes
-        self._sync_fields()
+        self._sync()
         self.refresh()
+
+    def sizeHint(self):
+        return QSize(960, 600)          # modest: the window's layout must not follow the widest hidden page
+
+    def _progress(self, frac):
+        self.bar.setValue(int(frac * 1000))
 
     def _retheme(self, *_):
         self._shown = None
@@ -782,7 +819,6 @@ class TerrainPage(QWidget):
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
         self.bar.hide()
-        self.ctl.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
         ll.addWidget(self.bar)
         bl = QHBoxLayout()
         bl.addStretch(1)
@@ -895,36 +931,35 @@ class TerrainPage(QWidget):
         self._preview()
 
     # ------------------------------------------------------------------ state
+    def _sync(self):
+        """The fields from the project as it is now (remembered by the store's design key: a hidden page follows
+        when it shows)."""
+        self._seen = self.ctx.store.design_key(None)
+        self._sync_fields()
+
     def _on_store(self, *_):
         if self.isVisible():
-            self._sync_fields()
-        else:
-            self._dirty = True
+            self._sync()
 
     def showEvent(self, e):
         super().showEvent(e)
-        if self._dirty:
-            self._dirty = False
-            self._sync_fields()
-        self.ctl.set_active(True)
+        self.activate()
 
     def hideEvent(self, e):
         super().hideEvent(e)
         self.ctl.set_active(False)
 
     def activate(self):
-        if self._dirty:
-            self._dirty = False
-            self._sync_fields()
+        if self._seen != self.ctx.store.design_key(None):
+            self._sync()
         self.ctl.set_active(True)
 
     def refresh(self):
         ctl = self.ctl
         res = ctl.result
-        win = self.ctx.window
         p = self.ctx.store.project
         empty = p.vehicle.mesh is None
-        self.b_run.setEnabled(not empty and not (ctl.busy and win is not None and JOB in win._jobs))
+        self.b_run.setEnabled(not empty and not (ctl.busy and not ctl.quiet))     # a run of the user's is going
         self.bar.setVisible(ctl.busy)
         self.b_export.setEnabled(res is not None)
         self.status.setText((EMPTY if empty else ctl.status) +

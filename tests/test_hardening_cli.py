@@ -43,6 +43,7 @@ def test_a_modifier_alone_is_refused_not_the_window_opened(argv):
     assert 'goes with' in str(e.value) or 'needs' in str(e.value) or 'checks the predictions' in str(e.value)
 
 
+@pytest.mark.release
 def test_the_docs_list_every_format_the_default_export_leaves_out():
     text = open(os.path.join(ROOT, 'docs', 'command-line.md'), encoding='utf-8').read()
     missing = [f.id for f in ex.FORMATS if not f.default and f'`{f.id}`' not in text]

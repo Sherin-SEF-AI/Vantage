@@ -6,23 +6,21 @@ real captures; and the camera–lidar fusion density (lidar points per object an
 the background (a second or two) and again by itself after edits while the page shows; the Monte Carlo on demand."""
 from __future__ import annotations
 
-import json
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import (QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-                             QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
-                             QTabWidget, QToolTip, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton,
+                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolTip,
+                             QVBoxLayout, QWidget)
 
 from ...core import observability as OB
 from ...core import sensor_coverage as SC
 from ...core.mathutil import parse_number
+from ..pagebase import PageBase, Section as S, study
 from ..theme import SEQ, STATUS, THEME, mono, sans
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, StatusLine, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, StatusLine, ToggleSwitch, button, label
 from .recording_ws import Tile
 
 JOB = 'observability'
@@ -422,45 +420,43 @@ class _SuggRow(QWidget):
         QWidget.leaveEvent(self, e)
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    mc_failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
-
-
 # ============================================================================ the page
-class ObservabilityPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: OB.ObservabilityResult | None = None
-        self.busy = False
+class ObservabilityPage(PageBase):
+    title = 'Calibration observability'
+    subtitle = 'boards, lidars, radars'
+    blurb = ('How firmly the planned calibration pins each sensor\'s pose, from the Fisher information of what the '
+             'detectors will measure: the boards\' corners through each lens, the lidar\'s points on the '
+             'lidar–camera boards, the radars\' ranges and azimuths to the reflectors. Predictions, not '
+             'measurements: Verify checks them against simulated solves.')
+    # what core.observability.run reads: the cameras, lidars and radars, the boards and their settings, the lenses,
+    # the rig parts and the body in the way, and the studies it builds on
+    depends = {S.VARIANT, S.TARGETS, S.LIBRARY, S.RIG, S.VEHICLE, study('lidar_calib'), study('sensor_coverage'),
+               study('perception'), study('housings')}
+    study_id = 'observability'
+    job_kind = JOB
+    run_tip = 'Compute the study now'
+    export_tip = 'Every figure as JSON and CSV, the plan and the fusion maps as PNG'
+    export_caption = 'Export the calibration observability into'
+    exported_text = 'Exported the calibration observability to {folder}'
+    side_min_width = 330
+    split_sizes = (340, 640, 700)
+
+    def init_state(self):
         self.mc_busy = False
-        self.status_text = ''
         self.sel = ''                   # the camera picked
-        self._gen = 0
         self._mc_gen = 0
-        self._for = None                # inputs key of the result
-        self._dirty = True
-        self._shown = None
-        self._syncing = False
+        self._drawn = None              # the result the tables show
         self._sugg_buttons = []
-        self.sig = _Sig()
-        self.sig.done.connect(self._on_thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.mc_failed.connect(self._mc_failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(400)
-        self.timer.timeout.connect(lambda: self.run(quiet=True))
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
+        self._why = []
+        self.fields, self.toggles, self.tiles = {}, {}, {}
+        self.findings: list[StatusLine] = []
+
+    @property
+    def auto(self) -> bool:
+        """Runs again by itself only while a run is quick (the base asks this where other pages have a constant)."""
+        return self._quick()
+
+    def build_main(self):
         # ---------------- centre: the plan and the fusion maps
         self.view_tabs = QTabWidget()
         self.plan = ObsPlan()
@@ -482,7 +478,6 @@ class ObservabilityPage(QWidget):
                                     ('Enough', 'Share of the bearings with the points a detector needs')))
         fl.addWidget(self.fusion_table, 2)
         self.view_tabs.addTab(fw, 'Fusion')
-        split.addWidget(self.view_tabs)
         # ---------------- right: tiles, cameras, the picked camera, the rest
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
@@ -493,7 +488,6 @@ class ObservabilityPage(QWidget):
         tl.setSpacing(6)
         tiles = QHBoxLayout()
         tiles.setSpacing(8)
-        self.tiles = {}
         for key, caption, tip in (
                 ('cams', 'Cameras', 'Cameras whose every axis meets the requirement (1σ), and the camera pairs a '
                                     'shared board ties'),
@@ -507,6 +501,7 @@ class ObservabilityPage(QWidget):
         tl.addWidget(label('Cameras · 1σ of the pose the planned boards give', bold=True))
         self.cams = _table(CAM_COLS, select=True, stretch=1)
         self.cams.itemSelectionChanged.connect(self._row_picked)
+        self.cams.setMinimumHeight(ROW_H * 5)      # a small window scrolls the pane, the table keeps a few rows
         tl.addWidget(self.cams, 1)
         right.addWidget(top)
         det = QWidget()
@@ -534,9 +529,9 @@ class ObservabilityPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setWidget(self.why_host)
         dl.addWidget(sc, 1)
-        self._why = []
         right.addWidget(det)
         self.tabs = QTabWidget()
+        self.tabs.setMinimumHeight(ROW_H * 6)
         self.pairs = _table(REL_COLS)
         self.tabs.addTab(self.pairs, 'Pairs')
         self.lidars = _table(LIDAR_COLS, stretch=0)
@@ -564,38 +559,17 @@ class ObservabilityPage(QWidget):
         sc2.setWidgetResizable(True)
         sc2.setWidget(self.find_host)
         f2.addWidget(sc2)
-        self.findings: list[StatusLine] = []
         self.tabs.addTab(fw2, 'Findings')
         right.addWidget(self.tabs)
         right.setSizes([330, 300, 260])
-        split.addWidget(right)
-        split.setSizes([330, 640, 700])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        return [self.view_tabs, right]
 
     # ------------------------------------------------------------------ settings panel
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Calibration observability'))
-        top.addStretch(1)
-        top.addWidget(label('boards, lidars, radars', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('How firmly the planned calibration pins each sensor\'s pose, from the Fisher information '
-                           'of what the detectors will measure: the boards\' corners through each lens, the lidar\'s '
-                           'points on the lidar–camera boards, the radars\' ranges and azimuths to the reflectors. '
-                           'Predictions, not measurements: Verify checks them against simulated solves.',
-                           muted=True, small=True, wrap=True))
-        self.fields = {}
         self.toggles = {}
         for key, text, tip in TOGGLES:
             t = ToggleSwitch(text)
@@ -639,41 +613,17 @@ class ObservabilityPage(QWidget):
         ll.addWidget(label('Assumptions', bold=True))
         self.assumptions = label(OB.ASSUMPTIONS, muted=True, small=True, wrap=True)
         ll.addWidget(self.assumptions)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
-        self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default settings (keeps the reflectors)')
-        self.b_defaults.clicked.connect(self._defaults)
-        bl.addWidget(self.b_defaults)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'Every figure as JSON and CSV, the plan and the fusion maps '
-                                                           'as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        ll.addLayout(bl)
-        bl2 = QHBoxLayout()
-        bl2.addStretch(1)
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         self.b_verify = button('Verify', None, None, 'Monte Carlo: simulated captures solved by the installation '
                                                      'check\'s joint solve, the lidar–camera calibration\'s solve and '
                                                      'a radar solve, against the predicted 1σ (a few minutes)')
-        self.b_verify.clicked.connect(lambda: self.verify())
-        self.b_run = button('Run', 'primary')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl2.addWidget(self.b_verify)
-        bl2.addWidget(self.b_run)
-        ll.addLayout(bl2)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(310)
-        return sc
+        self.b_verify.clicked.connect(self._verify_clicked)
+        row.addWidget(self.b_verify)
+        self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default settings (keeps the reflectors)')
+        self.b_defaults.clicked.connect(self._defaults)
+        row.addWidget(self.b_defaults)
 
     def _reflectors(self, ll):
         ll.addWidget(label('Corner reflectors (vehicle frame; RCS of a trihedral at 77 GHz)', muted=True, small=True,
@@ -712,11 +662,7 @@ class ObservabilityPage(QWidget):
         if new == self.settings.to_dict():
             self._sync_fields()                # a clamped value: show what is stored
             return False
-
-        def fn(p):
-            p.analysis.observability = new
-        self.ctx.store.edit('analysis', fn, f'Calibration observability · {text}')
-        return True
+        return self.edit_settings(new, f'Calibration observability · {text}')
 
     def _set(self, text, **kw):
         st = self.settings
@@ -724,7 +670,7 @@ class ObservabilityPage(QWidget):
             setattr(st, k, v)
         return self._store(st, text)
 
-    def _defaults(self):
+    def _defaults(self, *_):
         refl = self.settings.reflectors
         st = OB.ObservabilitySettings(reflectors=refl)
         self._store(st, 'defaults')
@@ -785,7 +731,7 @@ class ObservabilityPage(QWidget):
     def _sync_fields(self):
         st = self.settings
         d = st.to_dict()
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for k, f in self.fields.items():
                 f.set_value(float(d[k]))
@@ -815,192 +761,94 @@ class ObservabilityPage(QWidget):
                         it.setText(text)
             self.b_del_refl.setEnabled(bool(st.reflectors))
         finally:
-            self._syncing = False
+            self._syncing = was
+
+
+    def sync_settings(self):
+        self._sync_fields()
 
     # ------------------------------------------------------------------ state
-    def _inputs_key(self, p=None):
-        p = p or self.ctx.store.project
-        m = p.vehicle.mesh
-        a = p.analysis
-        return json.dumps({'v': p.variant.to_dict(), 't': [t.to_dict() for t in p.targets],
-                           'ts': p.target_settings.to_dict(), 'o': a.observability, 'lc': a.lidar_calib,
-                           'sc': a.sensor_coverage, 'pr': a.perception, 'h': a.housings, 'lib': p.section('library'),
-                           'rig': [r.to_dict() for r in p.rig], 'mesh': [id(m), getattr(m, 'n_tris', 0)]},
-                          sort_keys=True, default=str)
-
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for[1] != self._inputs_key()
-
     def _quick(self):
         return self.result is None or self.result.metrics.get('seconds', 99) < AUTO_MAX_S
 
-    def _on_change(self, *_):
-        if not self.isVisible():
-            self._dirty = True
-            return
-        self._sync_fields()
-        if self.stale and self._quick() and not self.busy:
-            self.timer.start()
-        self.refresh()
-
-    def _on_replaced(self, *_):
-        self._gen += 1                          # a run still going is for the old project
-        self._mc_gen += 1
-        self.result, self._for, self.busy, self.mc_busy = None, None, False, False
-        self.status_text = ''
+    def _project_replaced(self, *_):
+        self._mc_gen += 1                       # a check still going is of the old project
+        self.mc_busy = False
         self.sel = ''
-        self._shown = False
-        self._sync_fields()
-        self.refresh()
-        if self.isVisible():
-            self.timer.start()
+        self._drawn = False
+        super()._project_replaced(*_)
 
-    def _retheme(self, *_):
-        self._shown = False
-        self._sync_fields()
-        self.refresh()
+    def _theme_changed(self, *_):
+        if self._shut:
+            return
+        self._drawn = False
+        self._sync()
+        super()._theme_changed(*_)
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.activate()
-
-    def activate(self):
-        if self._dirty:
-            self._dirty = False
-            self._sync_fields()
-        if (self.result is None or self.stale) and self._quick() and not self.busy:
-            self.timer.start()
-        self.refresh()
+    def shutdown(self):
+        self._mc_gen += 1
+        job = self.jobs.by_kind(JOB_MC)
+        if job is not None and job.owner is self:
+            self.jobs.forget(job)
+        super().shutdown()
 
     # ------------------------------------------------------------------ run
-    def _engine(self):
-        win = self.ctx.window
-        return win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else \
-            self.ctx.analysis.engine.share()
+    def running_text(self, snapshot):
+        return 'Computing…'
 
-    def run(self, quiet=False) -> bool:
-        win = self.ctx.window
-        if self.busy:
-            if quiet or (win is not None and JOB in getattr(win, '_jobs', {})):
-                return False
-        p = self.ctx.store.project
-        project = p.snapshot()
-        eng = self._engine()
-        self._gen += 1
-        gen = self._gen
-        key = (p, self._inputs_key(p))
-        self.busy = True
-        self.status_text = 'Computing…'
+    def compute(self, snapshot, engine, progress, cancel):
+        return OB.run(snapshot, engine, OB.settings_of(snapshot), progress=progress, cancel=cancel)
 
-        def work(progress, cancel):
-            return key, OB.run(project, eng, OB.settings_of(project), progress=progress, cancel=cancel)
-        if not quiet and win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Calibration observability', work, lambda out: self._done(gen, out),
-                             lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.status_text = ''
-            self.refresh()
-            return ok
-        self.bar.setValue(0)
-
-        def thread():
-            try:
-                out = work(lambda f, *_: self.sig.progress.emit(gen, f), lambda: gen != self._gen)
-                self.sig.done.emit(gen, ('run', out))
-            except RuntimeError:                # the page closed while computing
-                pass
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        self.refresh()
-        return True
-
-    def _on_thread_done(self, gen, payload):
-        what, out = payload
-        if what == 'run':
-            self._done(gen, out)
-        else:
-            self._mc_done(gen, out)
-
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._for = res, key
+    def describe(self, res):
         m = res.metrics
-        self.status_text = (f'{m["good"]} of {m["cameras"]} cameras within the requirement · {m["observations"]} '
-                            f'board views · {m["pairs"]} pairs · {m["lidar_pairs"]} lidar–camera · '
-                            f'{m["seconds"]:.1f} s')
-        if self.sel not in {c['uid'] for c in res.cameras}:
-            worst = max(res.cameras, key=lambda c: c['ratio'] if math.isfinite(c['ratio']) else 1e18, default=None)
-            self.sel = worst['uid'] if worst else ''
-        self._shown = None
-        self.refresh()
-        if self.stale and self.isVisible() and self._quick():
-            self.timer.start()
+        return (f'{m["good"]} of {m["cameras"]} cameras within the requirement · {m["observations"]} board views · '
+                f'{m["pairs"]} pairs · {m["lidar_pairs"]} lidar–camera · {m["seconds"]:.1f} s')
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
-
-    def _mc_failed(self, gen, msg):
-        if gen != self._mc_gen:
-            return
-        self.mc_busy = False
-        self.status_text = 'Monte Carlo failed: ' + msg.splitlines()[0]
-        self.refresh()
+    def _verify_clicked(self, *_):
+        self.verify()
 
     def verify(self, trials=None) -> bool:
-        """The Monte Carlo check of the current result (a background job)."""
+        """The Monte Carlo check of the current result (a background job of the project open now)."""
         res = self.result
-        win = self.ctx.window
-        if res is None or self.mc_busy or self.busy:
+        if res is None or self.mc_busy or self.busy or self._shut:
             return False
         self._mc_gen += 1
         gen = self._mc_gen
-        self.mc_busy = True
         n = int(trials or res.settings.mc_trials)
+        page = self
 
         def work(progress, cancel):
-            return res, OB.monte_carlo(res, trials=n, progress=progress, cancel=cancel)
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB_MC, 'Calibration observability · Monte Carlo', work,
-                             lambda out: self._mc_done(gen, out), lambda m: self._mc_failed(gen, m))
-            if not ok:
-                self.mc_busy = False
-            self.refresh()
-            return ok
+            return res, OB.monte_carlo(res, trials=n, progress=progress, cancel=lambda: cancel() or gen != page._mc_gen)
 
-        def thread():
-            try:
-                out = work(lambda f, *_: self.sig.progress.emit(self._gen, f), lambda: gen != self._mc_gen)
-                self.sig.done.emit(gen, ('mc', out))
-            except RuntimeError:
-                pass
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.mc_failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        self.refresh()
-        return True
+        def done(out):
+            page._mc_done(gen, out)
+
+        def failed(msg):
+            page._mc_failed(gen, msg)
+
+        def moved(frac, text=''):
+            if gen == page._mc_gen and not page._gone():
+                page.progress_bar.setValue(int(frac * 1000))
+        title = 'Calibration observability · Monte Carlo'
+        win = self.ctx.window
+        if win is not None and hasattr(win, 'run_job'):
+            ok = win.run_job(JOB_MC, title, work, done, failed, on_progress=moved, bound=True, owner=self)
+        else:
+            ok = self.jobs.start(title, work, done, failed, kind=JOB_MC, owner=self, on_progress=moved,
+                                 exclusive=True) is not None
+        self.mc_busy = bool(ok)
+        self.refresh_status()
+        return bool(ok)
+
+    def _mc_failed(self, gen, msg):
+        if gen != self._mc_gen or self._gone():
+            return
+        self.mc_busy = False
+        self.status_text = 'Monte Carlo failed: ' + msg.splitlines()[0]
+        self.refresh_status()
 
     def _mc_done(self, gen, out):
-        if gen != self._mc_gen:
+        if gen != self._mc_gen or self._gone():
             return
         self.mc_busy = False
         res, mc = out if out is not None else (None, None)
@@ -1012,37 +860,34 @@ class ObservabilityPage(QWidget):
                                f' ({mc["trials"]} trials, {mc["seconds"]:.0f} s)'
             self.ctx.msg(self.status_text, 5000)
             self.tabs.setCurrentIndex(3)
-        self._shown = None
+        self._drawn = None
         self.refresh()
 
-    def cancel(self):
-        win = self.ctx.window
-        for job in (JOB, JOB_MC):
-            j = getattr(win, '_jobs', {}).get(job) if win is not None else None
-            if j is not None:
-                j['cancel'].set()
-        if win is None or not hasattr(win, 'run_job'):
-            self._gen += 1
-            self._mc_gen += 1
-            self.busy = self.mc_busy = False
-            self.status_text = 'Cancelled'
-            self.refresh()
+    def cancel(self) -> bool:
+        """Stop the study's run and the Monte Carlo check, whichever is going."""
+        did = super().cancel()
+        job = self.jobs.by_kind(JOB_MC)
+        if job is not None and job.owner is self:
+            did = self.jobs.cancel(job) or did
+        return did
 
     # ------------------------------------------------------------------ show
-    def refresh(self):
-        win = self.ctx.window
-        p = self.ctx.store.project
-        running = self.busy
-        self.b_run.setEnabled(not running)
-        self.b_verify.setEnabled(self.result is not None and not running and not self.mc_busy)
-        self.b_export.setEnabled(self.result is not None)
-        self.bar.setVisible((running or self.mc_busy) and (win is None or not hasattr(win, 'run_job')))
-        text = self.status_text or ('Ready: Run computes the study.' if p.targets else EMPTY)
-        self.status.setText(text + (' · stale: the design or the settings changed since' if self.stale else ''))
-        res = self.result
-        if res is self._shown:
+    def refresh_status(self):
+        super().refresh_status()
+        if not self.status_text:
+            self.status.setText('Ready: Run computes the study.' if self.ctx.store.project.targets else EMPTY)
+        self.b_run.setEnabled(not self.busy)
+        self.b_verify.setEnabled(self.result is not None and not self.busy and not self.mc_busy)
+        self.b_cancel.setVisible(self.busy or self.mc_busy)
+
+    def show_result(self, res):
+        if res is self._drawn:
             return
-        self._shown = res
+        self._drawn = res
+        p = self.ctx.store.project
+        if res is not None and self.sel not in {c['uid'] for c in res.cameras}:
+            worst = max(res.cameras, key=lambda c: c['ratio'] if math.isfinite(c['ratio']) else 1e18, default=None)
+            self.sel = worst['uid'] if worst else ''
         self.plan.message = EMPTY if not p.targets else 'Run the calibration observability'
         self.plan.set_data(res, p, self.sel)
         self.fusion_maps.set_fusion(res.fusion if res is not None else None)
@@ -1356,20 +1201,11 @@ class ObservabilityPage(QWidget):
             w = StatusLine(f['severity'], f['message'])
             self.find_lay.insertWidget(self.find_lay.count() - 1, w)
             self.findings.append(w)
-
     # ------------------------------------------------------------------ export
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the calibration observability into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(OB.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the calibration observability to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(OB.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
+
 
     def summary(self) -> dict | None:
         return OB.summary(self.result) if self.result is not None else None

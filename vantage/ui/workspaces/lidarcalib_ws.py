@@ -2,24 +2,23 @@
 a checkerboard held up at several poses both see, against the plan. Plan the board poses, capture them synthetically
 (with an injected mounting error to see what the solve recovers) or load a folder of real image + point-cloud pairs,
 solve, check the overlay of the lidar's points on the image, and apply the measured pose to the variant or as a new
-variant. The capture and the solve run as a background job."""
+variant. The capture and the solve run as a background job (ui.pagebase.PageBase: the shell, the run, Cancel, the
+out-of-date badge, the export); the pose plan is a second, quiet job of the window's job manager."""
 from __future__ import annotations
 
 import json
 import math
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                             QWidget)
+                             QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import lidar_calib as LC
 from ..lidarcalibview import OverlayView, PlanView
+from ..pagebase import PageBase, Section as S
 from ..theme import THEME, STATUS, mono
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, label
 from .recording_ws import Tile
 
 JOB = 'lidar_calib'
@@ -60,13 +59,6 @@ POSE_COLS = (('Pose', 'The capture'), ('Status', 'Whether the board was found by
              ('Edge mm', 'RMS by which the board\'s edge brackets break the camera-measured outline'))
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-    planned = pyqtSignal(int, object)
-
-
 def inputs_key(project) -> str:
     """Everything a calibration reads, as text: a result made from other inputs is stale."""
     lib = project.section('library')
@@ -92,61 +84,49 @@ def _f(v, nd=1, signed=False):
     return (f'{v:+.{nd}f}' if signed else f'{v:.{nd}f}').replace('-', '−')
 
 
-class LidarCalibPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: LC.LidarCalibResult | None = None
-        self._for = None                    # (project, inputs key) of the result
-        self.busy = False
-        self.status_text = ''
+class LidarCalibPage(PageBase):
+    title = 'Lidar–camera calibration'
+    subtitle = 'a board both sensors see'
+    blurb = ('Where the lidar sits relative to the camera, and so in the vehicle, measured from a checkerboard held '
+             'up at several poses: the camera finds its corners, the lidar its plane, its edge and its squares. '
+             'Compared with the plan.')
+    # the pair's poses and models, the body the lidar and the camera look past; the settings are added by the base
+    depends = {S.VARIANT, S.LIBRARY, S.VEHICLE}
+    study_id = 'lidar_calib'
+    auto = False                            # a capture and a solve: only from its button
+    job_title = 'Lidar–camera calibration'
+    job_kind = JOB
+    run_text = 'Capture and solve'
+    run_tip = 'Capture the planned poses (or read the folder) and solve the lidar\'s pose relative to the camera'
+    export_tip = ('The calibration as JSON (both directions, 1σ, Δ against the plan, every pose) and an overlay PNG '
+                  'per pose')
+    export_caption = 'Export the lidar–camera calibration into'
+    exported_text = 'Exported the lidar–camera calibration to {folder}'
+    stale_suffix = 'stale: the design or the settings changed since'
+    side_min_width = 320
+    split_sizes = (340, 760, 560)
+
+    def init_state(self):
         self.plan = None                    # {'cam', 'lidar', 'poses', 'notes', 'predicted', 'pairs', 'error'}
-        self._gen = 0
         self._plan_gen = 0
-        self._dirty = True
-        self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f, t: self._progress(f, t) if g == self._gen else None)
-        self.sig.planned.connect(self._planned)
+        self._plan_job = None
+        self._plan_for = None               # the key() the plan (held or being made) is of
+        self._run_poses = None              # the planned poses the run in progress captures (None: it plans itself)
+        self.fields = {}
+        self.findings: list[StatusLine] = []
         self._plan_timer = QTimer(self)
         self._plan_timer.setSingleShot(True)
         self._plan_timer.setInterval(250)
         self._plan_timer.timeout.connect(self._start_plan)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._centre())
-        split.addWidget(self._right())
-        split.setSizes([340, 760, 560])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self.listen(self.jobs.finished, self._job_ended)
 
     # ================================================================== panels
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
         w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Lidar–camera calibration'))
-        top.addStretch(1)
-        top.addWidget(label('a board both sensors see', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Where the lidar sits relative to the camera, and so in the vehicle, measured from a '
-                           'checkerboard held up at several poses: the camera finds its corners, the lidar its plane, '
-                           'its edge and its squares. Compared with the plan.', muted=True, small=True, wrap=True))
-        ll.addSpacing(4)
         ll.addWidget(label('Pair', bold=True))
         g = QGridLayout()
         g.setVerticalSpacing(2)
@@ -161,7 +141,6 @@ class LidarCalibPage(QWidget):
             g.addWidget(box, i, 1)
             box.activated.connect(lambda _=0, b=box: self._pair_chosen(b))
         ll.addLayout(g)
-        self.fields = {}
         group, grid = None, None
         for grp, key, text, unit, dec, step, tip in FIELDS:
             if grp != group:
@@ -230,31 +209,15 @@ class LidarCalibPage(QWidget):
             grid.addWidget(f, i, 1)
             self.fields[key] = f
         ll.addLayout(grid)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         self.b_defaults = button('Defaults', 'ghost', None, 'Back to the default calibration settings')
         self.b_defaults.clicked.connect(self._defaults)
-        bl.addWidget(self.b_defaults)
-        bl.addStretch(1)
-        self.b_run = button('Capture and solve', 'primary', None, 'Capture the planned poses (or read the folder) and '
-                                                                  'solve the lidar\'s pose relative to the camera')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(320)
-        return sc
+        row.addWidget(self.b_defaults)
 
+    def build_main(self):
+        return [self._centre(), self._right()]
     def _centre(self):
         w = QWidget()
         w.setObjectName('panel')
@@ -284,6 +247,8 @@ class LidarCalibPage(QWidget):
         self.plan_view = PlanView()
         self.plan_view.picked.connect(self._pick_pose)
         self.overlay = OverlayView()
+        for view in (self.plan_view, self.overlay):         # a small window scrolls; the drawing is never squeezed
+            view.setMinimumSize(max(view.minimumWidth(), 360), max(view.minimumHeight(), 280))
         cl.addWidget(self.plan_view, 1)
         cl.addWidget(self.overlay, 1)
         self.plan_note = label('', muted=True, small=True, wrap=True)
@@ -294,6 +259,7 @@ class LidarCalibPage(QWidget):
     def _right(self):
         right = QSplitter(Qt.Orientation.Vertical)
         right.setHandleWidth(2)
+        right.setChildrenCollapsible(False)
         tw = QWidget()
         tw.setObjectName('panel')
         tl = QVBoxLayout(tw)
@@ -336,11 +302,9 @@ class LidarCalibPage(QWidget):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         hh.setStretchLastSection(True)              # every header stays whole, empty or filled
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.table.setMinimumHeight(4 * ROW_H)
         tl.addWidget(self.table, 1)
         bl = QHBoxLayout()
-        self.b_export = button('Export…', None, 'export', 'The calibration as JSON (both directions, 1σ, Δ against '
-                                                          'the plan, every pose) and an overlay PNG per pose')
-        self.b_export.clicked.connect(lambda: self.export())
         self.b_save = button('Save captures…', 'ghost', None, 'The synthetic captures as image + point-cloud pairs '
                                                               '(the folder format real data uses)')
         self.b_save.clicked.connect(lambda: self.save_captures())
@@ -349,7 +313,6 @@ class LidarCalibPage(QWidget):
         self.b_variant.clicked.connect(self.apply_as_variant)
         self.b_apply = button('Apply', 'primary', None, 'Move the lidar to its measured pose in this variant')
         self.b_apply.clicked.connect(self.apply_measured)
-        bl.addWidget(self.b_export)
         bl.addWidget(self.b_save)
         bl.addStretch(1)
         bl.addWidget(self.b_variant)
@@ -371,7 +334,7 @@ class LidarCalibPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
         fl.addWidget(sc, 1)
-        self.findings: list[StatusLine] = []
+        fw.setMinimumHeight(90)
         right.addWidget(fw)
         right.setSizes([640, 240])
         return right
@@ -391,16 +354,11 @@ class LidarCalibPage(QWidget):
             self._sync_fields()                # a clamped value: show what is stored
             return False
 
-        def fn(p):
-            p.analysis.lidar_calib = new
-        self.ctx.store.edit('analysis', fn, f'Lidar calibration · {text}')
-        return True
+        return self.edit_settings(new, f'Lidar calibration · {text}')
 
     def _defaults(self):
         if self.ctx.store.project.analysis.lidar_calib:
-            def fn(p):
-                p.analysis.lidar_calib = {}
-            self.ctx.store.edit('analysis', fn, 'Lidar calibration · defaults')
+            self.edit_settings({}, 'Lidar calibration · defaults')
 
     def _pair_chosen(self, box):
         tag = box.currentData() or ''
@@ -416,10 +374,13 @@ class LidarCalibPage(QWidget):
                 return False
         return self._set('folder', folder=folder, source='folder')
 
+    def sync_settings(self):
+        self._sync_fields()
+
     def _sync_fields(self):
         st = self.settings
         d = st.to_dict()
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for key, f in self.fields.items():
                 f.set_value(float(d[key]))
@@ -442,7 +403,7 @@ class LidarCalibPage(QWidget):
             self.b_run.setText('Capture and solve' if synth else 'Solve')
             self._fill_pairs()
         finally:
-            self._syncing = False
+            self._syncing = was
 
     def _fill_pairs(self):
         v = self.ctx.store.project.variant
@@ -468,60 +429,60 @@ class LidarCalibPage(QWidget):
             box.blockSignals(False)
 
     # ================================================================== state
-    def _on_change(self, sections=()):
+    def _on_maybe_stale(self):
+        """The design or the settings changed while the page shows: plan again, draw what depends on the project."""
+        super()._on_maybe_stale()
+        self._plan_timer.start()
+        self.show_result(self.result)
+
+    def _project_replaced(self, *_):
+        self._plan_gen += 1                  # a plan still being made belongs to the old project
+        self._drop_plan_job()
+        self.plan, self._plan_for = None, None
+        super()._project_replaced()
         if self.isVisible():
-            self._sync_fields()
             self._plan_timer.start()
-            self.refresh()
-        else:
-            self._dirty = True
 
-    def _on_replaced(self, *_):
-        self._gen += 1                       # a run still going belongs to the old project
-        self._plan_gen += 1
-        self.result, self._for, self.plan, self.busy = None, None, None, False
-        self.status_text = ''
-        if self.isVisible():
-            self._sync_fields()
-            self._plan_timer.start()
-            self.refresh()
-        else:
-            self._dirty = True
-
-    def _retheme(self, *_):
-        self.refresh()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.activate()
+    def _shown(self):
+        planned = self.plan is None or self._fields_dirty
+        super()._shown()
+        if planned:                          # nothing planned yet, or the design moved while the page was hidden
+            self._start_plan()
+            self.show_result(self.result)
 
     def activate(self):
-        self._dirty = False
+        super().activate()
         self._sync_fields()
         self._start_plan()
         self.refresh()
 
-    @property
-    def stale(self) -> bool:
-        p = self.ctx.store.project
-        return self.result is not None and (self._for is None or self._for[0] is not p or
-                                            self._for[1] != inputs_key(p))
+    def shutdown(self):
+        self._plan_gen += 1
+        self._plan_timer.stop()
+        self._drop_plan_job()
+        super().shutdown()
 
-    def _engine(self):
-        win = self.ctx.window
-        return win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else \
-            self.ctx.analysis.engine.share()
+    def _drop_plan_job(self):
+        if self._plan_job is not None:
+            self.jobs.forget(self._plan_job)
+            self._plan_job = None
 
-    # ---- the plan (a quick background thread: the pair ranking and the pose plan look into the occlusion cubes)
+    # ---- the plan (a quiet job: the pair ranking and the pose plan look into the occlusion cubes)
     def _start_plan(self):
+        if self._shut:
+            return
+        key = self.current_key()
+        if key == self._plan_for and (self.plan is not None or self._plan_job is not None):
+            return                           # this very design is planned, or being planned
+        self._plan_for = key
         self._plan_gen += 1
         gen = self._plan_gen
         project = self.ctx.store.project.snapshot()
         st = self.settings
-        eng = self._engine()
+        eng = self.engine_for(project)
+        self._drop_plan_job()
 
-        def work():
+        def work(progress, cancel):
             out = {'pairs': [], 'poses': [], 'notes': [], 'predicted': {}, 'cam': None, 'lidar': None, 'error': ''}
             try:
                 out['pairs'] = LC.pairs(project, None, eng)
@@ -535,98 +496,73 @@ class LidarCalibPage(QWidget):
             except Exception as e:              # noqa: BLE001  (shown, never raised into Qt)
                 out['error'] = f'{type(e).__name__}: {e}'
             out['project'] = project
-            try:
-                self.sig.planned.emit(gen, out)
-            except RuntimeError:                # the page went while planning
-                pass
-        threading.Thread(target=work, daemon=True).start()
+            return out
+
+        def done(out):
+            self._planned(gen, out)
+        self._plan_job = self.jobs.start('Lidar–camera calibration · pose plan', work, done, owner=self,
+                                         visible=False)
 
     def _planned(self, gen, out):
-        if gen != self._plan_gen:
+        if gen != self._plan_gen or self._gone():
+            return
+        self._plan_job = None
+        if out is None:                      # cancelled from the job list: planned again when next asked for
+            self._plan_for = None
             return
         self.plan = out
         self._fill_pairs()
         self.refresh()
 
-    # ---- the run (a main-window job with Cancel)
-    def run(self):
-        if self.busy:
+    # ---- the run (a job of the window, with Cancel)
+    def run(self, quiet=False) -> bool:
+        if self.busy or self._shut:
             return False
         p = self.ctx.store.project
-        project = p.snapshot()
         st = self.settings
         if st.source == 'folder' and not st.folder:
             self.ctx.msg('Choose a folder of image + point-cloud pairs first.', 5000)
             return False
-        eng = self._engine()
-        poses = None
+        if self.jobs.by_kind(JOB) is not None:
+            self.ctx.msg('A lidar–camera calibration is already running.', 4000)
+            return False
+        self._run_poses = None
         if st.source == 'synthetic' and self.plan and self.plan.get('poses') and self.plan.get('project') and \
-                inputs_key(self.plan['project']) == inputs_key(project):
-            poses = self.plan['poses']                       # the plan on show is the one captured
-        key = (p, inputs_key(p))
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Capturing…' if st.source == 'synthetic' else 'Reading the folder…'
-
-        def work(progress, cancel):
-            return key, LC.run(project, eng, st, progress=progress, cancel=cancel, poses=poses)
-        win = self.ctx.window
-        self.bar.setValue(0)
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Lidar–camera calibration', lambda prog, cancel: work(
-                lambda f, t='': (prog(f, t), self.sig.progress.emit(gen, f, t)), cancel),
-                lambda out: self._done(gen, out), lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.ctx.msg('A lidar–camera calibration is already running.', 4000)
-            self.refresh()
-            return ok
-
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except RuntimeError:
-                pass
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
+                inputs_key(self.plan['project']) == inputs_key(p):
+            self._run_poses = self.plan['poses']             # the plan on show is the one captured
+        ok = super().run(quiet)
         self.refresh()
-        return True
+        return ok
 
-    def _progress(self, frac, text):
-        self.bar.setValue(int(frac * 1000))
-        if text:
+    def running_text(self, snapshot):
+        return 'Capturing…' if LC.LidarCalibSettings.from_dict(snapshot.analysis.lidar_calib).source == 'synthetic' \
+            else 'Reading the folder…'
+
+    def compute(self, snapshot, engine, progress, cancel):
+        st = LC.LidarCalibSettings.from_dict(snapshot.analysis.lidar_calib)
+        return LC.run(snapshot, engine, st, progress=progress, cancel=cancel, poses=self._run_poses)
+
+    def describe(self, res):
+        return f'{res.message} ({res.seconds:.1f} s to solve)'
+
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if text and gen == self._gen and not self._gone():
             self.status_text = text
             self.status.setText(text)
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._for = res, key
-        self.status_text = f'{res.message} ({res.seconds:.1f} s to solve)'
-        self.overlay.set_result(self.ctx.store.project, res)
-        self.view.set_value('overlay')
-        self._set_view('overlay')
-        self.ctx.msg(f'Lidar–camera calibration: {res.message}', 6000)
-        self.refresh()
+    def _done(self, gen, key, variant, res):
+        fresh = gen == self._gen and res is not None and not self._gone()
+        super()._done(gen, key, variant, res)
+        if fresh:                               # a result has just come in: show it over the image
+            self.view.set_value('overlay')
+            self._set_view('overlay')
+            self.ctx.msg(f'Lidar–camera calibration: {res.message}', 6000)
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = msg.splitlines()[0]
-        self.refresh()
+    def _job_ended(self, job):
+        """A calibration that was cancelled has really stopped (or one started elsewhere ended): Run is free again."""
+        if getattr(job, 'kind', '') == JOB and not self._gone():
+            self.refresh_status()
 
     # ================================================================== show
     def _set_view(self, v):
@@ -660,25 +596,29 @@ class LidarCalibPage(QWidget):
         old.setParent(None)
         old.deleteLater()
 
-    def refresh(self):
+    def refresh_status(self):
+        """The base's status line, with what the page says before a result: what the variant lacks, why no plan
+        could be made, what to do next."""
+        p = self.ctx.store.project
+        lids = [s for s in p.variant.sensors if s.kind == 'lidar']
+        held = self.status_text
+        if not p.variant.cameras or not lids:
+            self.status_text = (f'{p.variant.name} has no ' + ('camera' if not p.variant.cameras else 'lidar') +
+                                (': add one with Vehicle ▸ Add lidar.' if p.variant.cameras else '.'))
+        else:
+            self.status_text = held or (self.plan or {}).get('error', '') or 'Plan the poses, then capture and solve.'
+        try:
+            super().refresh_status()
+        finally:
+            self.status_text = held
+        self.b_run.setEnabled(bool(p.variant.cameras and lids) and not self.busy
+                              and self.jobs.by_kind(JOB) is None)
+        self.b_run.setVisible(not self.busy)        # Cancel takes its place: the row stays within the panel
+
+    def show_result(self, res):
         p = self.ctx.store.project
         st = self.settings
-        res = self.result
-        lids = [s for s in p.variant.sensors if s.kind == 'lidar']
         plan = self.plan or {}
-        # ---- status
-        if not p.variant.cameras or not lids:
-            text = (f'{p.variant.name} has no ' + ('camera' if not p.variant.cameras else 'lidar') +
-                    (': add one with Vehicle ▸ Add lidar.' if p.variant.cameras else '.'))
-        else:
-            text = self.status_text or plan.get('error', '') or 'Plan the poses, then capture and solve.'
-        if self.stale:
-            text += ' · stale: the design or the settings changed since'
-        self.status.setText(text)
-        win = self.ctx.window
-        running = self.busy or (win is not None and JOB in getattr(win, '_jobs', {}))
-        self.bar.setVisible(self.busy)
-        self.b_run.setEnabled(bool(p.variant.cameras and lids) and not running)
         # ---- the plan
         cam, lid = plan.get('cam'), plan.get('lidar')
         W, H = st.board_size()
@@ -704,7 +644,6 @@ class LidarCalibPage(QWidget):
         self.b_apply.setEnabled(can_apply)
         self.b_apply.setText(f'Apply to {res.lidar_tag}' if res is not None else 'Apply')
         self.b_variant.setEnabled(can_apply)
-        self.b_export.setEnabled(res is not None)
         self.b_save.setEnabled(res is not None and res.source == 'synthetic')
         self._fill_result(res)
 
@@ -805,18 +744,9 @@ class LidarCalibPage(QWidget):
             self.ctx.msg(f'Created variant {v.name} with {res.lidar_tag} at its measured pose', 6000)
         return v
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the lidar–camera calibration into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(LC.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the lidar–camera calibration to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(LC.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
     def save_captures(self, folder=None):
         res = self.result

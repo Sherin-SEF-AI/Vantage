@@ -1,17 +1,19 @@
 """D1 · Installation check: capture each camera, find the floor boards, solve the installed pose,
 compare with the plan and stitch the bird's-eye view with planned and measured poses. Where the detection fails
-(glare, a half-hidden board), Pick corners lets the board corners be dragged onto the image by hand."""
+(glare, a half-hidden board), Pick corners lets the board corners be dragged onto the image by hand.
+
+A capture or a check is one job of the window's job manager (ui.jobs): it is listed in the status bar, can be
+cancelled there, and belongs to the project it was started on: when another project is opened while it runs, what it
+returns is dropped."""
 from __future__ import annotations
 
 import json
 import math
 import os
-import threading
 import time
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import Qt, QTimer, QObject, QRectF, QPointF, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, pyqtSignal
 from PyQt6.QtGui import QPainter, QImage, QPixmap, QPen, QColor, QFont, QPainterPath, QBrush
 from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QSplitter, QCheckBox, QComboBox, QTableWidget,
                              QTableWidgetItem, QHeaderView, QAbstractItemView, QProgressBar, QFileDialog, QScrollArea,
@@ -22,9 +24,13 @@ from ...core.install import InstallSettings, check_all, planned_corners, picks_t
 from ...core.joint import pose_dict, report as joint_report
 from ...core.mathutil import rot_zyx, wrap180
 from ...core.project import Variant, new_uid
+from ..jobs import JobManager
+from ..pagebase import scrolling
+from ..store import Section as S
 from ..theme import THEME, STATUS, mono, sans
-from ..widgets import label, button, tool_button, ScrubSpinBox, SegmentedControl, Chip, ROW_H, hline
+from ..widgets import label, button, tool_button, ScrubSpinBox, SegmentedControl, Chip, ROW_H, hline, hscroll
 
+JOB = 'install_check'            # the kind of the page's job in the window's job manager
 SOURCES = [('synthetic', 'Synthetic'), ('file', 'File'), ('live', 'Live')]
 
 
@@ -38,12 +44,6 @@ def to_qimage(img: np.ndarray) -> QImage:
 
 def _fmt_delta(v, dp):
     return f'{v:+.{dp}f}'.replace('-', '−')
-
-
-class _Signals(QObject):
-    progress = pyqtSignal(float, str)
-    done = pyqtSignal(object)
-    failed = pyqtSignal(str)
 
 
 # ---------------------------------------------------------------------- image tiles
@@ -373,10 +373,10 @@ class InstallPage(QWidget):
         self.picks = {}            # uid -> {target uid: {corner 0-3: (u, v) pixels of the frozen capture}}
         self.pick_mode = False
         self._single_before = False
-        self.sig = _Signals()
-        self.sig.progress.connect(self._progress)
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
+        self._gen = 0              # bumped by every run and project replacement: an older run's result is not taken
+        self._job = None           # the capture or check in progress
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
         self.rows = {}
         self.tiles = {}
 
@@ -385,10 +385,13 @@ class InstallPage(QWidget):
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
         split.addWidget(self._build_left())
-        split.addWidget(self._build_centre())
-        split.addWidget(self._build_right())
+        centre = scrolling(self._build_centre())            # a small window scrolls the panes, never squeezes them
+        centre.setMinimumWidth(350)         # … and the captures keep this much before the bird's-eye view gives way
+        split.addWidget(centre)
+        split.addWidget(scrolling(self._build_right()))
         split.setSizes([330, 1000, 520])
         split.setStretchFactor(1, 1)
+        self.split = split
         lay.addWidget(split)
 
         self.live_timer = QTimer(self)
@@ -511,27 +514,55 @@ class InstallPage(QWidget):
         ll.addLayout(g3)
         self.joint_cb.toggled.connect(self.board_sigma.setEnabled)
         ll.addStretch(1)
+        # the status and the buttons stay in view under the scrolling settings, however small the window
+        foot = QWidget()
+        foot.setObjectName('panel')
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(8, 4, 8, 8)
+        fl.setSpacing(4)
         self.status = label('Not run yet', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
+        fl.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
-        ll.addWidget(self.bar)
+        fl.addWidget(self.bar)
         bl = QHBoxLayout()
+        self.b_cancel = button('Cancel', 'ghost', None, 'Stop the capture or the check')
+        self.b_cancel.clicked.connect(self._cancel_clicked)
+        self.b_cancel.setVisible(False)
+        bl.addWidget(self.b_cancel)
         bl.addStretch(1)
         self.b_capture = button('Capture', None, 'camera-wide', 'Grab or render a fresh image for every camera')
-        self.b_capture.clicked.connect(lambda: self.run(check=False))
+        self.b_capture.clicked.connect(self._capture_clicked)
         self.b_run = button('Run check', 'primary')
-        self.b_run.clicked.connect(lambda: self.run(check=True))
+        self.b_run.clicked.connect(self._run_clicked)
         bl.addWidget(self.b_capture)
         bl.addWidget(self.b_run)
-        ll.addLayout(bl)
+        fl.addLayout(bl)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(left)
         scroll.setMinimumWidth(300)
-        return scroll
+        side = QWidget()
+        side.setObjectName('panel')
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        sl.addWidget(scroll, 1)
+        sl.addWidget(foot)
+        side.setMinimumWidth(330)           # the source rows and the fields, uncut
+        self.side, self.side_scroll, self.footer = side, scroll, foot
+        return side
+
+    def _capture_clicked(self, *_):
+        self.run(check=False)
+
+    def _run_clicked(self, *_):
+        self.run(check=True)
+
+    def _cancel_clicked(self, *_):
+        self.cancel()
 
     def _build_centre(self):
         centre = QSplitter(Qt.Orientation.Vertical)
@@ -541,14 +572,16 @@ class InstallPage(QWidget):
         tl = QVBoxLayout(tw)
         tl.setContentsMargins(8, 4, 8, 6)
         tl.setSpacing(4)
-        h = QHBoxLayout()
+        head = QWidget()                    # a long row: it scrolls sideways in a narrow pane (widgets.hscroll)
+        h = QHBoxLayout(head)
+        h.setContentsMargins(0, 0, 0, 0)
         h.addWidget(label('Captures'))
         h.addStretch(1)
         self.show_overlay = QCheckBox('Boards and corners')
         self.show_overlay.setChecked(True)
         self.show_overlay.toggled.connect(self._repaint_tiles)
         h.addWidget(self.show_overlay)
-        h.addWidget(label('dashed: planned board · dots: detected corners · double-click to enlarge', muted=True, small=True))
+        h.addStretch(1)
         self.b_pick = button('Pick corners', None, 'target',
                              'For a camera the detection fails on (glare, a board half hidden): drag the board corners '
                              'onto the image by hand. Four or more give the whole pose, two or three the rotation; the '
@@ -559,7 +592,10 @@ class InstallPage(QWidget):
         self.b_clear_picks.clicked.connect(lambda: self.clear_picks(self.selected))
         h.addWidget(self.b_pick)
         h.addWidget(self.b_clear_picks)
-        tl.addLayout(h)
+        tl.addWidget(hscroll(head))
+        # the legend on its own line: in the row it pushed Pick corners out of a 1366 px window's pane
+        tl.addWidget(label('dashed: planned board · dots: detected corners · double-click to enlarge', muted=True,
+                           small=True, wrap=True))
         self.tile_host = QWidget()
         self.tile_grid = QGridLayout(self.tile_host)
         self.tile_grid.setContentsMargins(0, 0, 0, 0)
@@ -590,6 +626,7 @@ class InstallPage(QWidget):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(len(self.COLS) - 1, QHeaderView.ResizeMode.Stretch)
         self.table.cellClicked.connect(self._row_clicked)
+        self.table.setMinimumHeight(ROW_H * 5)      # the pane scrolls before the table loses its rows
         wl.addWidget(self.table, 1)
         centre.addWidget(ww)
         centre.setSizes([560, 260])
@@ -671,15 +708,15 @@ class InstallPage(QWidget):
         return [c for c in self.ctx.store.variant.cameras if c.visible]
 
     def _on_store_changed(self, sections):
-        if 'variants' in sections and self.results and self.results_variant != self.ctx.store.project.active_uid:
+        if S.VARIANTS in sections and self.results and self.results_variant != self.ctx.store.project.active_uid:
             # another variant is active: the poses were measured against the old plan
             self.results, self.joint, self.luts = {}, None, {}
             self._restitch()
             self._fill_boards()
             self._sync_buttons()
-        if 'streams' in sections:
+        if S.STREAMS in sections:
             self._streams_changed()
-        if 'variant' in sections or 'variants' in sections:
+        if S.VARIANT in sections or S.VARIANTS in sections:
             uids = [c.uid for c in self._cams()]
             if uids != list(self.tiles):
                 self._rebuild()
@@ -690,7 +727,9 @@ class InstallPage(QWidget):
     def _stream_spec(self, cam):
         """The live source of a camera: its stream in the project (shared with the live rig page), else its port."""
         spec = self.ctx.store.project.streams.get(cam.tag, '').strip()
-        return spec if spec and not spec.lower().startswith('synthetic') else cap.default_spec(cam.port)
+        if spec and not spec.lower().startswith('synthetic'):
+            return spec
+        return cap.default_spec(cam.port, self.ctx.store.project)      # (counted per compute unit)
 
     def _streams_changed(self):
         for c in self._cams():
@@ -709,11 +748,17 @@ class InstallPage(QWidget):
                 self._sync_row(c.uid)
 
     def _on_project_replaced(self, *_):
+        self._abandon()                    # a capture or check still going is of the old project: nothing of it lands
+        self.status.setText('Not run yet')
+        self.bar.setValue(0)
         self.stop_live()
         self.sources, self.images, self.truth, self.results, self.stitched, self.luts = {}, {}, {}, {}, {}, {}
         self.joint, self.board_truth, self.gains, self.exposure_truth = None, {}, {}, {}
         self.picks = {}
         self._rebuild()
+        self._restitch()                   # the bird's-eye view, the boards and the buttons follow the empty state
+        self._fill_boards()
+        self._sync_buttons()
 
     def _rebuild(self):
         cams = self._cams()
@@ -1181,69 +1226,119 @@ class InstallPage(QWidget):
         images = dict(self.images)
         picks = {u: {t: dict(cs) for t, cs in pk.items()} for u, pk in self.picks.items() if pk}
         self._run_variant = project.active_uid
+        self._gen += 1
+        gen = self._gen
         self.busy = True
         self._sync_buttons()
         self.bar.setValue(0)
         self.status.setText('Capturing…')
         self._t0 = time.time()
+        page = self
 
-        def work():
+        def work(progress, cancel):
             from ...core.synth import render_capture
             from ...core.lens import resolve
-            try:
-                out = {'images': {}, 'truth': {}, 'results': {}, 'check': check, 'expo': {}, 'boards': board_err}
-                n = len(jobs) * (2 if check else 1) + (3 if check else 0)
-                k = 0
-                for kind, uid in jobs:
-                    c = snap.variant.cam(uid)
-                    if kind == 'render':
-                        intr = resolve(snap.module_for(c), snap.lens_for(c))
-                        d = errs[uid]
-                        R = rot_zyx(c.yaw + d[0], c.pitch + d[1], c.roll + d[2])
-                        pos = c.pos() + d[3:]
-                        img = render_capture(snap, eng, c, int(intr.width * scale), int(intr.height * scale),
-                                             pose=(R, pos), seed=seed * 31 + c.slot, targets=sim_targets,
-                                             exposure=expo[uid], vignette=vig)
-                        out['images'][uid] = img
-                        out['truth'][uid] = d
-                        out['expo'][uid] = expo[uid]
-                    else:
-                        out['images'][uid] = images[uid]
+
+            def stop():
+                return cancel() or gen != page._gen
+            out = {'images': {}, 'truth': {}, 'results': {}, 'check': check, 'expo': {}, 'boards': board_err}
+            n = len(jobs) * (2 if check else 1) + (3 if check else 0)
+            k = 0
+            for kind, uid in jobs:
+                if stop():
+                    return None
+                c = snap.variant.cam(uid)
+                if kind == 'render':
+                    intr = resolve(snap.module_for(c), snap.lens_for(c))
+                    d = errs[uid]
+                    R = rot_zyx(c.yaw + d[0], c.pitch + d[1], c.roll + d[2])
+                    pos = c.pos() + d[3:]
+                    img = render_capture(snap, eng, c, int(intr.width * scale), int(intr.height * scale),
+                                         pose=(R, pos), seed=seed * 31 + c.slot, targets=sim_targets,
+                                         exposure=expo[uid], vignette=vig)
+                    out['images'][uid] = img
+                    out['truth'][uid] = d
+                    out['expo'][uid] = expo[uid]
+                else:
+                    out['images'][uid] = images[uid]
+                k += 1
+                progress(k / n, f'Captured {c.tag}')
+            if check:
+                if stop():
+                    return None
+                k0 = k
+                m = len(jobs) + 1
+
+                def prog(f, text):
+                    progress((k0 + f * m) / n, text)
+                cams_ = [snap.variant.cam(uid) for _, uid in jobs]
+                out['results'], out['joint'] = check_all(snap, cams_, out['images'], st, progress=prog,
+                                                         picks=picks)
+                k += m
+                if result is not None and not stop():
+                    from ...core.stitch import build_lut
+                    lp = build_lut(snap, eng, result, res=0.02)
+                    out['luts'] = {'planned': lp}
                     k += 1
-                    self.sig.progress.emit(k / n, f'Captured {c.tag}')
-                if check:
-                    k0 = k
-                    m = len(jobs) + 1
+                    progress(k / n, 'Remap tables for the planned poses')
+                    poses = {u: (rot_zyx(r.yaw, r.pitch, r.roll), r.pos) for u, r in out['results'].items()
+                             if r.pos is not None}
+                    out['luts']['measured'] = build_lut(snap, eng, result, res=0.02, poses=poses)
+                    k += 1
+                    progress(k / n, 'Remap tables for the measured poses')
+            return None if stop() else out
 
-                    def prog(f, text):
-                        self.sig.progress.emit((k0 + f * m) / n, text)
-                    cams_ = [snap.variant.cam(uid) for _, uid in jobs]
-                    out['results'], out['joint'] = check_all(snap, cams_, out['images'], st, progress=prog,
-                                                             picks=picks)
-                    k += m
-                    if result is not None:
-                        from ...core.stitch import build_lut
-                        lp = build_lut(snap, eng, result, res=0.02)
-                        out['luts'] = {'planned': lp}
-                        k += 1
-                        self.sig.progress.emit(k / n, 'Remap tables for the planned poses')
-                        poses = {u: (rot_zyx(r.yaw, r.pitch, r.roll), r.pos) for u, r in out['results'].items()
-                                 if r.pos is not None}
-                        out['luts']['measured'] = build_lut(snap, eng, result, res=0.02, poses=poses)
-                        k += 1
-                        self.sig.progress.emit(k / n, 'Remap tables for the measured poses')
-                self.sig.done.emit(out)
-            except Exception as e:
-                self.sig.failed.emit(f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-        self._thread = threading.Thread(target=work, daemon=True)
-        self._thread.start()
+        def done(out):
+            page._done(gen, out)
 
-    def _progress(self, frac, text):
-        self.bar.setValue(int(frac * 1000))
-        self.status.setText(text)
+        def failed(msg):
+            page._failed(gen, msg)
 
-    def _done(self, out):
+        def moved(frac, text=''):
+            page._progress(gen, frac, text)
+        # bound to the project open now: _done writes the measured poses into the page and the project's log
+        self._job = self.jobs.start('Installation check' if check else 'Installation check · capture', work, done,
+                                    failed, kind=JOB, owner=self, on_progress=moved, bound=True)
+        if self._job is None:               # the window is closing
+            self.busy = False
+        self._sync_buttons()
+
+    def cancel(self) -> bool:
+        """Stop the capture or the check in progress; what it has so far is not taken."""
+        if not self.busy:
+            return False
+        self._abandon()
+        self.status.setText('Cancelled')
+        self._sync_buttons()
+        return True
+
+    def _abandon(self):
+        self._gen += 1
+        if self._job is not None:
+            self.jobs.forget(self._job)
+            self._job = None
         self.busy = False
+
+    def shutdown(self):
+        """The window is closing: the job is dropped and the cameras are released."""
+        self._abandon()
+        self.stop_live()
+
+    def _progress(self, gen, frac, text):
+        if gen != self._gen:
+            return
+        self.bar.setValue(int(frac * 1000))
+        if text:
+            self.status.setText(text)
+
+    def _done(self, gen, out):
+        if gen != self._gen:
+            return                          # an older run, or one of a project that has been replaced
+        self.busy, self._job = False, None
+        if out is None:
+            self.status.setText('Cancelled')
+            self._sync_buttons()
+            return
         self.bar.setValue(1000)
         for uid, img in out['images'].items():
             self.set_image(uid, img)
@@ -1326,8 +1421,10 @@ class InstallPage(QWidget):
                 self.btable.setItem(i, j, it)
         self.btable.show()
 
-    def _failed(self, m):
-        self.busy = False
+    def _failed(self, gen, m):
+        if gen != self._gen:
+            return
+        self.busy, self._job = False, None
         self._sync_buttons()
         self.status.setText('Failed: ' + m.splitlines()[0])
         print(m)
@@ -1338,6 +1435,7 @@ class InstallPage(QWidget):
         solved = bool(self._as_built())
         for b in (self.b_run, self.b_capture, self.b_folder):
             b.setEnabled(not self.busy)
+        self.b_cancel.setVisible(self.busy)
         self.b_apply.setEnabled(solved and not self.busy)
         self.b_report.setEnabled(bool(self.results))
         self.b_lut.setEnabled(bool(self.luts))

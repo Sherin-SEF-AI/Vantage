@@ -55,6 +55,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from .install import BoardObs, inner_corners, _find, _match_grid
 from .joint import _rotvec_to_matrix, joint_solve, floor_points
 from .lens import resolve
@@ -158,7 +159,7 @@ class single_blas:
             try:
                 self.saved.append((st, int(gt())))
                 st(1)
-            except Exception:
+            except (OSError, AttributeError, TypeError, ValueError):    # a BLAS without the call: left as it is
                 pass
         return self
 
@@ -166,7 +167,7 @@ class single_blas:
         for st, n in self.saved:
             try:
                 st(n)
-            except Exception:
+            except (OSError, AttributeError, TypeError, ValueError):    # (as above: best effort, the lock goes back)
                 pass
         _blas_lock.release()
         return False
@@ -611,7 +612,7 @@ def board_in_view(intr, pose, P, outline, margin=0.03, edge_deg=3.0, min_square_
     return {'inside': bool(inside.all()), 'square_px': sq, 'ok': bool(inside.all()) and sq >= min_square_px}
 
 
-_inside_cache: dict = {}
+_inside_cache = ResultCache(256, 'inside-the-body tests')
 
 
 def inside_body(engine, vg, pos) -> bool:
@@ -624,9 +625,7 @@ def inside_body(engine, vg, pos) -> bool:
     if r is None:
         from .materials import _inside
         r = _inside(vg.occ_mesh, np.asarray(pos, float))
-        if len(_inside_cache) > 256:
-            _inside_cache.clear()
-        _inside_cache[key] = r
+        _inside_cache.put(key, r)
     return r
 
 
@@ -939,7 +938,7 @@ def _board_schur(nc, blocks, st: GuideSettings) -> np.ndarray:
     return S
 
 
-_T_cache: dict = {}
+_T_cache = ResultCache(512, 'install guide pose Jacobians')
 
 
 def _sigma_T(cam):
@@ -950,9 +949,7 @@ def _sigma_T(cam):
         T = np.zeros((6, 6))
         T[:3, :3] = euler_jac(planned_pose(cam))
         T[3:, 3:] = np.eye(3) * 1000.0
-        if len(_T_cache) > 512:
-            _T_cache.clear()
-        _T_cache[key] = T
+        _T_cache.put(key, T)
     return T
 
 
@@ -1443,8 +1440,8 @@ def _boundary(intr, u, v, theta):
     k = np.argmin(m, axis=1)
     marg = m[np.arange(len(u)), k]
     n = nrm[k]
-    rmax = r_of_theta(np.array([intr.max_theta]), intr.f_mm, intr.projection, intr.kb)[0] / intr.pixel_mm
-    r = r_of_theta(theta, intr.f_mm, intr.projection, intr.kb) / intr.pixel_mm
+    rmax = r_of_theta(np.array([intr.max_theta]), intr.f_mm, intr.projection, intr.kb, intr.radial)[0] / intr.pixel_mm
+    r = r_of_theta(theta, intr.f_mm, intr.projection, intr.kb, intr.radial) / intr.pixel_mm
     cm = rmax - r
     use = cm < marg
     rad = np.stack([u - intr.cx, (v - intr.cy) / max(intr.aspect, 1e-9)], -1)

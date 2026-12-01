@@ -365,6 +365,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page(app, win, tmp_path):
     from vantage.ui.workspaces.cleaning_ws import CleaningPage
     uid = next(v for v in win.store.project.variants if v.sensors).uid

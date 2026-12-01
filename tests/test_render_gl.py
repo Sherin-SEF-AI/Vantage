@@ -7,6 +7,8 @@ import sys
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.subprocess
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

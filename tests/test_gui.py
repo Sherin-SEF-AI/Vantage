@@ -12,6 +12,8 @@ from PyQt6.QtCore import Qt, QPoint, QPointF
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
+pytestmark = pytest.mark.gui
+
 
 @pytest.fixture(scope='module')
 def app():

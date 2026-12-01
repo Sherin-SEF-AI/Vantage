@@ -181,6 +181,7 @@ def test_a_housing_behind_the_camera_changes_nothing_it_sees():
     assert on.sum() > 1000 and np.array_equal(on, off)
 
 
+@pytest.mark.slow
 def test_own_housing_left_out_and_inside_another_sees_nothing():
     p, v = _rig_project()
     e = Engine()
@@ -210,6 +211,7 @@ def test_own_housing_left_out_and_inside_another_sees_nothing():
     assert not eval_points(P, cam, intr, cube)[0].any()
 
 
+@pytest.mark.slow
 def test_disabled_gives_the_old_cubes_bit_for_bit():
     p, v = _rig_project()
     p.analysis.housings = {'enabled': False}
@@ -242,6 +244,7 @@ def test_disabled_gives_the_old_cubes_bit_for_bit():
 
 
 # ============================================================================ the analysis
+@pytest.mark.slow
 def test_camera_behind_the_roof_lidar_loses_its_shadow_on_the_ground():
     """A camera 0.3 m behind the roof lidar looking forward and down: the ground it loses is the lidar's shadow, as
     an independent closed-form test of each cell's line of sight against the lidar cylinder finds it. The roof's
@@ -283,6 +286,7 @@ def test_camera_behind_the_roof_lidar_loses_its_shadow_on_the_ground():
             assert on.per_cam[c.uid]['seen_m2'] <= off.per_cam[c.uid]['seen_m2'] + 1e-9
 
 
+@pytest.mark.slow
 def test_each_variant_uses_its_own_housings():
     p, v = _rig_project()
     v2 = Variant.from_dict(v.to_dict())
@@ -327,7 +331,8 @@ def test_the_geometry_keeps_its_version_and_identity():
 
 
 # ============================================================================ performance
-def test_moving_a_sensor_rebuilds_no_static_cube(monkeypatch):
+@pytest.mark.perf
+def test_moving_a_sensor_rebuilds_no_static_cube(monkeypatch, perf_factor):
     p, v = _rig_project()
     calls = []
     real = O.build_cube
@@ -351,7 +356,7 @@ def test_moving_a_sensor_rebuilds_no_static_cube(monkeypatch):
     moved = time.perf_counter() - t0
     assert len(calls) == len(v.cameras)                     # no body map rasterised again
     assert res.per_cam[f]['seen_m2'] > before + 0.1         # but F sees past the radar now
-    assert moved < max(6 * warm, 0.5)
+    assert moved < max(6 * warm, 0.5 * perf_factor)
     # all six composites from scratch (static maps cached) and a camera drag step
     e.cubes._comp.clear()
     e.cubes._layers.clear()
@@ -359,17 +364,19 @@ def test_moving_a_sensor_rebuilds_no_static_cube(monkeypatch):
     t0 = time.perf_counter()
     for c in v.cameras:
         e.cube(c.pos(), vg)
-    assert time.perf_counter() - t0 < 1.0
+    assert time.perf_counter() - t0 < 1.0 * perf_factor
     ml = v.by_tag('ML')
     ml.x += 0.01
     n = len(calls)
     t0 = time.perf_counter()
     e.analyse(p)
-    assert len(calls) == n + 1 and time.perf_counter() - t0 < 2.0     # only the moved camera's own body map
+    assert len(calls) == n + 1                              # only the moved camera's own body map
+    assert time.perf_counter() - t0 < 2.0 * perf_factor
 
 
 # ============================================================================ issues, inspector
-def test_issues_name_the_housing_and_flag_a_camera_inside_one():
+@pytest.mark.perf
+def test_issues_name_the_housing_and_flag_a_camera_inside_one(perf_factor):
     p, v = _rig_project()
     e = Engine()
     vg = e.vehicle_geom(p)
@@ -379,7 +386,7 @@ def test_issues_name_the_housing_and_flag_a_camera_inside_one():
     cold = time.perf_counter() - t0
     t0 = time.perf_counter()
     assert [i.message for i in H.issues(p, vg)] == [i.message for i in iss]
-    assert time.perf_counter() - t0 < 0.03 and cold < 0.3
+    assert time.perf_counter() - t0 < 0.03 * perf_factor and cold < 0.3 * perf_factor
     f = v.by_tag('F')
     rd1 = _sensor(v, 'RD1')
     mine = [i for i in iss if f.uid in i.uids]
@@ -535,6 +542,7 @@ print(json.dumps({'agree': float((gpu == cpu[ok]).mean()), 'shadow': int(shadow.
 '''
 
 
+@pytest.mark.subprocess
 def test_camera_light_on_the_gpu_shows_the_housing_shadow(tmp_path):
     script = tmp_path / 'housing_gl.py'
     script.write_text(GL_SCRIPT)
@@ -641,6 +649,8 @@ def test_export_writes_the_files(tmp_path):
 from test_gui import app, win, pump, settle  # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_inspector_shows_the_housings_in_view(app, win):  # noqa: F811
     st = win.store
     rig = next(v for v in st.project.variants if v.sensors)

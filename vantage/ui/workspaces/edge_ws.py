@@ -6,21 +6,24 @@ it caught, how fast, and what it raised that no fault explains."""
 from __future__ import annotations
 
 import json
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
                              QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QSplitter, QTableWidget,
                              QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import edge_daemon as ED
+from ..jobs import JobManager
+from ..pagebase import Section as S, scrolling, study
 from ..theme import THEME, mono
 from ..widgets import (ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, fit_width, hline,
                        label)
 
 JOB = 'edge_dry_run'
+SLOT = 'edge_daemon'                # project.analysis.edge_daemon: the watchdog's settings
+# what a dry run reads of the design: the active variant's cameras, their models, and the settings
+DEPENDS = frozenset({S.VARIANT, S.LIBRARY, study(SLOT)})
 # (group, key, label, unit, decimals, step, tip)
 FIELDS = (
     ('Knock check', 'analysis_hz', 'Analysis rate', 'Hz', 1, 0.5,
@@ -65,13 +68,6 @@ PRESET = [{'kind': 'knock', 'camera': 1, 'at_s': 6.0, 'yaw': 2.0}, {'kind': 'fre
           {'kind': 'drop', 'camera': 2, 'at_s': 4.0, 'dur_s': 5.0, 'keep_every': 3}]
 
 
-class _Sig(QObject):
-    config = pyqtSignal(int, object)
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-
-
 def _table(cols, stretch=None):
     t = QTableWidget(0, len(cols))
     t.setHorizontalHeaderLabels(cols)
@@ -109,6 +105,12 @@ def _text_view():
 
 
 class EdgePage(QWidget):
+    """A page with two things of its own rather than one study (the configuration, written again after every edit,
+    and dry runs on a recording with the faults of its table), so it is not a ui.pagebase.PageBase. It follows the
+    base where that fits: both workers are jobs of the window's JobManager, bound to the project (what comes back
+    for a project replaced meanwhile is dropped), its own settings are a study edit (the coverage analysis does not
+    run again), the tabs scroll in a small window, and a dry run of an earlier state of the design says so."""
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -117,13 +119,10 @@ class EdgePage(QWidget):
         self._gen = 0
         self._cgen = 0
         self.result = None
+        self._result_key = None            # store.design_key the dry run was made for
         self.cfg = None
         self.busy = False
-        self.sig = _Sig()
-        self.sig.config.connect(self._config_done)
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
+        self.jobs = getattr(getattr(ctx, 'window', None), 'jobman', None) or JobManager(ctx.store, self)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -137,7 +136,8 @@ class EdgePage(QWidget):
         self.tabs.addTab(self._text_tab(self.unit_view, 'vantage-edge.service', 'The systemd unit that runs it'),
                          'Service')
         self.tabs.addTab(self._dry_tab(), 'Dry run')
-        split.addWidget(self.tabs)
+        self.tabs.setMinimumSize(560, 420)                  # below this the tab scrolls instead of squeezing
+        split.addWidget(scrolling(self.tabs))
         split.setSizes([330, 1270])
         lay.addWidget(split)
         ctx.store.changed.connect(self._on_change)
@@ -353,14 +353,14 @@ class EdgePage(QWidget):
 
         def fn(p):
             p.analysis.edge_daemon = new
-        self.ctx.store.edit('analysis', fn, f'Edge watchdog · {text}')
+        self.ctx.store.edit_study(SLOT, fn, f'Edge watchdog · {text}')
         return True
 
     def _defaults(self):
         if self.ctx.store.project.analysis.edge_daemon:
             def fn(p):
                 p.analysis.edge_daemon = {}
-            self.ctx.store.edit('analysis', fn, 'Edge watchdog · defaults')
+            self.ctx.store.edit_study(SLOT, fn, 'Edge watchdog · defaults')
 
     def _sync_fields(self):
         st = self.settings
@@ -392,16 +392,30 @@ class EdgePage(QWidget):
         self._set(f'{tag} source {val or "default"}', sources=src)
 
     # ------------------------------------------------------------------ state
+    def _key(self):
+        """What a dry run depends on of the design: the cameras and their models, and the watchdog's settings."""
+        return self.ctx.store.design_key(DEPENDS)
+
+    @property
+    def stale(self) -> bool:
+        """A dry run is held and it is not of the design as it is now."""
+        return self.result is not None and self._result_key is not None and self._result_key != self._key()
+
     def _on_change(self, *_):
         if self.isVisible():
             self.refresh()
+            if self.result is not None and not self.busy:
+                self._show_status()             # a dry run of the design before this edit says so
         else:
             self._dirty = True
 
     def _on_replaced(self, *_):
-        self.result = None
+        # jobs of the project before are dropped by the manager and never call back: nothing is left running here
+        self.result, self._result_key = None, None
         self._gen += 1
         self.busy = False
+        self.bar.hide()
+        self.b_run.setEnabled(True)
         self._show_result()
         self._on_change()
 
@@ -431,16 +445,17 @@ class EdgePage(QWidget):
             self.ctx.analysis.engine.share()
         self.status.setText('Writing the configuration…')
 
-        def work():
+        def work(progress, cancel):
             try:
-                cfg = ED.export_config(snap, var_uid, st, engine=eng)
+                return ED.export_config(snap, var_uid, st, engine=eng)
             except Exception as e:                                # noqa: BLE001
-                cfg = {'error': f'{type(e).__name__}: {e}'}
-            try:
-                self.sig.config.emit(gen, cfg)
-            except RuntimeError:                                  # the page is gone
-                pass
-        threading.Thread(target=work, daemon=True).start()
+                return {'error': f'{type(e).__name__}: {e}'}
+
+        def done(cfg):
+            if cfg is not None:
+                self._config_done(gen, cfg)
+        # bound: a configuration of a project replaced meanwhile is dropped; not listed (it follows every edit)
+        self.jobs.start('Edge watchdog configuration', work, done, owner=self, bound=True, visible=False)
 
     def _config_done(self, gen, cfg):
         if gen != self._cgen:
@@ -577,7 +592,7 @@ class EdgePage(QWidget):
         faults = self.faults()
         cfg = json.loads(json.dumps(self.cfg)) if self.cfg else None
         self._gen += 1
-        gen = self._gen
+        gen, key = self._gen, self._key()
         self.busy = True
         self.b_run.setEnabled(False)
         self.run_status.set(None, 'Running the watchdog…')
@@ -585,41 +600,49 @@ class EdgePage(QWidget):
         def work(progress, cancel):
             return ED.dry_run(snap, rec, faults, settings=st, variant=var_uid, cfg=cfg, progress=progress,
                               cancel=cancel)
+
+        def done(r):
+            self._done(gen, r, key)
+
+        def failed(m):
+            self._failed(gen, m)
+
+        def moved(f, text=''):
+            self._progress(gen, f, text)
+        # bound: the dry run is of this project's plan; one for a project replaced meanwhile is dropped
         win = self.ctx.window
         if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Edge watchdog dry run', work, lambda r: self._done(gen, r),
-                             lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.b_run.setEnabled(True)
-            return ok
-
-        def thread():
-            try:
-                r = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                self.sig.done.emit(gen, r)
-            except Exception as e:                            # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
+            ok = win.run_job(JOB, 'Edge watchdog dry run', work, done, failed, on_progress=moved, bound=True)
+        else:
+            ok = self.jobs.start('Edge watchdog dry run', work, done, failed, kind=JOB, owner=self,
+                                 on_progress=moved, bound=True, exclusive=True) is not None
+        if not ok:
+            self.busy = False
+            self.b_run.setEnabled(True)
+            self._show_status()
+            return False
+        self.bar.setValue(0)
         self.bar.show()
-        threading.Thread(target=thread, daemon=True).start()
         return True
 
-    def _progress(self, gen, f, text):
+    def _progress(self, gen, f, text=''):
         if gen == self._gen:
             self.bar.setValue(int(f * 1000))
             if text:
                 self.run_status.set(None, f'Running the watchdog… {text}')
 
-    def _done(self, gen, res):
+    def _done(self, gen, res, key=None):
         if gen != self._gen:
             return
         self.busy = False
         self.bar.hide()
         self.b_run.setEnabled(True)
-        self.result = res
+        if res is None:                                   # cancelled: what was shown before stays
+            self._show_status()
+            if self.result is None:
+                self.run_status.set(None, 'Cancelled.')
+            return
+        self.result, self._result_key = res, key
         self._show_result()
 
     def _failed(self, gen, msg):
@@ -635,16 +658,11 @@ class EdgePage(QWidget):
         self.b_export.setEnabled(res is not None)
         self.score_table.setRowCount(0)
         self.alert_table.setRowCount(0)
+        self._show_status()
         if res is None:
-            self.run_status.set(None, 'Not run yet.')
             self.cost.setText('')
             return
         m = res.metrics
-        sev = 'good' if ED.exit_code(res) == 0 else 'serious'
-        self.run_status.set(sev, f'{m["caught"]} of {m["faults"]} fault{"s" * (m["faults"] != 1)} caught · '
-                                 f'{m["false_alarms"]} false alarm{"s" * (m["false_alarms"] != 1)}'
-                                 + (f' · slowest {m["worst_delay_s"]:.1f} s' if m['worst_delay_s'] is not None
-                                    else '') + f' · {res.recording}')
         st = self.score_table
         st.setRowCount(len(res.faults))
         for i, f in enumerate(res.faults):
@@ -675,6 +693,22 @@ class EdgePage(QWidget):
         self.cost.setText(f'{m["frames"]} frames of {m["cameras"]} cameras over {m["recording_s"]:.1f} s · '
                           f'{m["cpu_ms_per_frame"] or 0:.1f} ms CPU per frame on this computer · '
                           + ' · '.join(res.report.get('notes', [])[:3]))
+
+    def _show_status(self):
+        """The dry run's line: its score, and that it is of an earlier state of the design when it is."""
+        res = self.result
+        if res is None:
+            self.run_status.set(None, 'Not run yet.')
+            return
+        m = res.metrics
+        sev = 'good' if ED.exit_code(res) == 0 else 'serious'
+        text = (f'{m["caught"]} of {m["faults"]} fault{"s" * (m["faults"] != 1)} caught · '
+                f'{m["false_alarms"]} false alarm{"s" * (m["false_alarms"] != 1)}'
+                + (f' · slowest {m["worst_delay_s"]:.1f} s' if m['worst_delay_s'] is not None else '')
+                + f' · {res.recording}')
+        if self.stale:
+            sev, text = 'warning', text + ' · for the design before the last change: run again'
+        self.run_status.set(sev, text)
 
     # ------------------------------------------------------------------ export
     def export_install(self, folder=None):

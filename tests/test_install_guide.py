@@ -181,6 +181,7 @@ def test_floor_plan_meets_requirement(planned):
 
 
 # ---------------------------------------------------------------------------------------------------------- images
+@pytest.mark.slow
 def test_aim_from_the_body_outline(planned, engine):
     p, _ = planned
     for tag, d in (('F', (0.8, -0.6, 0.5)), ('MR', (-1.1, 0.4, -0.7))):
@@ -203,6 +204,7 @@ def test_aim_says_when_the_body_is_not_in_view(planned, engine):
     assert not a['ok'] and 'boards' in a['why']
 
 
+@pytest.mark.slow
 def test_detect_on_plane_corner_accuracy(planned, engine):
     """Boards found in a capture from a pose 0.6° off the one the plane view is made with; the corners against their
     true projection."""
@@ -223,6 +225,7 @@ def test_detect_on_plane_corner_accuracy(planned, engine):
     assert np.median(e) < 0.3 and np.percentile(e, 95) < 0.8
 
 
+@pytest.mark.slow
 def test_stand_board_render_and_detect(engine):
     """A board on a stand drawn into a capture and found on its own plane, both cameras."""
     from vantage.core import samples
@@ -240,6 +243,7 @@ def test_stand_board_render_and_detect(engine):
 
 
 # ---------------------------------------------------------------------------------------------------------- end to end
+@pytest.mark.slow
 def test_session_end_to_end(planned, engine):
     """A rehearsed installation: the cameras a little off their plan, every stage's work on synthetic captures; the
     solved poses within 4σ of the truth on every axis, the coverage robust where the plan covers, the checks pass."""
@@ -325,6 +329,7 @@ def test_should_ask_policy():
     assert c.should_ask(st2, now=1030.0) == 'stage done: aim'
 
 
+@pytest.mark.slow
 def test_coach_against_fake_anthropic():
     """One exchange: the coach reads the state through its tool, looks at a camera (the JPEG goes in the tool
     result), answers; a figure the guide never gave is removed from the answer."""
@@ -350,6 +355,7 @@ def test_coach_against_fake_anthropic():
 
 
 # ---------------------------------------------------------------------------------------------------------- page
+@pytest.mark.gui
 def test_page_builds_and_walks_the_stages(planned):
     from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])

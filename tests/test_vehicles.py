@@ -45,6 +45,7 @@ def test_tyre_sizes():
     assert VL.tyre_width('235/55 R19') == 0.235
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('vid', [v.id for v in LIB])
 def test_a_template_body_has_the_stated_dimensions(vid):
     v = VL.by_id()[vid]
@@ -74,6 +75,7 @@ def test_a_template_body_has_the_stated_dimensions(vid):
             assert hub == pytest.approx(v.front_track / 2, abs=0.006) or abs(wc['FL'][1]) <= v.width / 2
 
 
+@pytest.mark.slow
 def test_the_old_template_keys_open_real_vehicles():
     names = {k: samples.template_project(k).vehicle.name for k in VL.ALIASES}
     assert names == {k: VL.by_id()[v].title for k, v in VL.ALIASES.items()}
@@ -242,6 +244,7 @@ def test_collada_triangles_polylists_units_and_node_transforms(tmp_path):
 from test_gui import app, win, pump, settle  # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.gui
 def test_a_downloaded_model_imports_with_the_vehicles_stated_figures(app, win, tmp_path, monkeypatch):  # noqa: F811
     from vantage.ui.dialogs.import_wizard import ImportWizard
     st = win.store
@@ -282,6 +285,7 @@ def test_a_downloaded_model_imports_with_the_vehicles_stated_figures(app, win, t
 
 
 # ---------------------------------------------------------------- the shaped bodies and the range rings
+@pytest.mark.gui
 @pytest.mark.parametrize('vid', ['tesla_model3_2024', 'renault_zoe_ph1', 'mercedes_sprinter_170_hr'])
 def test_a_library_body_has_lamps_trim_rims_and_a_windscreen(vid):
     from vantage.ui import viewport3d as V3
@@ -307,6 +311,8 @@ def test_a_library_body_has_lamps_trim_rims_and_a_windscreen(vid):
     assert 'Head lamps' not in [p.name for p in t.parts]
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_range_rings_overlay(app, win):  # noqa: F811
     from vantage.ui.context import OVERLAYS
     assert 'rings' in {k for k, *_ in OVERLAYS} and 'ov_rings' in win.actions_by_id

@@ -307,8 +307,9 @@ def _scatter(n, idx, vals, fill):
 def lidar_camera_association(project, engine, result=None, az_step=2.0, variant=None) -> list:
     """Per visible lidar of the variant, along its ground rings (beams that meet the ground within range, not stopped
     by the vehicle): the lidar's ground point density (points/m²: one point per its real azimuth step × the radial
-    spacing to the neighbouring rings) and the best visible camera's ground pixel density there (px/m²), and their
-    ratio, camera pixels per lidar point. Rings are sampled every az_step degrees.
+    spacing to the neighbouring rings; a rosette or raster lidar's from its scan pattern, core.lidar_patterns) and the
+    best visible camera's ground pixel density there (px/m²), and their ratio, camera pixels per lidar point. Rings
+    are sampled every az_step degrees.
 
     [{'tag', 'model', 'points' (K, 3), 'ring' (K,) channel index, 'lidar_pts_m2', 'cam_px_m2', 'ratio', 'camera'
       (K,) best camera tag or '', 'sectors': [{'sector', 'points', 'median_ratio', 'seen_pct'}]}]"""
@@ -346,6 +347,16 @@ def lidar_camera_association(project, engine, result=None, az_step=2.0, variant=
         arc = rho * math.radians(max(m.h_res, 1e-6))
         dens = 1.0 / np.maximum(dr * arc, 1e-9)                          # points / m²
         sel = ok & np.isfinite(dr)
+        # -- scan pattern (core.lidar_patterns, round 18): a rosette or raster lidar's own density on the ground,
+        # points per steradian towards the ground point × the solid angle a square metre of ground takes there
+        # (height / range³); the traced grid only says where to sample. None for the default rings: as above
+        from .lidar_patterns import counter as _pattern_counter
+        pattern = _pattern_counter(m)
+        if pattern is not None:
+            per_sr = pattern.per_steradian(S.scan_azimuths(m, az_step)[None, :], np.asarray(m.elevations())[:, None])
+            dens = per_sr * pos[2] / np.maximum(np.where(ok, t, 1.0), 1e-6) ** 3
+            sel = ok & (dens > 0)
+        # -- end scan pattern
         Pk = G[sel]
         ring = np.nonzero(sel)[0]
         lid = dens[sel]
@@ -470,7 +481,7 @@ def probe_readout(project, engine, point_xy, kind='pedestrian', drift_deg=0.2, r
             row['incidence_deg'] = round(math.degrees(math.acos(min(abs(d[2]) / max(np.linalg.norm(d), 1e-9), 1.0))), 2)
             _, _, thc, _ = _project(cam, intr, Q.mean(axis=0)[None])
             row['dr_dtheta_px_per_rad'] = round(float(dr_dtheta(max(float(thc[0]), 1e-4), intr.f_mm, intr.projection,
-                                                                 intr.kb) / intr.pixel_mm), 1)
+                                                                 intr.kb, intr.radial) / intr.pixel_mm), 1)
             row['drift_cm'] = {k: round(x, 2) for k, x in drift_shift_cm(C, R, base, drift_deg).items()}
         rows.append(row)
     return {'kind': kind, 'about': PROBES[kind], 'point': base, 'points': Pp, 'drift_deg': float(drift_deg),

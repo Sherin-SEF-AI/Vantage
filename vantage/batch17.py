@@ -616,7 +616,9 @@ def _lab(fn) -> int:
 
 
 def _client(url):
-    from .lab.client import LabClient
+    from .lab.client import LabClient, env_url
+    if env_url():                       # VANTAGE_LAB_TOKEN is VANTAGE_LAB_URL's: the client gives it to that server
+        return LabClient(url)           # only, and uses the saved token for any other
     tok = os.environ.get('VANTAGE_LAB_TOKEN') or None
     return LabClient(url, token=tok)
 

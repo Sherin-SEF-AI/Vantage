@@ -30,7 +30,8 @@ from vantage.core import exporters as ex  # noqa: E402
 
 # the formats written here: the research and AV-stack bridges (exporters._BRIDGES) have their own tests in
 # tests/test_research_exports.py and the bridged modules' test files
-CLASSIC = [f for f in ex.FORMATS if f.id not in ex._BRIDGES and f.id not in ex._F17]   # round 17's: test_round17_wiring
+# round 17's are in test_round17_wiring, round 18's (exporters18) each in their study's own test file
+CLASSIC = [f for f in ex.FORMATS if f.id not in ex._BRIDGES and f.id not in ex._F17 and f.id not in ex._F18]
 from vantage.core.analysis import Engine  # noqa: E402
 from vantage.core.lens import Lens, r_of_theta, resolve  # noqa: E402
 from vantage.core.mathutil import BODY_TO_OPTICAL, rot_zyx  # noqa: E402
@@ -122,6 +123,7 @@ def test_formats_registry():
         ex.format_by_id('nope')
 
 
+@pytest.mark.slow
 def test_export_writes_every_file(sample, exported):
     p, _ = sample
     out, paths, steps = exported
@@ -168,6 +170,7 @@ def test_export_writes_every_file(sample, exported):
 
 
 # ----------------------------------------------------------------------------- extrinsics
+@pytest.mark.slow
 def test_json_extrinsics(sample, exported):
     p, _ = sample
     out, _, _ = exported
@@ -199,6 +202,7 @@ def test_json_extrinsics(sample, exported):
         assert np.allclose(T[:3, 2], R[:, 0], atol=1e-6)
 
 
+@pytest.mark.slow
 def test_yaml_matches_json(sample, exported):
     out, _, _ = exported
     y = yaml.safe_load((out / 'extrinsics.yaml').read_text('utf-8'))
@@ -207,6 +211,7 @@ def test_yaml_matches_json(sample, exported):
     assert y == j
 
 
+@pytest.mark.slow
 def test_csv(sample, exported):
     p, _ = sample
     out, _, _ = exported
@@ -283,6 +288,7 @@ def _ground_points(cam, intr, W2O):
     return P[keep], np.stack([u[keep], v[keep]], axis=1)
 
 
+@pytest.mark.slow
 def test_opencv_yaml_reprojects_like_the_app(sample, exported):
     cv2 = pytest.importorskip('cv2')
     p, _ = sample
@@ -342,6 +348,7 @@ def test_kb_fit_for_other_projections(sample, images, tmp_path):
 
 
 # ----------------------------------------------------------------------------- ROS 2
+@pytest.mark.slow
 def test_urdf(sample, exported):
     p, _ = sample
     out, _, _ = exported
@@ -382,6 +389,7 @@ def _quat_matrix(x, y, z, w):
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
+@pytest.mark.slow
 def test_launch_file(sample, exported):
     p, _ = sample
     out, _, _ = exported
@@ -406,6 +414,7 @@ def test_launch_file(sample, exported):
 
 
 # ----------------------------------------------------------------------------- Jetson
+@pytest.mark.slow
 def test_jetson_config(sample, exported):
     p, _ = sample
     out, _, _ = exported
@@ -433,6 +442,7 @@ def _dxf_pairs(text):
     return [(int(lines[i]), lines[i + 1]) for i in range(0, len(lines), 2)]
 
 
+@pytest.mark.slow
 def test_dxf(sample, exported):
     p, res = sample
     out, _, _ = exported
@@ -460,6 +470,7 @@ def test_dxf(sample, exported):
     assert np.allclose((b - a) / np.linalg.norm(b - a), rot_zyx(c.yaw, c.pitch, c.roll)[:, 0], atol=1e-2)
 
 
+@pytest.mark.slow
 def test_step(sample, exported):
     p, _ = sample
     out, _, _ = exported
@@ -486,6 +497,7 @@ def test_step(sample, exported):
 
 
 # ----------------------------------------------------------------------------- documents
+@pytest.mark.slow
 def test_pdfs(exported):
     out, _, _ = exported
     for name in ('mount-sheet.pdf', 'report.pdf'):
@@ -494,6 +506,7 @@ def test_pdfs(exported):
         assert b'%%EOF' in data[-64:]
 
 
+@pytest.mark.slow
 def test_pdf_pages_render(exported, qapp):
     QtPdf = pytest.importorskip('PyQt6.QtPdf')
     from PyQt6.QtCore import QSize
@@ -510,6 +523,7 @@ def test_pdf_pages_render(exported, qapp):
     doc.close()
 
 
+@pytest.mark.slow
 def test_report_html(sample, exported, images):
     p, res = sample
     out, _, _ = exported
@@ -551,6 +565,7 @@ def test_missing_image_raises(sample, tmp_path):
         ex.export(['bev_png'], p, res, ex.ExportOptions(out_dir=str(tmp_path), images={'bev': b'GIF89a...'}))
 
 
+@pytest.mark.slow
 def test_images_written_verbatim(sample, exported, images):
     out, _, _ = exported
     assert (out / 'viewport.png').read_bytes() == images['viewport']
@@ -561,6 +576,7 @@ def test_images_written_verbatim(sample, exported, images):
 
 
 # ----------------------------------------------------------------------------- preview
+@pytest.mark.slow
 def test_preview_text_matches_export(sample, images, tmp_path):
     p, res = sample
     opts = _opts(tmp_path / 'exports' / 'v3', images)
@@ -595,6 +611,7 @@ def test_preview_binary_descriptions(sample, images, tmp_path):
     assert d.startswith('6 PNG files') and rel.endswith('/views/F.png')
 
 
+@pytest.mark.slow
 def test_bev_lut_files(sample, exported):
     """Remap tables: sizes match the JSON header and the weights of all cameras sum to 255 where covered."""
     p, _ = sample
@@ -636,6 +653,7 @@ def test_number_formatting():
 
 
 # ----------------------------------------------------------------------------- robustness
+@pytest.mark.slow
 def test_exports_without_analysis_result(sample, tmp_path, qapp, monkeypatch):
     """No mesh analysis (result None): every non-image format still exports."""
     from vantage import workdir

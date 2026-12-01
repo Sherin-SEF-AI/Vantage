@@ -258,6 +258,7 @@ def test_camera_figures_on_the_sample(sample, engine):
     assert fm['shared'] == ['T2'] and fm['sigma']['y_mm'] < 0.5 * f['sigma']['y_mm']
 
 
+@pytest.mark.slow
 def test_suggestions_move_and_add_boards_and_apply(engine):
     p = samples.tigor_sample_project()
     p.targets = [t for t in p.targets if t.name in ('T1', 'T4', 'T6', 'T8', 'T5')]
@@ -303,6 +304,7 @@ def test_suggestions_move_and_add_boards_and_apply(engine):
 
 
 # ============================================================================ Monte Carlo against the real solves
+@pytest.mark.slow
 def test_monte_carlo_matches_the_joint_solve_with_exact_boards(engine):
     p = samples.tigor_sample_project()
     res = OB.run(p, engine, _st(boards_placed=False, pixel_sigma=0.4))
@@ -382,6 +384,7 @@ def test_monte_carlo_tells_a_solve_that_stopped_short(engine, monkeypatch):
     assert mc['cameras']['stalled'] == 0 and mc['joint_agree']
 
 
+@pytest.mark.slow
 def test_monte_carlo_lidar_pair_matches_the_calibration_solve(engine):
     p, v = _rig()
     _only(p, ('F',), ('L1',))
@@ -540,6 +543,7 @@ def test_fusion_cancel(engine):
 
 
 # ============================================================================ the study end to end
+@pytest.mark.slow
 def test_run_on_the_data_rig_exports_and_summary(engine, tmp_path):
     p, v = _rig()
     st = OB.ObservabilitySettings.from_dict({'reflectors': [{'name': 'CR1', 'x': 9.0, 'y': 0.5, 'z': 0.5},
@@ -647,6 +651,7 @@ def _row(t, text, col=0):
     return next(r for r in range(t.rowCount()) if t.item(r, col) is not None and t.item(r, col).text() == text)
 
 
+@pytest.mark.gui
 def test_page_runs_shows_applies_verifies_and_undoes(app, win, tmp_path):
     from vantage.ui.workspaces.observability_ws import ObservabilityPage
     p, v = _rig()
@@ -779,6 +784,7 @@ def test_page_runs_shows_applies_verifies_and_undoes(app, win, tmp_path):
     assert not pg.fusion_maps.maps
 
 
+@pytest.mark.gui
 def test_page_without_targets_and_hidden(app, win):
     from vantage.ui.workspaces.observability_ws import ObservabilityPage
     p = samples.tigor_sample_project()
@@ -797,7 +803,7 @@ def test_page_without_targets_and_hidden(app, win):
         pj.targets = samples.tigor_targets()
     win.store.edit('targets', add, 'targets back')
     pump(app, 0.2)
-    assert pg._dirty and pg.result.cameras[0]['sigma'] is None
+    assert pg._fields_dirty and pg.result.cameras[0]['sigma'] is None
     win.set_page('observability')
     _wait(app, lambda: not pg.busy and not pg.stale, 120)
     assert pg.result.cameras[0]['sigma'] is not None and pg.cams.item(0, 8).text() != 'Critical'

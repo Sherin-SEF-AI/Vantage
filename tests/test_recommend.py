@@ -120,10 +120,11 @@ def test_a_simulated_pitch_for_the_selected_camera_is_the_engines_own(sample):
     assert RC.pitch_hint(sample.p, sample.e, 'QR') is None
     r = _by(RC.ground_rules(_state(sample), RC.Context(selection=(('camera', 'QR', 'QR'),))), 'density:QR')
     assert 'try pitch' not in r.title and r.title.startswith("Raise QR's minimum density")
-    # the quarter cameras pitched 10° down: pitching QR back up helps
+    # the quarter cameras pitched 15° down: pitching QR back up helps (at 10° no 2° or 4° step raises QR's lowest
+    # density, 2 m off the rear corner, since the ground grid follows the body's exact plan outline)
     p = samples.tigor_sample_project()
     for t in ('QR', 'QL'):
-        p.variant.by_tag(t).pitch += 10
+        p.variant.by_tag(t).pitch += 15
     e = Engine()
     res = e.analyse(p)
     sample = SimpleNamespace(p=p, e=e, res=res, issues=[], worst=None)
@@ -154,6 +155,7 @@ def test_a_simulated_pitch_for_the_selected_camera_is_the_engines_own(sample):
     print(f'\npitch_hint for QR: {h["delta"]:+g}° in {ms:.0f} ms (off the UI thread)')
 
 
+@pytest.mark.slow
 def test_the_image_scale_that_fits_is_built_and_checked():
     from vantage.core import simrig as SR
     from vantage.sim import carla_bridge as CB
@@ -618,6 +620,7 @@ def _fake_carla(tmp_path):
     return str(root)
 
 
+@pytest.mark.gui
 def test_empty_state_lists_recommendations_with_their_buttons_and_the_header_chip(app, win, groq, work):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -660,6 +663,7 @@ def test_empty_state_lists_recommendations_with_their_buttons_and_the_header_chi
     assert not groq.raw and not groq.requests
 
 
+@pytest.mark.gui
 def test_ask_sends_the_prompt_and_goal_starts_agent_mode(app, win, groq, work):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -685,6 +689,7 @@ def test_ask_sends_the_prompt_and_goal_starts_agent_mode(app, win, groq, work):
     assert 'AGENT MODE' in groq.requests[-1]['messages'][0]['content']
 
 
+@pytest.mark.gui
 def test_plan_it_gives_a_plan_card_that_is_not_approved(app, win, groq, work, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -716,6 +721,8 @@ def test_plan_it_gives_a_plan_card_that_is_not_approved(app, win, groq, work, tm
     assert ('plan', card.plan.id, f'plan {card.plan.id}') in panel.recommender.context.selection
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_open_switches_the_page_and_runs_nothing(app, win, groq, work):
     v = next(v for v in win.store.project.variants if v.sensors)
 
@@ -745,6 +752,8 @@ def test_open_switches_the_page_and_runs_nothing(app, win, groq, work):
     assert win.page_name() == 'viewports' and not started
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_the_live_strip_follows_the_selection_and_an_edit_and_undo_it_only_shows(app, win, groq, work):
     _ready(win)
     win.show_assistant()
@@ -796,6 +805,7 @@ def test_the_live_strip_follows_the_selection_and_an_edit_and_undo_it_only_shows
     assert not groq.raw
 
 
+@pytest.mark.gui
 def test_refresh_is_debounced_and_keeps_its_order(app, win, groq, work):
     _ready(win)
     win.show_assistant()
@@ -819,6 +829,7 @@ def test_refresh_is_debounced_and_keeps_its_order(app, win, groq, work):
     assert all(panel.empty_list.rows[k] is w for k, w in rows.items())   # rows kept, not rebuilt
 
 
+@pytest.mark.gui
 def test_next_steps_under_an_answer_with_groq(app, win, groq, work):
     from vantage.ui.assistant import AssistantTurn, NextSteps
     _ready(win)
@@ -849,6 +860,7 @@ def test_next_steps_under_an_answer_with_groq(app, win, groq, work):
         groq.requests[-1]['messages'][-1]['content']
 
 
+@pytest.mark.gui
 def test_plan_card_revision_chips_follow_up_the_plan(app, win, groq, work):
     from vantage.ui.assistant import CopilotCard
     _ready(win)
@@ -868,6 +880,8 @@ def test_plan_card_revision_chips_follow_up_the_plan(app, win, groq, work):
     assert pl.status == 'draft' and not CP.records(win.store.project)    # a revision asks; nothing approved
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_the_carla_page_context(app, win, groq, work, tmp_path):
     from vantage.core import simrig as SR
     win.ctx.settings.setValue('sim/carla_root', _fake_carla(tmp_path))
@@ -903,6 +917,7 @@ def test_the_carla_page_context(app, win, groq, work, tmp_path):
 
 
 # ============================================================================================ Claude
+@pytest.mark.gui
 def test_next_steps_with_claude(app, win, work, monkeypatch):
     pytest.importorskip('anthropic', reason='the anthropic SDK is not installed in this Python (optional)')
     from fake_anthropic import FakeAnthropic

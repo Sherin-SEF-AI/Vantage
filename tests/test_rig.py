@@ -217,6 +217,8 @@ def _rig_group(out):
     return next(it for it in items if it.text(0).startswith('Rig ('))
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_add_a_preset_from_the_vehicle_menu_edit_it_and_undo(app, win):
     st = win.store
     blind0 = win.ctx.analysis.result.metrics['blind_m2']
@@ -277,6 +279,8 @@ def test_add_a_preset_from_the_vehicle_menu_edit_it_and_undo(app, win):
     assert len(st.project.rig) == 2
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_rig_is_drawn_picked_and_carries_a_placed_camera(app, win):
     st = win.store
     from vantage.ui.rigview import add_preset

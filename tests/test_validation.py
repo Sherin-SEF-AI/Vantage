@@ -57,6 +57,8 @@ def test_settings_are_tolerant_and_round_trip():
 
 
 # ----------------------------------------------------------------------------- a quick run and its report
+@pytest.mark.slow
+@pytest.mark.subprocess
 def test_a_quick_run_passes_every_check(quick):
     failed = [(c.id, c.error, c.tolerance, c.exception) for c in quick.failed]
     assert not failed, failed
@@ -70,6 +72,7 @@ def test_a_quick_run_passes_every_check(quick):
     json.dumps(s, allow_nan=False)
 
 
+@pytest.mark.slow
 def test_the_report_files(quick, tmp_path):
     paths = V.export(quick, None, str(tmp_path))
     names = {os.path.relpath(p, tmp_path).replace(os.sep, '/') for p in paths}
@@ -185,6 +188,7 @@ def test_a_check_that_raises_fails_and_the_suite_goes_on(monkeypatch):
 
 
 # ----------------------------------------------------------------------------- reproducible, project untouched, cancel
+@pytest.mark.slow
 def test_seeded_checks_reproduce_exactly():
     ids = ['suspension.balance', 'gnss.pose_budget', 'occlusion.ground_visibility']
     a, _ = _run_ids(ids, quick=True, seed=7)
@@ -204,6 +208,7 @@ def _state(p):
     return json.dumps(d, sort_keys=True, default=str)
 
 
+@pytest.mark.slow
 def test_the_project_given_is_looked_at_but_not_changed():
     from vantage.core import samples
     p = samples.tigor_sample_project()
@@ -216,6 +221,7 @@ def test_the_project_given_is_looked_at_but_not_changed():
     assert set(res.check('formats.kitti').detail) >= {'reference rig', 'project'}
 
 
+@pytest.mark.slow
 def test_a_project_without_a_vehicle_falls_back_to_the_sample():
     from vantage.core.project import Project
     p = Project()
@@ -254,6 +260,7 @@ def test_command_line_lists_runs_and_writes(tmp_path, capsys):
     assert main([str(tmp_path / 'y'), '--project', str(tmp_path / 'missing.vantage'), '--models', 'sun']) == 4
 
 
+@pytest.mark.slow
 def test_cube_depths_off_the_surface_fail_the_depth_check(monkeypatch):
     """Every cube-map depth 10 % long (as a centroid's distance often was): occlusion.cube_depth fails, the hit/miss
     checks do not notice."""

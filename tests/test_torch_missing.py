@@ -55,6 +55,7 @@ def test_core_and_batch_refuse_cleanly(no_torch):
 from test_gui import app, win, pump  # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.gui
 def test_pages_refuse_with_the_message(win, no_torch):
     from vantage.ui.workspaces.optimiser_ws import OptimiserPage
     from vantage.ui.workspaces.splat_ws import SplatPage

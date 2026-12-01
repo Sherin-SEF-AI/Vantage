@@ -413,6 +413,7 @@ def _type_into_field(app, f, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_page_suggests_groups_applies_and_undoes(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -463,6 +464,8 @@ def test_page_suggests_groups_applies_and_undoes(app, win, tmp_path):
     assert json.loads((tmp_path / 'sync_plan.json').read_text())['lidar']['tag'] == lidar.tag
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_second_lidar_phases_and_leaving_the_page(app, win):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

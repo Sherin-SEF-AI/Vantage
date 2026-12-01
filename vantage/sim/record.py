@@ -189,7 +189,7 @@ class Recorder:
         if self.bag is not None and not self.bag.closed:
             try:
                 self.bag.close()
-            except Exception:
+            except Exception:           # noqa: BLE001 — tidying up after a cancel or failure: its files go next
                 pass
         for path in self.created:
             if os.path.basename(path) == 'nuscenes':

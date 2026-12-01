@@ -352,7 +352,8 @@ def test_budget_without_heading_or_accuracy_figures_says_so():
 
 
 # ----------------------------------------------------------------------------- cache, settings, robustness
-def test_the_sky_is_cached_until_something_it_depends_on_changes():
+@pytest.mark.perf
+def test_the_sky_is_cached_until_something_it_depends_on_changes(monkeypatch, perf_factor):
     p = _car()
     v = p.variant
     v.sensors += [_ant(), Sensor(kind='lidar', model_id='ouster_os1_128', tag='L1', x=0.5, y=0.0, z=1.9)]
@@ -360,9 +361,12 @@ def test_the_sky_is_cached_until_something_it_depends_on_changes():
     a1 = G.run(p, e).antennas[0]
     assert G.run(p, e).antennas[0] is a1
     import time
+    skies, compute = [], G._compute_sky
+    monkeypatch.setattr(G, '_compute_sky', lambda *a, **k: skies.append(a) or compute(*a, **k))
     t = time.perf_counter()
     G.issues(p, e.vehicle_geom(p))
-    assert time.perf_counter() - t < 0.05                                       # cheap for the Issues list
+    assert not skies and time.perf_counter() - t < 0.05 * perf_factor            # cheap for the Issues list
+    monkeypatch.setattr(G, '_compute_sky', compute)
     v.sensors[1].x = 0.9                                                         # another sensor moves
     a2 = G.run(p, e).antennas[0]
     assert a2 is not a1 and a2.blockers[0]['share'] > a1.blockers[0]['share']
@@ -493,6 +497,7 @@ def _type_into_field(app, f, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_page_picks_an_antenna_edits_the_mask_undoes_and_exports(app, win, tmp_path):
     from PyQt6.QtCore import QPoint, Qt
     from PyQt6.QtTest import QTest

@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
+
 SCHEMA = 'vantage.framing/1'
 FRAME = 'vehicle (ISO 8855, rear axle): x forward, y left, z up'
 SEVERITIES = ('critical', 'serious', 'warning', 'note', 'good')
@@ -1316,7 +1318,7 @@ def verify_step(text: str, res: FramingResult | None = None) -> dict:
     finally:
         try:
             gmsh.finalize()
-        except Exception:
+        except Exception:               # noqa: BLE001 — tidying up (gmsh raises plain Exception): the result stands
             pass
         if path:
             os.unlink(path)
@@ -1520,7 +1522,7 @@ def inputs_key(project, variant=None) -> str:
                        'library': project.section('library')}, sort_keys=True, default=str)
 
 
-_ISSUES: dict = {}
+_ISSUES = ResultCache(8, 'framing issues')
 
 
 def issues(project, vg=None) -> list:
@@ -1536,9 +1538,7 @@ def issues(project, vg=None) -> list:
     res = synthesise(project)
     out = [rules.Issue(f['severity'], f['message'], f'{res.variant} · frame', list(f.get('uids', [])), 'framing')
            for f in res.findings if f['severity'] in ('critical', 'serious', 'warning')]
-    if len(_ISSUES) > 8:
-        _ISSUES.pop(next(iter(_ISSUES)))
-    _ISSUES[key] = out
+    _ISSUES.put(key, out)
     return list(out)
 
 

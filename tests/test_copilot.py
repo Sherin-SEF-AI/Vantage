@@ -81,6 +81,7 @@ def _with_targets(p, *labels):
 
 
 # ============================================================================================ plans of every kind
+@pytest.mark.slow
 def test_a_carla_drive_plan_states_every_value_its_source_and_the_documented_limits(work):
     p = _rig()
     st = CP.resolve_step(p, 'carla_run', [
@@ -107,6 +108,7 @@ def test_a_carla_drive_plan_states_every_value_its_source_and_the_documented_lim
     assert any('starts its own' in n for n in st.notes)
 
 
+@pytest.mark.slow
 def test_values_out_of_range_are_forced_by_a_limit_and_unknown_keys_are_errors(work):
     p = _rig()
     st = CP.resolve_step(p, 'carla_run', [V('traffic', 900), V('image_scale', 0.2), V('duration_s', 2),
@@ -122,6 +124,7 @@ def test_values_out_of_range_are_forced_by_a_limit_and_unknown_keys_are_errors(w
     assert not nope.ok and 'Unknown step kind' in nope.errors[0]
 
 
+@pytest.mark.slow
 def test_the_render_budget_lowers_a_chosen_image_scale_and_refuses_a_requested_one(work):
     p = _rig()
     chosen = CP.resolve_step(p, 'carla_run', [V('image_scale', 1.0, 'copilot', 'full size'), V('port', 2400),
@@ -391,6 +394,7 @@ def _step(p, kind, values, work):
     return st
 
 
+@pytest.mark.gui
 def test_the_card_says_every_value_of_every_kind_in_words_with_the_json_kept(work, monkeypatch):
     from vantage.core import detection as DT
     from vantage.ui import assistant as UA
@@ -438,6 +442,7 @@ def test_the_card_says_every_value_of_every_kind_in_words_with_the_json_kept(wor
         'Vantage heavy rain · ClearNoon'
 
 
+@pytest.mark.gui
 def test_the_change_line_says_each_changed_setting_in_words(work):
     from vantage.ui import assistant as UA
     p = _rig()
@@ -474,6 +479,7 @@ def test_the_change_line_says_each_changed_setting_in_words(work):
                                       'Traffic 30 → 20 vehicles (not used by this scenario)']
 
 
+@pytest.mark.slow
 def test_forced_only_when_the_page_changes_the_meaning_and_unused_settings_are_not_decisions(work):
     p = _rig()
     f = p.variant.by_tag('F')
@@ -544,6 +550,7 @@ def test_forced_only_when_the_page_changes_the_meaning_and_unused_settings_are_n
     assert CP.unused('sample_dataset', {}) == {} and CP.unused('export', {}) == {}
 
 
+@pytest.mark.gui
 def test_the_design_fields_the_copilot_knows_are_the_experiment_pages_own():
     from vantage.ui.workspaces.experiments_ws import DESIGN_FIELDS
     from vantage.core import experiments as EX
@@ -551,7 +558,8 @@ def test_the_design_fields_the_copilot_knows_are_the_experiment_pages_own():
     assert page == CP.DESIGN_USES
 
 
-def test_batch_runs_an_approved_plan_and_refuses_anything_else(work, tmp_path, capsys):
+@pytest.mark.slow
+def test_batch_runs_an_approved_plan_and_refuses_anything_else(work, tmp_path, capsys, monkeypatch):
     from vantage.core import provenance as PV
     p = _rig()
     p.analysis.dataset = {'image_scale': 0.1}
@@ -562,9 +570,10 @@ def test_batch_runs_an_approved_plan_and_refuses_anything_else(work, tmp_path, c
         {'kind': 'export', 'label': 'Extrinsics', 'values': [V('formats', ['extrinsics_json'])]}],
         'Sample, study, export', '', working_dir=work)
     assert plan.ok, plan.errors
+    path = str(tmp_path / 'rig.vantage')
+    p.save(path)                            # (an approval names its project file: the project has one first)
     rec, _ = CP.approve(p, plan, working_dir=work)
     CP.add_record(p, rec)
-    path = str(tmp_path / 'rig.vantage')
     p.save(path)
     out = tmp_path / 'planrun'
     code = _batch([path, '--run-plan', rec['id'], str(out)])
@@ -580,8 +589,22 @@ def test_batch_runs_an_approved_plan_and_refuses_anything_else(work, tmp_path, c
     run = json.loads((out / 'copilot_plan.json').read_text())
     assert run['runs'][-1]['via'] == 'batch' and [s['status'] for s in run['runs'][-1]['steps']] == ['done'] * 3
     assert run['provenance']['plan']['plan'] == rec['id']
-    # refused: an unknown plan, a record changed after approval
+    # refused: an unknown plan, a plan approved for another project file, one approved on another computer, a
+    # record changed after approval
     assert _batch([path, '--run-plan', 'PNOTHERE', str(tmp_path / 'x')]) == CP.EXIT_REFUSED
+    capsys.readouterr()
+    import shutil
+    (tmp_path / 'elsewhere').mkdir()
+    copy_path = str(tmp_path / 'elsewhere' / 'rig.vantage')
+    shutil.copy(path, copy_path)                # the same bytes in another project file: not approved there
+    assert _batch([copy_path, '--run-plan', rec['id'], str(tmp_path / 'c')]) == CP.EXIT_REFUSED
+    assert CP.ELSEWHERE in capsys.readouterr().err and not (tmp_path / 'c').exists()
+    with monkeypatch.context() as m:            # another computer: its own approval key, not this one's
+        m.setattr(CP, '_key_path', lambda: str(tmp_path / 'another-computer.key'))
+        assert _batch([path, '--run-plan', rec['id'], str(tmp_path / 'm')]) == CP.EXIT_REFUSED
+        assert CP.ELSEWHERE in capsys.readouterr().err and not (tmp_path / 'm').exists()
+    assert _batch([path, '--run-plan', rec['id'], str(tmp_path / 'again')]) == 0      # here, this file: it still runs
+    capsys.readouterr()
     from vantage.core.project import Project
     q = Project.load(path)
     q.analysis.copilot['plans'][0]['steps'][0]['settings']['duration_s'] = 9.0
@@ -798,6 +821,8 @@ DRIVE = [V('duration_s', 1), V('image_scale', 0.05), V('traffic', 1), V('warmup_
          V('tm_port', 8500, 'copilot', 'free')]
 
 
+@pytest.mark.gui
+@pytest.mark.subprocess
 def test_plan_card_edit_diff_open_approve_record_and_the_page_run(app, win, groq, tmp_path, monkeypatch):
     from vantage import workdir
     from vantage.sim import server as SV
@@ -896,6 +921,7 @@ def test_plan_card_edit_diff_open_approve_record_and_the_page_run(app, win, groq
         workdir.put(win.ctx.settings, str(old_work or ''))
 
 
+@pytest.mark.gui
 def test_plan_card_shows_values_in_words_keeps_the_json_greys_unused_and_edits_a_list(app, win, work):
     from PyQt6.QtGui import QColor
     from PyQt6.QtWidgets import QLineEdit
@@ -959,6 +985,7 @@ def test_plan_card_shows_values_in_words_keeps_the_json_greys_unused_and_edits_a
         pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_consent_reject_and_what_was_sent(app, win, groq, tmp_path):
     _ready(win, consent=False)
     win.show_assistant()
@@ -995,6 +1022,7 @@ def test_consent_reject_and_what_was_sent(app, win, groq, tmp_path):
     win.ctx.settings.setValue('assistant/daily_cap', 0)
 
 
+@pytest.mark.gui
 def test_preferences_switch_provider_and_say_when_the_sdk_is_missing(app, win, monkeypatch):
     from vantage.ui.dialogs.misc import PreferencesDialog
     K.delete('groq')
@@ -1028,6 +1056,7 @@ def test_preferences_switch_provider_and_say_when_the_sdk_is_missing(app, win, m
     K.delete('claude')
 
 
+@pytest.mark.gui
 def test_every_page_refuses_a_plan_without_its_approval_record(app, win, tmp_path):
     """The gate is in the pages' own Run entry points: reached from a plan (a ticket), each refuses unless the project
     holds that plan's intact approval record with exactly the page's settings."""

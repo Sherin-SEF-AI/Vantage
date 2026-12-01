@@ -53,6 +53,7 @@ def test_initialize_lists_tools_and_answers_errors_as_json_rpc():
     assert srv.handle({'jsonrpc': '2.0', 'id': 4, 'method': 'nope'})['error']['code'] == -32601
 
 
+@pytest.mark.subprocess
 def test_stdio_server_in_a_process_edits_a_project_file(tmp_path, sample):
     path = str(tmp_path / 'tigor.vantage')
     sample.save(path)
@@ -200,6 +201,7 @@ def test_a_seam_is_set_by_hand_or_handed_back_to_the_automatic_placement(sample,
         E.apply(_proj(sample), [{'op': 'set', 'target': 'variant', 'props': {'seams': [{'between': ['QR', 'MR']}]}}])
 
 
+@pytest.mark.slow
 def test_edit_project_sets_a_seam_with_the_stitched_view_before_and_after(tmp_path, sample, monkeypatch):
     from vantage.core.project import Project
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'cfg'))
@@ -241,6 +243,7 @@ def test_edit_project_sets_a_seam_with_the_stitched_view_before_and_after(tmp_pa
     assert not err and 'stitched_view' in doc                                  # a camera moves the seams too
 
 
+@pytest.mark.slow
 def test_simulate_changes_compares_seam_angles_by_where_the_object_vanishes(tmp_path, sample, analysed, monkeypatch):
     from vantage.core import stitched_objects as so
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'cfg'))
@@ -290,6 +293,7 @@ def test_simulate_changes_compares_seam_angles_by_where_the_object_vanishes(tmp_
     assert not err and len(doc['stitched_view']['seams']) == len(seams['seams'])
 
 
+@pytest.mark.slow
 def test_get_seams_advises_angles_that_edit_project_applies(tmp_path, sample, analysed, monkeypatch):
     from vantage.core import stitched_objects as so
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'cfg'))
@@ -327,6 +331,7 @@ def test_get_seams_advises_angles_that_edit_project_applies(tmp_path, sample, an
 
 
 # ======================================================================= a file
+@pytest.mark.slow
 def test_file_session_saves_each_change_keeps_a_backup_and_undoes(tmp_path, sample, monkeypatch):
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'cfg'))
     path = str(tmp_path / 'p.vantage')
@@ -365,6 +370,8 @@ def test_a_file_open_in_a_window_is_left_to_the_window(tmp_path, sample, monkeyp
 
 
 # ======================================================================= batch jobs
+@pytest.mark.slow
+@pytest.mark.subprocess
 def test_run_batch_runs_jobs_on_the_project_as_it_is(tmp_path, sample, monkeypatch):
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'cfg'))
     path = str(tmp_path / 'p.vantage')
@@ -389,6 +396,7 @@ def test_run_batch_runs_jobs_on_the_project_as_it_is(tmp_path, sample, monkeypat
 
 
 # ======================================================================= the window
+@pytest.mark.gui
 def test_claude_works_in_the_open_window_as_undo_steps(app_win):
     app, w = app_win
     from vantage.ui.mcp_bridge import enabled
@@ -501,6 +509,7 @@ def app_win():
     _pump(app, 0.2)
 
 
+@pytest.mark.gui
 def test_tools_that_edit_the_active_variant_work_in_the_open_window(app_win):
     """A tool whose edit names the 'variant' section (add_thermal_camera: ['variant', 'library']) used to fail in the
     window with KeyError: 'variant' (the bridge saved the section by the raw key before mapping it to the active one)."""
@@ -529,6 +538,7 @@ def test_tools_that_edit_the_active_variant_work_in_the_open_window(app_win):
     assert redo.text().startswith('Redo Claude ·'), redo.text()
 
 
+@pytest.mark.slow
 def test_file_mode_saves_into_a_new_folder_and_diffs_a_home_relative_revision(tmp_path, monkeypatch):
     """save_project into a folder that does not exist yet creates it; diff_projects takes ~/…@REV as well as a plain
     path (it used to expand ~ only for its own check, then fail in git)."""
@@ -629,6 +639,7 @@ def test_big_results_come_whole_over_mcp_and_as_valid_json_in_the_chat(tmp_path,
     assert json.loads(T.dump(big, None)) == big
 
 
+@pytest.mark.slow
 def test_file_mode_counts_keeps_studies_logs_undo_and_names_the_blind_patch(tmp_path, sample, monkeypatch):
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'cfg'))
     path = str(tmp_path / 'p.vantage')
@@ -666,7 +677,8 @@ def test_file_mode_counts_keeps_studies_logs_undo_and_names_the_blind_patch(tmp_
     assert kinds[-1] == 'undo' and 'edit' in kinds
 
 
-def test_a_job_cancelled_while_queued_ends_at_once():
+@pytest.mark.perf
+def test_a_job_cancelled_while_queued_ends_at_once(perf_factor):
     from vantage.mcp.jobs import Jobs
     gate, ended = threading.Event(), []
 
@@ -679,7 +691,7 @@ def test_a_job_cancelled_while_queued_ends_at_once():
     js.cancel(b['job_id'])
     t0 = time.time()
     job = js.get(b['job_id'], wait_s=5)
-    assert time.time() - t0 < 1.0 and job.state == 'cancelled' and job.done.is_set()
+    assert time.time() - t0 < min(1.0 * perf_factor, 4.0) and job.state == 'cancelled' and job.done.is_set()
     assert [j.id for j in ended] == [b['job_id']]
     q0 = job.summary()['queued_s']
     time.sleep(0.3)

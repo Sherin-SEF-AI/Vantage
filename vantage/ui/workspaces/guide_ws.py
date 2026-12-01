@@ -5,20 +5,27 @@ Left: the eight stages, each closed by a test, and what to do in the current one
 the stage needs drawn over it: the port check's brightness, the planned and the measured body outline with the turn and
 the shim that corrects the aim, the boards the plan expects (yellow) and the corners found (green), the corners'
 residuals after the solve. Right: the ground coverage of the measured rig, robust (green), uncertain (amber) or blind
-(red), and the coach. Heavy work (aim, detection, the solve) runs on one worker thread, a camera at a time.
+(red), and the coach. Heavy work (aim, detection, the solve) runs as jobs of the window's JobManager (ui.jobs), a
+camera at a time; a job belongs to the project and the session it started on, so one that comes back after another
+project was opened (or the session was started afresh) is dropped, never applied.
+
+The coach's key is not looked for when the page opens: nothing reads the system keyring until the user asks the coach
+a question. Until then the coach is silent ("On events" comments start with the first question).
 
 Sources: Live reads project.streams (as Calibrate ▸ Live rig); Rehearse renders every camera's view of the planned
 floor and boards from a pose a little off its plan, to practise the guide (and test it) without a car."""
 from __future__ import annotations
 
+import logging
+import importlib.util
 import json
 import math
 import os
-import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
-from PyQt6.QtCore import Qt, QTimer, QObject, QRectF, QPointF, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, QTimer, QRectF, QPointF, pyqtSignal
 from PyQt6.QtGui import QPainter, QPixmap, QPen, QColor, QFont, QImage, QPolygonF
 from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QSplitter, QCheckBox,
                              QFrame, QLineEdit, QSizePolicy, QTextBrowser, QFileDialog)
@@ -26,6 +33,8 @@ from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QSp
 from ...core import install_guide as G
 from ...core import rig_health as rh
 from ...core.project import Variant, new_uid
+from ..jobs import JobManager
+from ..pagebase import Section as S, scrolling
 from ..theme import THEME, STATUS, mono, sans
 from ..widgets import label, button, SegmentedControl, ScrubSpinBox
 from .install_ws import to_qimage
@@ -56,11 +65,6 @@ def _fmt(v, dp=2, unit=''):
     if v is None or (isinstance(v, float) and not math.isfinite(v)):
         return '—'
     return f'{v:.{dp}f}{unit}'.replace('-', '−')
-
-
-class _Signals(QObject):
-    done = pyqtSignal(str, object)          # job name, result
-    coach = pyqtSignal(object)
 
 
 # ---------------------------------------------------------------------- sources
@@ -169,8 +173,10 @@ class GuideTile(QWidget):
             if cam is not None:
                 try:
                     self._overlay(p, cam, rect)
-                except Exception:
-                    pass
+                except Exception:                   # noqa: BLE001 — the frame is drawn without its overlay: logged once
+                    if not getattr(self, '_overlay_failed', False):
+                        self._overlay_failed = True
+                        logging.getLogger(__name__).warning('the guide overlay of %s failed', cam.tag, exc_info=True)
         self._footer(p)
         p.end()
 
@@ -346,10 +352,13 @@ class CoverageMap(QWidget):
 
 # ---------------------------------------------------------------------- page
 class GuidePage(QWidget):
+    honest_size = True                  # the main window leaves the size policy alone: the panes scroll
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.monitor = GuideMonitor()
         self.session: G.GuideSession | None = None
         self.running = False
@@ -363,19 +372,19 @@ class GuidePage(QWidget):
         self._busy = False
         self._rr = 0
         self._last_health = 0.0
-        self.sig = _Signals()
-        self.sig.done.connect(self._job_done)
-        self.sig.coach.connect(self._coach_done)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(getattr(ctx, 'store', None), self)
+        self._job = None                   # the stage's step in progress (a Job), with _busy
         self.coach = None
-        self._coach_thread = None
+        self._coach_job = None             # the coach's exchange in progress
+        self._coach_asked = False          # the user has asked the coach something: only then may its key be read
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
-        split.addWidget(self._build_left())
-        split.addWidget(self._build_centre())
-        split.addWidget(self._build_right())
+        for pane in (self._build_left(), self._build_centre(), self._build_right()):
+            split.addWidget(scrolling(pane))        # a small window scrolls a pane, never squeezes its widgets
         split.setSizes([380, 1100, 380])
         split.setStretchFactor(1, 1)
         lay.addWidget(split)
@@ -383,8 +392,14 @@ class GuidePage(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._tick)
-        ctx.store.project_replaced.connect(lambda *_: self.reset())
+        ctx.store.project_replaced.connect(self._replaced)
         ctx.store.changed.connect(self._store_changed)
+        self.reset()
+
+    def sizeHint(self):
+        return QSize(960, 600)          # modest: the window's layout must not follow the widest hidden page
+
+    def _replaced(self, *_):
         self.reset()
 
     # ------------------------------------------------------------------ layout
@@ -492,7 +507,8 @@ class GuidePage(QWidget):
         self.auto_coach = QCheckBox('On events')
         self.auto_coach.setChecked(True)
         self.auto_coach.setToolTip('Claude comments when a stage is done or fails, a camera drops out, or the '
-                                   'installer is stuck (never more often than every 20 s)')
+                                   'installer is stuck (never more often than every 20 s). It starts with your '
+                                   'first question: the key is not read before you ask')
         head.addStretch(1)
         head.addWidget(self.auto_coach)
         rl.addLayout(head)
@@ -521,8 +537,14 @@ class GuidePage(QWidget):
         return Engine()
 
     def reset(self):
-        """A new session on the project as it is now."""
+        """A new session on the project as it is now. A step or an exchange still going was for the session before:
+        it is told to stop and what it returns is not used."""
         self.stop()
+        for job in (self._job, self._coach_job):
+            if job is not None:
+                self.jobs.forget(job)
+        self._job = self._coach_job = None
+        self._busy = False
         p = self.ctx.store.project
         self.session = G.GuideSession(p, self._engine())
         self.monitor.engine = self.session.engine
@@ -538,14 +560,18 @@ class GuidePage(QWidget):
         s = self.session
         self.coach = Coach(self._coach_state, self._coach_frame, overlay=None,
                            whatif=lambda tag, a, b, c: G.coverage_whatif(s.project, s.engine, tag, a, b, c))
-        ok, why = self.coach.available()
-        self.coach_note.setText('Claude ' + self.coach.model + (' · ready' if ok else f' · {why}'))
+        # no Coach.available() here: it reads the key (the system keyring), and that waits for the first question
+        if importlib.util.find_spec('anthropic') is None:
+            why = 'the Claude coach needs Anthropic\'s Python SDK (pip install anthropic)'
+        else:
+            why = 'ready' if self._coach_asked else 'its key is read when you first ask'
+        self.coach_note.setText(f'Claude {self.coach.model} · {why}')
         self._refresh()
 
     def _store_changed(self, sections):
         if self.running or self._busy:
             return
-        if sections & {'variant', 'variants', 'targets', 'install_guide', 'library', 'vehicle', 'streams'}:
+        if sections & {S.VARIANT, S.VARIANTS, S.TARGETS, S.INSTALL_GUIDE, S.LIBRARY, S.VEHICLE, S.STREAMS}:
             self.reset()
 
     def _setting(self, key, v):
@@ -674,20 +700,42 @@ class GuidePage(QWidget):
         frame = self.monitor.latest(cam.tag)
         if frame is None:
             return
-        self._busy = True
         job = 'aim' if s.stage == 'aim' else 'feed'
 
         def run():
             try:
-                r = s.aim_camera(cam.tag, frame) if job == 'aim' else s.feed(cam.tag, frame)
-                self.sig.done.emit(job, r)
-            except Exception as e:
-                self.sig.done.emit('error', f'{job} {cam.tag}: {e}')
-        threading.Thread(target=run, daemon=True, name='guide-work').start()
+                return job, (s.aim_camera(cam.tag, frame) if job == 'aim' else s.feed(cam.tag, frame))
+            except Exception as e:              # noqa: BLE001 — logged in the session, the next camera follows
+                return 'error', f'{job} {cam.tag}: {e}'
+        self._start_job(run, f'Install guide · {cam.tag}', visible=False)       # ten a second: not in the job list
 
-    def _job_done(self, job, r):
-        self._busy = False
+    def _start_job(self, work, title, visible=True) -> bool:
+        """work() -> (job name, result) on a worker thread, as a job of this project and this session: when another
+        project is opened, or the session is started afresh, what it returns is dropped (a board plan worked out for
+        one project is never applied to another)."""
         s = self.session
+        page = self
+
+        def fn(progress, cancel):
+            return work()
+
+        def done(out):
+            if out is not None:
+                page._job_done(out[0], out[1], s)
+
+        def failed(msg):
+            page._job_done('error', msg.splitlines()[0] if msg else 'unknown error', s)
+        self._busy = True
+        self._job = self.jobs.start(title, fn, done, failed, owner=self, bound=True, visible=visible)
+        if self._job is None:                   # the window is closing
+            self._busy = False
+        return self._job is not None
+
+    def _job_done(self, job, r, session=None):
+        s = self.session
+        if session is not None and session is not s:
+            return                              # of a session since replaced (reset() let go of it already)
+        self._busy, self._job = False, None
         if job == 'error':
             s.log('error', str(r))
         elif job == 'plan':
@@ -718,22 +766,20 @@ class GuidePage(QWidget):
         elif key == 'plan':
             if self._busy:
                 return
-            self._busy = True
-            proj = self.ctx.store.project
+            proj = self.ctx.store.project.snapshot()
             eng = s.engine
             st = s.st
 
             def run():
                 try:
-                    self.sig.done.emit('plan', G.plan_boards(proj, eng, st))
-                except Exception as e:
-                    self.sig.done.emit('error', f'plan: {e}')
-            threading.Thread(target=run, daemon=True, name='guide-plan').start()
+                    return 'plan', G.plan_boards(proj, eng, st)
+                except Exception as e:          # noqa: BLE001 — said in the session's log
+                    return 'error', f'plan: {e}'
+            self._start_job(run, 'Install guide · board plan')
             s.log('plan', 'planning the boards…')
         elif key == 'measure':
             if self._busy:
                 return
-            self._busy = True
 
             def run():
                 try:
@@ -741,29 +787,28 @@ class GuidePage(QWidget):
                     if r.get('poses'):
                         s.coverage()
                         s.verify()
-                    self.sig.done.emit('measure', r)
-                except Exception as e:
-                    self.sig.done.emit('error', f'solve: {e}')
-            threading.Thread(target=run, daemon=True, name='guide-solve').start()
+                    return 'measure', r
+                except Exception as e:          # noqa: BLE001
+                    return 'error', f'solve: {e}'
+            self._start_job(run, 'Install guide · solve')
         elif key == 'verify':
             if self._busy:
                 return
-            self._busy = True
 
             def run():
                 try:
                     s.coverage()
-                    self.sig.done.emit('verify', s.verify())
-                except Exception as e:
-                    self.sig.done.emit('error', f'verify: {e}')
-            threading.Thread(target=run, daemon=True, name='guide-verify').start()
+                    return 'verify', s.verify()
+                except Exception as e:          # noqa: BLE001
+                    return 'error', f'verify: {e}'
+            self._start_job(run, 'Install guide · checks')
         self._refresh()
 
     def _apply_plan(self, plan):
         def fn(p):
             G.apply_plan(p, plan)
         n = len(plan['targets'])
-        self.ctx.store.edit(['targets', 'install_guide'], fn, f'Install guide: board plan ({n} floor boards, '
+        self.ctx.store.edit([S.TARGETS, S.INSTALL_GUIDE], fn, f'Install guide: board plan ({n} floor boards, '
                                                               f'{len(plan["stands"])} on stands)')
         self.reset()
         s = self.session
@@ -787,7 +832,7 @@ class GuidePage(QWidget):
             p.variants.append(nv)
             p.active_uid = nv.uid
             return nv
-        self.ctx.store.edit('variants', fn, f'Install guide: {v.name}')
+        self.ctx.store.edit(S.VARIANTS, fn, f'Install guide: {v.name}')
         if self.ctx.window is not None and hasattr(self.ctx.window, '_fill_variant_combo'):
             self.ctx.window._fill_variant_combo()
         self.ctx.msg(f'Created variant {v.name}', 6000)
@@ -837,9 +882,10 @@ class GuidePage(QWidget):
         return self.monitor.latest(tag)
 
     def _maybe_coach(self):
-        if not self.auto_coach.isChecked() or self.coach is None or self._coach_thread is not None:
-            return
-        if not self.coach.available()[0]:
+        """A comment on an event, once the user has asked the coach something: before that nothing here may look for
+        the key (Coach.available() and Coach.ask() read it, from the keyring when it is kept there)."""
+        if not self._coach_asked or not self.auto_coach.isChecked() or self.coach is None or \
+                self._coach_job is not None:
             return
         reason = self.coach.should_ask(self.session.state())
         if reason:
@@ -847,23 +893,36 @@ class GuidePage(QWidget):
 
     def ask(self):
         q = self.ask_edit.text().strip()
-        if not q or self.coach is None or self._coach_thread is not None:
+        if not q or self.coach is None or self._coach_job is not None:
             return
         self.ask_edit.clear()
         self._append_coach(f'<p><b>You:</b> {q}</p>')
+        self._coach_asked = True                # from here on the coach may read its key, and comment on events
         self._run_coach(question=q)
 
     def _run_coach(self, reason='', question=None):
-        def run():
-            self.sig.coach.emit(self.coach.ask(reason=reason, question=question))
-        self._coach_thread = threading.Thread(target=run, daemon=True, name='guide-coach')
-        self._coach_thread.start()
+        coach, page = self.coach, self
 
-    def _coach_done(self, r):
-        self._coach_thread = None
+        def work(progress, cancel):             # the key is read in here, on the worker, never in the window's thread
+            return coach.ask(reason=reason, question=question, cancel=SimpleNamespace(is_set=cancel))
+
+        def done(r):
+            if r is not None:
+                page._coach_done(r, coach)
+
+        def failed(msg):
+            page._coach_done({'error': msg.splitlines()[0] if msg else 'unknown error'}, coach)
+        self._coach_job = self.jobs.start('Install guide · coach', work, done, failed, owner=self, bound=True,
+                                          visible=False)
+
+    def _coach_done(self, r, coach=None):
+        if coach is not None and coach is not self.coach:
+            return                              # an answer about a session since replaced
+        self._coach_job = None
         if r.get('error'):
             if r['error'] != 'busy':
                 self.coach_note.setText(r['error'])
+                self._coach_asked = False       # no key, no SDK, a refused request: quiet until the next question
             return
         text = (r.get('text') or '').replace('\n', '<br>')
         extra = (f'<br><span style="color:{STATUS["warning"]}">{len(r["removed"])} sentence(s) removed: figures the '

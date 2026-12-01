@@ -22,3 +22,5 @@ data/
 Tata-Tigor-EV-360.zip
 # ... except the fake CARLA co-simulation folder the SUMO tests run against
 !tests/fake_sumo/carla_root/Co-Simulation/Sumo/data/
+# an image of unknown origin left at the repository root: never published
+tigor-ev-svm-3d.png

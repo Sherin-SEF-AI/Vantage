@@ -106,7 +106,9 @@ def _empty_frames(intr):
 
 
 # =========================================================================== speed
-def test_board_free_frames_are_rejected_fast(rig, record_property):
+@pytest.mark.slow
+@pytest.mark.perf
+def test_board_free_frames_are_rejected_fast(rig, record_property, perf_factor):
     p, eng, cam, lid = rig
     st = LC.LidarCalibSettings.from_dict(dict(camera='F', lidar='L1'))
     intr = resolve(p.module_for(cam), p.lens_for(cam))
@@ -122,10 +124,12 @@ def test_board_free_frames_are_rejected_fast(rig, record_property):
         record_property(f'find_board {name} s', round(t1 - t0, 4))
         record_property(f'detect_board {name} s', round(t2 - t1, 4))
     print('rejected in (find_board, detect_board) s:', {k: (round(a, 3), round(b, 3)) for k, (a, b) in times.items()})
-    assert max(max(v) for v in times.values()) < LIMIT_S
+    assert max(max(v) for v in times.values()) < LIMIT_S * perf_factor
 
 
-def test_a_planned_board_that_is_not_there_is_rejected_fast(rig):
+@pytest.mark.slow
+@pytest.mark.perf
+def test_a_planned_board_that_is_not_there_is_rejected_fast(rig, perf_factor):
     """With a hint (the plan) but no board at it, the fallback whole-image search is pre-checked too."""
     p, eng, cam, lid = rig
     st = LC.LidarCalibSettings.from_dict(dict(camera='F', lidar='L1'))
@@ -133,10 +137,12 @@ def test_a_planned_board_that_is_not_there_is_rejected_fast(rig):
     img = _room(resolve(p.module_for(cam), p.lens_for(cam)), 1920, 1536)
     t0 = time.perf_counter()
     assert LC.detect_board(p, cam, img, st, poses[0]) is None
-    assert time.perf_counter() - t0 < LIMIT_S
+    assert time.perf_counter() - t0 < LIMIT_S * perf_factor
 
 
-def test_cluttered_board_free_scenes_give_no_board_in_bounded_time(rig, record_property, monkeypatch):
+@pytest.mark.slow
+@pytest.mark.perf
+def test_cluttered_board_free_scenes_give_no_board_in_bounded_time(rig, record_property, monkeypatch, perf_factor):
     """The sample's scenes (aliased edges, striped posts, a tiled wall: chessboard-like clutter the pre-check lets
     through) at the camera's full 1920 × 1536: no board (the old search assembled grids from clutter and reported
     them, e.g. 25 px rms in the plain scene through camera F) and a bounded search time. detect_board never runs the
@@ -160,7 +166,7 @@ def test_cluttered_board_free_scenes_give_no_board_in_bounded_time(rig, record_p
         record_property(f'detect_board {scene} {tag} s', round(t1 - t0, 3))
         record_property(f'find_board {scene} {tag} s', round(t2 - t1, 3))
         print(f'{scene} {tag}: detect_board {t1 - t0:.2f} s, find_board {t2 - t1:.2f} s')
-        assert t1 - t0 < 3 * CLUTTER_S and t2 - t1 < 3 * CLUTTER_S
+        assert t1 - t0 < 3 * CLUTTER_S * perf_factor and t2 - t1 < 3 * CLUTTER_S * perf_factor
 
 
 # =========================================================================== no regression
@@ -168,6 +174,7 @@ def _same(a, b):
     return (a is None and b is None) or (a is not None and b is not None and np.array_equal(a, b))
 
 
+@pytest.mark.slow
 def test_lens_boards_are_found_with_the_same_corners(monkeypatch):
     intr = resolve(MOD, WIDE)
     views = calib.board_views(MOD, WIDE, None, LENS_PAT, 60.0, n=6, seed=1)
@@ -186,6 +193,7 @@ def test_lens_boards_are_found_with_the_same_corners(monkeypatch):
     assert all(_same(a, b) for a, b in zip(with_pre_raw, before_raw))
 
 
+@pytest.mark.slow
 def test_lidar_boards_are_found_with_the_same_pose(rig, monkeypatch):
     """detect_board without a hint (the real-data path) on the planned boards of camera F."""
     p, eng, cam, lid = rig
@@ -202,6 +210,7 @@ def test_lidar_boards_are_found_with_the_same_pose(rig, monkeypatch):
             assert np.array_equal(getattr(a, k), getattr(b, k)), k
 
 
+@pytest.mark.slow
 def test_whole_image_classic_corners_run_late_give_the_same_board(rig, monkeypatch):
     """When SB finds nothing on the whole image, the classic detector's whole-image corners, tried only once a view has
     found the board (WHOLE_CLASSIC_LATE), give the board the classic-first search gave: same corners, pose, how. (SB

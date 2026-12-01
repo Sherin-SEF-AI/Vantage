@@ -1,33 +1,30 @@
 """Embedded ▸ Trigger firmware: the trigger box that fires every camera line at the sync plan's times, locked to the
 GNSS PPS. Choose the target and its pins, preview the schedule, generate the four projects and prove each one's
-scheduling core on this machine (core.trigger_firmware). Generating and checking runs as a background job."""
+scheduling core on this machine (core.trigger_firmware). Generating and checking runs as a background job
+(ui.pagebase.PageBase with auto off: it runs from its button; the plan preview follows every edit)."""
 from __future__ import annotations
 
-import os
-import threading
-import time
-import traceback
+import logging
+import json
 
-from PyQt6.QtCore import QObject, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QLineEdit, QListWidget, QPlainTextEdit, QScrollArea, QSplitter, QTableWidget,
-                             QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHeaderView, QLineEdit, QListWidget,
+                             QPlainTextEdit, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import trigger_firmware as FW
 from ..charts import ChartBase
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono, sans
-from ..widgets import (ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, fit_width, hline,
-                       label)
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, label
 
 JOB = 'trigger_fw'
 SEV = {'good': 'good', 'note': None, 'warning': 'warning', 'serious': 'serious', 'critical': 'critical'}
-
-
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
+# the "Plan's worst" column where the sync plan has no figure for a line, and why
+NO_LIDAR = ('no lidar', 'The line\'s worst misalignment against the lidar\'s sweep (the sync plan). This variant has '
+                        'no spinning lidar, so there is no sweep to be aligned to: the line fires on the whole second.')
+NO_GROUP = ('not grouped', 'The sync plan has no trigger group for this line, so no misalignment against the lidar\'s '
+                           'sweep is known for it.')
 
 
 # ---------------------------------------------------------------------- the schedule
@@ -105,23 +102,34 @@ class ScheduleChart(ChartBase):
 
 
 # ---------------------------------------------------------------------- the page
-class TriggerFirmwarePage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result = None
+class TriggerFirmwarePage(PageBase):
+    title = 'Trigger firmware'
+    subtitle = 'embedded'
+    blurb = ('Firmware for a trigger box that fires every camera trigger line at the sync plan\'s times, locked to '
+             'the GNSS PPS. All four projects are generated; the scheduling core of each is compiled and simulated '
+             'on this machine. Nothing here is flashed, and the boards only produce trigger pulses.')
+    # the sync plan the lines come from: the cameras and the lidar of the variant, their models, the timing settings
+    depends = {S.VARIANT, S.LIBRARY, study('timing')}
+    study_id = 'trigger_fw'
+    auto = False                # compiling and simulating four projects takes a while: only from its button
+    job_kind = JOB
+    run_text = 'Generate and check'
+    run_tip = 'Generate the four projects and run each one\'s host check (gcc, cargo) in the background'
+    export_tip = 'The projects (one folder per target), the schedule and the host-check results'
+    export_caption = 'Export the trigger firmware into'
+    exported_text = 'Exported the trigger firmware to {folder}'
+    side_min_width = 350        # the footer's three buttons side by side
+    split_sizes = (350, 1250)
+
+    def init_state(self):
         self.plan = None
-        self.busy = False
-        self._gen = 0
-        self._dirty = True
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f, t: self._progress(g, t))
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(self._left())
+        self.findings = []
+        self.fields = {}
+
+    def build_main(self):
+        """One column that scrolls as a whole: the tables are as tall as their rows, the files keep a readable
+        height, and each finding gets the height its text needs at the pane's width (in a list of its own, 130 px
+        tall, the wrapped findings ran into each other)."""
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(10, 8, 10, 8)
@@ -129,14 +137,16 @@ class TriggerFirmwarePage(QWidget):
         self.chart = ScheduleChart()
         rl.addWidget(self.chart)
         self.lines_table = self._table(['Line', 'Pin', 'Cameras', 'Rate', 'First pulse', 'Plan\'s worst'])
-        self.lines_table.setMaximumHeight(170)
+        self.lines_table.horizontalHeaderItem(5).setToolTip(
+            'The largest misalignment of the line\'s cameras against the lidar\'s sweep, from the sync plan')
         rl.addWidget(self.lines_table)
         rl.addWidget(label('Host check: each project\'s scheduling core compiled and simulated here', bold=True))
         self.res_table = self._table(['Target', 'Files', 'Exact clock', 'Locked max', 'Locked p99', 'Holdover max',
                                       'More', 'Status'])
-        self.res_table.setMaximumHeight(150)
         self.res_table.itemSelectionChanged.connect(self._pick_target_row)
         rl.addWidget(self.res_table)
+        self._fit_rows(self.lines_table, 1)
+        self._fit_rows(self.res_table, len(FW.TARGET_IDS))
         files = QSplitter(Qt.Orientation.Horizontal)
         self.file_list = QListWidget()
         self.file_list.currentTextChanged.connect(self._show_file)
@@ -146,27 +156,20 @@ class TriggerFirmwarePage(QWidget):
         files.addWidget(self.file_list)
         files.addWidget(self.file_view)
         files.setSizes([220, 700])
+        files.setMinimumHeight(220)
         rl.addWidget(files, 1)
         self.find_host = QWidget()
         self.find_lay = QVBoxLayout(self.find_host)
         self.find_lay.setContentsMargins(0, 0, 0, 0)
-        self.find_lay.setSpacing(3)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(self.find_host)
-        sc.setMaximumHeight(130)
-        rl.addWidget(sc)
-        self.findings = []
-        split.addWidget(right)
-        split.setSizes([330, 1270])
-        lay.addWidget(split)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(120)
-        self.timer.timeout.connect(self.refresh)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(lambda *_: self.chart.update())
+        self.find_lay.setSpacing(4)
+        rl.addWidget(self.find_host)
+        return right
+
+    @staticmethod
+    def _fit_rows(t, rows, most=8):
+        """The table exactly as tall as its header and rows (up to `most`; beyond that it scrolls)."""
+        n = max(1, min(rows, most))
+        t.setFixedHeight(t.horizontalHeader().sizeHint().height() + n * ROW_H + 2 * t.frameWidth() + 2)
 
     @staticmethod
     def _table(cols):
@@ -182,22 +185,11 @@ class TriggerFirmwarePage(QWidget):
         return t
 
     # ------------------------------------------------------------------ settings panel
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Trigger firmware'))
-        top.addStretch(1)
-        top.addWidget(label('embedded', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Firmware for a trigger box that fires every camera trigger line at the sync plan\'s times, '
-                           'locked to the GNSS PPS. All four projects are generated; the scheduling core of each is '
-                           'compiled and simulated on this machine. Nothing here is flashed, and the boards only '
-                           'produce trigger pulses.', muted=True, small=True, wrap=True))
         self.target = SegmentedControl([(t, FW.TARGETS[t]['short']) for t in FW.TARGET_IDS], 'rp2040')
         self.target.setToolTip('The project the page shows; Export writes all four')
         self.target.changed.connect(lambda k: self._set(f'target {FW.TARGETS[k]["short"]}', target=k))
@@ -211,7 +203,6 @@ class TriggerFirmwarePage(QWidget):
         grid = QGridLayout()
         grid.setVerticalSpacing(2)
         grid.setHorizontalSpacing(6)
-        self.fields = {}
 
         def num(row, key, text, unit, dec, step, tip, g=grid):
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=110)
@@ -295,35 +286,20 @@ class TriggerFirmwarePage(QWidget):
         num(2, 'sim_seconds', 'Length', 's', 0, 10.0, 'Simulated seconds', g5)
         num(3, 'sim_drop_s', 'PPS dropout', 's', 0, 1.0, 'A dropout this long a third of the way in (holdover)', g5)
         ll.addLayout(g5)
-        ll.addStretch(1)
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        bl = QHBoxLayout()
+        lay.addWidget(w)
+
+    def build_footer(self, row):
         b_def = button('Defaults', 'ghost', None, 'Back to the default firmware settings')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_run = button('Generate and check', 'primary', 'play', 'Generate the four projects and run each one\'s '
-                                                                     'host check (gcc, cargo) in the background')
-        self.b_run.clicked.connect(lambda: self.start())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        self.b_export = button('Export…', None, 'export', 'The projects (one folder per target), the schedule and '
-                                                          'the host-check results')
-        self.b_export.clicked.connect(lambda: self.export())
-        ll.addWidget(self.b_export)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(310)
-        return sc
+        row.addWidget(b_def)
 
     @property
     def settings(self) -> FW.FirmwareSettings:
         return FW.settings_of(self.ctx.store.project)
 
     def _set(self, text, **kw):
+        if self._syncing:
+            return False
         st = self.settings
         for k, v in kw.items():
             setattr(st, k, v)
@@ -332,10 +308,7 @@ class TriggerFirmwarePage(QWidget):
             self._sync_fields()
             return False
 
-        def fn(p):
-            p.analysis.trigger_fw = new
-        self.ctx.store.edit('analysis', fn, f'Trigger firmware · {text}')
-        return True
+        return self.edit_settings(new, f'Trigger firmware · {text}')
 
     def _stm_pins_edited(self):
         pins = [s.strip().upper() for s in self.stm_pins.text().replace(';', ',').split(',') if s.strip()]
@@ -351,9 +324,7 @@ class TriggerFirmwarePage(QWidget):
 
     def _defaults(self):
         if self.ctx.store.project.analysis.trigger_fw:
-            def fn(p):
-                p.analysis.trigger_fw = {}
-            self.ctx.store.edit('analysis', fn, 'Trigger firmware · defaults')
+            self.edit_settings({}, 'Trigger firmware · defaults')
 
     def _sync_fields(self):
         st = self.settings
@@ -375,63 +346,61 @@ class TriggerFirmwarePage(QWidget):
             self.j_offs.setText(', '.join(map(str, st.jetson_offsets)))
 
     # ------------------------------------------------------------------ state
-    def _on_change(self, *_):
-        if self.isVisible():
-            self.timer.start()
-        else:
-            self._dirty = True
-
-    def _on_replaced(self, *_):
-        self._gen += 1
-        self.busy = False
-        self.result = None
-        self._on_change()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.refresh()
-
-    def activate(self):
-        if self._dirty:
-            self.refresh()
-
-    def refresh(self):
-        """The plan preview and the pins (cheap); the result tables show the last run until the next one."""
-        self._dirty = False
+    def sync_settings(self):
         self._sync_fields()
+        self._preview()
+
+    def key(self):
+        """The sync plan's inputs and the settings, without the target: all four projects are generated whichever
+        one the page shows."""
+        st = self.settings.to_dict()
+        st.pop('target', None)
+        return (self.ctx.store.design_key(self.depends), json.dumps(st, sort_keys=True, default=str))
+
+    def _preview(self):
+        """The plan preview and the pins (cheap, after every edit); the result tables show the last run."""
         p = self.ctx.store.project
         st = self.settings
+        note = ''
         try:
             self.plan = FW.firmware_plan(p, None, st)
         except Exception as e:                       # noqa: BLE001 - a project the sync plan cannot read
             self.plan = None
-            self.status.setText(f'No plan: {e}')
+            note = f'No plan: {e}'
         self.chart.set_plan(self.plan)
         pins = FW.pin_assignment(self.plan, st.target, st)[0] if self.plan else {}
         rows = self.plan.lines if self.plan else []
         tb = self.lines_table
         tb.setRowCount(len(rows))
+        self._fit_rows(tb, len(rows))
+        # a line without a figure says why (it read as an empty column): no lidar to be aligned to, or no group
+        why = NO_LIDAR if (self.plan is not None and self.plan.lidar is None) else NO_GROUP
         for i, ln in enumerate(rows):
+            known = ln.worst_ms is not None
             vals = [ln.letter, pins.get(ln.letter, '—'), ' '.join(ln.tags), f'{ln.rate} Hz',
-                    f'{float(ln.phase_ns) / 1e6:.4f} ms',
-                    '—' if ln.worst_ms is None else f'{ln.worst_ms:.2f} ms']
+                    f'{float(ln.phase_ns) / 1e6:.4f} ms', f'{ln.worst_ms:.2f} ms' if known else why[0]]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
-                if c in (3, 4, 5):
+                if c in (3, 4) or (c == 5 and known):
                     it.setFont(mono(12))
                     it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                if c == 5 and not known:
+                    it.setForeground(THEME.color('muted'))
+                    it.setToolTip(why[1])
                 if c == 0:
                     it.setForeground(THEME.cam(i))
                 tb.setItem(i, c, it)
         self._show_result()
-        if not self.busy:
-            stale = self.result is not None and self.result.settings.to_dict() != st.to_dict()
-            self.status.setText((f'{len(rows)} trigger line{"s" * (len(rows) != 1)} from the '
-                                 f'{self.plan.source} groups' if self.plan else '') +
-                                (' · the results below are for earlier settings' if stale else ''))
+        if self.result is None and not self.busy:
+            self.status_text = note or (f'{len(rows)} trigger line{"s" * (len(rows) != 1)} from the '
+                                        f'{self.plan.source} groups' if self.plan else '')
+            self.status.setText(self.status_text)
 
     # ------------------------------------------------------------------ results
+    def show_result(self, res):
+        self._show_result()
+        self.chart.update()                              # the theme's colours
+
     def _show_result(self):
         res = self.result
         tb = self.res_table
@@ -513,81 +482,44 @@ class TriggerFirmwarePage(QWidget):
             self.file_view.setPlainText(f'({len(data)} bytes of binary data)')
 
     # ------------------------------------------------------------------ the job
-    def start(self):
-        if self.busy:
-            return False
-        project = self.ctx.store.project.snapshot()
-        st = self.settings
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.b_run.setEnabled(False)
-        self.status.setText('Generating the projects and running the host checks…')
+    def start(self) -> bool:
+        """Generate and check now (False while a run is in progress)."""
+        return False if self.busy else self.run()
 
-        def work(progress, cancel):
-            return FW.run(project, settings=st, progress=progress, cancel=cancel)
-        win = self.ctx.window
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Trigger firmware', work, lambda out: self._thread_done(gen, out),
-                             lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.b_run.setEnabled(True)
-            return ok
+    def running_text(self, snapshot):
+        return 'Generating the projects and running the host checks…'
 
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except Exception as e:                    # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+    def compute(self, snapshot, engine, progress, cancel):
+        return FW.run(snapshot, settings=FW.settings_of(snapshot), progress=progress, cancel=cancel)
 
-    def _progress(self, gen, text):
-        if gen == self._gen and text:
-            self.status.setText(text)
+    def engine_for(self, snapshot):
+        return None                                      # the sync plan needs no coverage engine
 
-    def _thread_done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.b_run.setEnabled(True)
-        if out is None:
-            self.status.setText('Cancelled')
-            return
-        self.result = out
-        m = out.metrics
-        self.status.setText(f'{len(m["proved"])} of {len(out.trees)} projects proved on this machine · '
-                            f'{m["seconds"]:.1f} s')
-        self.ctx.msg(f'Trigger firmware: {len(m["proved"])} of {len(out.trees)} projects proved', 5000)
-        self.refresh()
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if gen == self._gen and text and not self._gone():
+            self.status.setText(text)                    # which project is being generated or checked
 
-    def _failed(self, gen, message):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.b_run.setEnabled(True)
-        self.status.setText('Failed: ' + message.splitlines()[0][:200])
+    def describe(self, res):
+        m = res.metrics
+        return f'{len(m["proved"])} of {len(res.trees)} projects proved on this machine · {m["seconds"]:.1f} s'
+
+    def on_current(self, res):
+        self.ctx.msg(f'Trigger firmware: {len(res.metrics["proved"])} of {len(res.trees)} projects proved', 5000)
 
     # ------------------------------------------------------------------ export
     def export(self, folder=None):
-        res = self.result
-        if res is None:
+        if self.result is None:
             self.ctx.msg('Generate and check first', 4000)
             return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the trigger firmware into')
-            if not folder:
-                return []
+        return super().export(folder)
+
+    def write_export(self, res, folder):
         paths = FW.export(res, self.ctx.store.project, folder)
         try:
             from ...core import provenance as PV
             paths = PV.stamp_paths(paths, self.ctx.store.project, folder)
-        except Exception:                             # noqa: BLE001 - provenance is extra, never a blocker
-            pass
-        self.ctx.msg(f'Exported the trigger firmware to {folder}', 5000)
+        except Exception:                                   # noqa: BLE001 — the files are written, not stamped: said
+            logging.getLogger(__name__).warning('the export to %s was not stamped with its provenance', folder,
+                                                exc_info=True)
         return paths

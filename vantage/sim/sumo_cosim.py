@@ -880,11 +880,11 @@ class CoSim:
             for tl in list(getattr(self.side, '_tls', {}).values()):
                 try:
                     tl.freeze(False)
-                except Exception:                          # noqa: BLE001
+                except Exception:                          # noqa: BLE001 (closing: a light CARLA no longer has)
                     pass
             try:
                 self.side.close()                          # CarlaSimulation.close: every light unfrozen
-            except Exception:                              # noqa: BLE001
+            except Exception:                              # noqa: BLE001 (closing: CARLA may be gone already)
                 pass
         if self.started:
             try:

@@ -749,6 +749,9 @@ class MainScene(QObject):
         out += guides.scene_lines(self, vp)
         if self.mode == 'scene' and ov.get('cleaning'):          # View ▸ Overlays ▸ Cleaning cones
             out += self._cleaning_draws(0)
+        if self.mode == 'scene' and ov.get('traffic'):           # View ▸ Overlays ▸ Traffic neighbours
+            from .workspaces.traffic_ws import scene_lines as traffic_lines
+            out += traffic_lines(self.ctx)
         return out
 
     def _grid(self):
@@ -1299,12 +1302,20 @@ class MainScene(QObject):
             out.append(('line', QColor('#e8a33d'), 'probe rays to the cameras that see it'))
         return out
 
+    def _hud_key(self) -> tuple:
+        """(the setting that holds whether the card is open, its default). In the compact layout the card has a state
+        of its own that starts folded (at 1024 × 600 the open card covers the car); the full layout's comes back
+        when compact ends."""
+        comp = getattr(getattr(self.ctx, 'window', None), 'compact', None)
+        return ('view/hud_open_compact', False) if getattr(comp, 'on', False) else ('view/hud_open', True)
+
     def _hud_open(self):
         st = getattr(self.ctx, 'settings', None)
+        key, default = self._hud_key()
         try:
-            return bool(st.value('view/hud_open', True, type=bool)) if st is not None else True
-        except Exception:
-            return True
+            return bool(st.value(key, default, type=bool)) if st is not None else default
+        except (TypeError, ValueError):                 # a value of another type in the settings file: the default
+            return default
 
     def _paint_hud(self, p, vp):
         """The bottom-left card: live metrics (with the change since a drag began) and the legend of what is on."""
@@ -1424,7 +1435,7 @@ class MainScene(QObject):
             return False
         st = getattr(self.ctx, 'settings', None)
         if st is not None:
-            st.setValue('view/hud_open', not self._hud_open())
+            st.setValue(self._hud_key()[0], not self._hud_open())
         self.changed.emit()
         return True
 

@@ -79,6 +79,7 @@ import numpy as np
 
 from . import fleet as FL
 from . import rules as R
+from .cache import ResultCache, digest
 from .mathutil import wrap180
 
 SCHEMA = 'vantage.fleet_twin/1'
@@ -1256,18 +1257,17 @@ def _key_of(project, st: FleetTwinSettings) -> str:
     doc = {'fleet': getattr(project, 'fleet', None), 'twin': sl, 'st': st.to_dict(), 'as_of': as_of_days(st),
            'plan': FL.plan_sensors(project, v), 'tol': [project.analysis.tol_mm, project.analysis.tol_deg],
            'fleet_st': FL.settings_of(project).to_dict(), 'crit': crit, 'rev': METHOD_REVISION, 'var': v.uid}
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
+    return digest(doc)
 
 
-_lock = threading.Lock()
-_CACHE: dict = {}
+_lock = threading.Lock()                # kept for the page, which stores its own run under it; the cache has its own
+_CACHE = ResultCache(4, 'fleet_twin')
 
 
 def cached(project, settings: FleetTwinSettings | None = None):
     """The last result for exactly these inputs, if any."""
     st = settings or settings_of(project)
-    with _lock:
-        return _CACHE.get(_key_of(project, st))
+    return _CACHE.get(_key_of(project, st))
 
 
 def run(project, engine=None, settings: FleetTwinSettings | None = None, variant=None, progress=None, cancel=None):
@@ -1406,11 +1406,7 @@ def run(project, engine=None, settings: FleetTwinSettings | None = None, variant
                    'fit_evaluations': fit.evals if fit else 0, 'fit_iterations': fit.iterations if fit else 0,
                    'limit_source': st.limit_source, 'critical': crit is not None,
                    'glr_threshold': threshold(st.false_alarm, st.glr_window)}
-    if key is not None:
-        with _lock:
-            _CACHE[key] = res
-            while len(_CACHE) > 4:
-                _CACHE.pop(next(iter(_CACHE)))
+    _CACHE.put(key, res)                # (no key for another variant: nothing stored)
     prog(1.0, 'done')
     return res
 

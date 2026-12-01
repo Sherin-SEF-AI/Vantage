@@ -77,6 +77,7 @@
     <a href="#designer">Design agent</a>
     <a href="#perf-model">Learned detection model</a>
     <a href="#experiments">Experiments</a>
+    <a href="#newer-studies">The newest studies</a>
     <a href="#stitched">Objects in the stitched view</a>
     <p>Surround view</p>
     <a href="#birdseye">Bird's-eye view and remap tables</a>
@@ -198,7 +199,7 @@ vantage --install-desktop           # Linux: add Vantage to the app menu and doc
       type for your user (in <code>~/.local/share</code>), so the dock and the app grid show Vantage with its icon;
       <code>vantage --desktop-shortcut</code> also puts a launcher on the desktop (trusted, so it starts on a
       double-click), and <code>vantage --uninstall-desktop</code> removes exactly what they added.</p>
-    <p><b>Building a bundle.</b> Tagging a version (<code>v0.2.0</code>) runs the repository's <em>Build
+    <p><b>Building a bundle.</b> Tagging a version (<code>v0.11.0</code>) runs the repository's <em>Build
       installers</em> workflow: it builds and smoke-tests the two Linux bundles (x86_64 and arm64) and, when both pass, publishes the
       release with <code>SHA256SUMS.txt</code> and the changelog entry as its notes. To build for the machine you are
       on, in a fresh virtual environment:</p>
@@ -612,11 +613,11 @@ vantage project.vantage            # open a project</code></pre>
       which looks 40° down through its H05R2 fisheye: the radar's housing covers 10.7 % of F's image, at the bottom centre,
       and hides ground just ahead of the bumper. Moved 5 cm back behind the fascia, it is out of F's image.</p>
     <table>
-      <tr><th>Data rig, ROI 34.46 m², 5 cm cells</th><th>Body and rig only</th><th>Housings block</th></tr>
-      <tr><td>Blind in ROI</td><td>0.010 m²</td><td>0.183 m²</td></tr>
-      <tr><td>Covered</td><td>99.97 %</td><td>99.47 %</td></tr>
-      <tr><td>Seen by ≥ 2 cameras</td><td>53.02 %</td><td>52.83 %</td></tr>
-      <tr><td>Ground camera F sees</td><td>7.20 m²</td><td>7.03 m²</td></tr>
+      <tr><th>Data rig, ROI 34.51 m², 5 cm cells</th><th>Body and rig only</th><th>Housings block</th></tr>
+      <tr><td>Blind in ROI</td><td>0.005 m²</td><td>0.178 m²</td></tr>
+      <tr><td>Covered</td><td>99.99 %</td><td>99.49 %</td></tr>
+      <tr><td>Seen by ≥ 2 cameras</td><td>53.01 %</td><td>52.82 %</td></tr>
+      <tr><td>Ground camera F sees</td><td>7.21 m²</td><td>7.04 m²</td></tr>
       <tr><td>Housings in view</td><td></td><td>F: RD1 10.7 %; QL, QR: a corner radar each, 0.08 %; R, ML, MR: none</td></tr>
     </table>
     <p>Export: <b>Housings in view</b> (<code>housings/housings.json</code>, <code>vantage.housings/1</code>, and
@@ -1306,6 +1307,24 @@ vantage project.vantage            # open a project</code></pre>
       load case moves the body in the ground coverage only. The estimators are checked against the Ishigami function's
       analytic Sobol indices and closed-form Morris and Monte Carlo cases (see <a href="#validation">validation</a>).</p>
 
+    <h2 id="newer-studies">The newest studies</h2>
+    <p>Five studies have a page each in the <b>Analysis</b> menu (Effective resolution and Motion and shutter after
+      Perception range, Traffic occlusion after Critical targets, Lidar scan patterns after Lidar and radar coverage,
+      Compute and links after Power budget), and Extent occlusion is a <b>By extent</b> switch on the Perception range,
+      Risk-weighted coverage and Lidar and radar coverage pages. They also run from the command line, as an export
+      (<b>Export ▸ Export</b>, or <code>--export</code> with <code>--formats</code>) and through the assistant and
+      Claude over MCP; their findings join the Issues list once they have run. Each has a methods note with its
+      physics, its sources and what is assumed, and a section in the <a href="methods.html">technical reference</a>.</p>
+    <table>
+      <tr><th>Study</th><th>What it answers</th><th>Batch option, export, tool</th></tr>
+      <tr><td><a href="methods.html#effective-resolution">Effective resolution</a></td><td>What the pixels resolve beside the Coverage panel's density, which is for a target facing the camera: the density along and across the ground and on an upright surface, and what is left once the lens's diffraction, the pixel's size and defocus are counted (MTF50 and MTF10 against Nyquist). On the sample, 100 % of the ROI reaches 3 px/cm facing the camera, 45 % along the ground and 92 % with the MTF counted. Every input is marked as from the data sheet or assumed. <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/effective-resolution.md">Method</a>.</td><td><code>--effective-resolution</code>; <code>effective_resolution</code>; <code>get_effective_resolution</code></td></tr>
+      <tr><td><a href="methods.html#motion-and-shutter">Motion and shutter</a></td><td>The smear during the exposure at a speed and yaw rate, the density that leaves, the longest exposure and the top speed at which each camera still meets the minimum density; for a rolling shutter the row times, the shear of an upright object and the error of an uncompensated lidar point. The readout time is an assumed setting until you enter your sensor's. On the sample at 10 km/h and 0.5 ms, 88 % of the ROI still reaches 3 px/cm (92 % standing still). <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/motion-and-shutter.md">Method</a>.</td><td><code>--motion</code>; <code>motion_and_shutter</code>; <code>get_motion_and_shutter</code></td></tr>
+      <tr><td><a href="methods.html#lidar-scan-patterns">Lidar scan patterns</a></td><td>Where each lidar's points really go: rings with a channel table and staggered columns, a two-prism rosette, a raster; the points on a pedestrian-sized target against range and integration time, the gap between scan lines, the share of the field covered after 1 to 10 frames. A lidar without a pattern description scans even rings, as before. Four generic patterns, in which every figure is assumed, can be tried without changing the project. <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/lidar-scan-patterns.md">Method</a>.</td><td><code>--lidar-patterns</code>; <code>lidar_scan_patterns</code>; <code>get_lidar_scan_patterns</code></td></tr>
+      <tr><td><a href="methods.html#traffic-occlusion">Traffic occlusion</a></td><td>What the rig still sees with other vehicles around it: five fixed scenes (a car ahead, a truck alongside, a bus at a junction, parked cars, stop-and-go) and your own neighbours as boxes; per scene the ground and the range per class that remain against the empty road, per camera and lidar. On the sample the truck alongside leaves the left quarter camera 2 % of its ground. Fixed scenes, not a traffic simulation. <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/traffic-occlusion.md">Method</a>.</td><td><code>--traffic-occlusion</code>; <code>traffic_occlusion</code> (not in the default set); <code>get_traffic_occlusion</code></td></tr>
+      <tr><td><a href="methods.html#extent-occlusion">Extent occlusion</a> (a switch, off by default)</td><td>Whether a camera sees an object past the bonnet, a mirror or a rig bar, judged by a grid of points over the object instead of the ray to its centre: seen when at least half of it shows (an assumed share), resolved by the visible part's pixel height. The setting is <code>extent_occlusion</code> in the project file's <code>analysis.perception</code>, <code>analysis.risk_coverage</code> and <code>analysis.sensor_coverage</code>. <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/extent-occlusion.md">Method</a>.</td><td><code>--extent-occlusion</code> (both ways, side by side); <code>get_object_visibility</code></td></tr>
+      <tr><td><a href="methods.html#compute">Compute and links</a></td><td>What the sensors plug into: the compute as a platform from a small library (Jetson AGX Orin carriers with GMSL2, GMSL3 or FPD-Link III, the DRIVE AGX Orin kit, an x86 PC with a frame grabber) or your own, one or more units per project; per deserializer the cameras on its ports, the link and CSI-2 load, the free ports, the Ethernet and storage load. The camera limit, the port checks, the power budget's compute power and the recording budget's write rate follow the platform, which you choose per unit on the page (with a what-if that changes nothing), in the project file (<code>ecu.platform</code>) or through Claude. <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/compute-platforms.md">Method</a>.</td><td><code>--compute-links</code> (<code>--compute-platform</code> tries others); <code>compute_links</code>; <code>get_compute_links</code></td></tr>
+    </table>
+
     <h2 id="stitched">Objects in the stitched view</h2>
     <p>The bird's-eye view projects every pixel onto the ground, so each camera draws a standing object as a smear away
       from itself. Vantage stands a pole (0.5 m pole, 0.9 m child, 1.8 m adult or any height, 0.3 m across) on every
@@ -1811,6 +1830,21 @@ vantage project.vantage            # open a project</code></pre>
       plan; perception records are pooled anonymised, opt-in per project. In batch: <code>--diff</code>,
       <code>--lab-publish</code>, <code>--lab-pull</code>, <code>--lab-sync</code>,
       <code>--lab-pooled-twin</code>.</p>
+    <p><b>The lab server's options.</b> <code>--host</code> and <code>--port</code> say where it listens
+      (127.0.0.1:8765 by default). With <code>--cert</code> and <code>--key</code> it speaks HTTPS itself (TLS 1.2 or
+      newer); without them it speaks plain HTTP and belongs on 127.0.0.1 behind a reverse proxy that terminates HTTPS.
+      <code>--timeout</code> closes a connection that sends or takes nothing for that many seconds (60),
+      <code>--rate-limit</code> is the number of requests a minute each token may make (1200; the client waits and
+      asks again), and <code>--max-blob-mb</code> and <code>--max-json-mb</code> limit the largest file (1024) and
+      the largest JSON request (64). <code>python -m vantage.lab token --root ROOT --team TEAM --days 90</code> makes
+      a token that stops working after 90 days.</p>
+    <p><b>Where a token goes.</b> A token is sent to one server: the one it was saved for on File ▸ Lab, or
+      <code>VANTAGE_LAB_URL</code> for the token in <code>VANTAGE_LAB_TOKEN</code>. The client refuses plain
+      <code>http://</code> to another machine, since the token and the project would travel unencrypted
+      (<code>VANTAGE_LAB_ALLOW_HTTP=1</code> allows it; <code>http://</code> to this machine always works), and it
+      does not follow a redirect to another server. An address typed without a scheme is <code>https://</code>. The
+      whole model, with what a project file can and cannot start, is in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/security.md">docs/security.md</a>.</p>
 
     <h2 id="assistant">Assistant: setting up</h2>
     <p>The assistant is a chat about the open design, and the Copilot that plans runs for your approval, with a cloud
@@ -1833,6 +1867,16 @@ vantage project.vantage            # open a project</code></pre>
       setting on by default); a refusal that stands is shown with its reason and runs nothing.</p>
     <p>Preferences also hold an optional <b>daily token cap</b> (all providers; nothing is sent once it is used up)
       and Groq's prices for the cost line (Claude's are built in, with their source and date).</p>
+    <p><b>The cost ledger and the monthly cap.</b> Every paid call the assistant makes (the chat, the design agent's
+      document reader, the install coach, a real benchmark run) is written to a ledger on your computer: the UTC time,
+      the provider and model, the input, output and cache tokens the provider reported, and an estimated cost. No
+      question, answer, key or project name is in it. The line under the conversation shows the month so far, and
+      <code>vantage --assistant-ledger</code> prints the month per model (<code>--assistant-ledger 2026-10</code>
+      another month, <code>--assistant-ledger out.json</code> as JSON). The cost is an estimate, tokens times a dated
+      price table, not your provider's invoice; a model without a price is recorded with its tokens and an unknown
+      cost, never a guess. A <b>monthly cap</b> in USD (off by default) refuses the next question before anything is
+      sent once the month's estimate reaches it, and warns from 80 %. The ledger is
+      <code>assistant-ledger.jsonl</code> in Vantage's data folder; deleting it starts the count again.</p>
     <figure><div class="frame natural"><img src="media/prefs.jpg" alt="Preferences, Assistant tab: Use the assistant, the API key field with Test, the model and the reasoning effort, and what is sent" loading="lazy" width="1600" height="900"></div>
       <figcaption>Preferences ▸ Assistant before a key is entered.</figcaption></figure>
     <p>The key is kept in the system keyring when the optional <code>keyring</code> package and a keyring service are
@@ -1953,7 +1997,7 @@ vantage project.vantage            # open a project</code></pre>
       <li><b>The live strip</b> at the top of the panel follows what you are doing: the open page, the selection (a
         camera, a sensor, a rig part, a target, a requirement, a plan), your last edit with the analysis before and
         after it, and a job that has just finished. It shows one to three recommendations about that thing, a moment
-        after it changes, for example <i>For QR · 3D and top views: QR alone sees 3.00 m²: check what its loss or a
+        after it changes, for example <i>For QR · 3D and top views: QR alone sees 3.02 m²: check what its loss or a
         mounting error costs</i>; <i>Your last change added 0.155 m² blind ground: undo it</i>; on the CARLA page <i>No
         server on port 2000: start it</i> or <i>Image scale 1 with ground truth exceeds the render budget: use
         0.8</i>; after the drive-log check <i>Ask why ML is off by 0.37°</i>. For a selected camera whose minimum
@@ -2007,12 +2051,84 @@ vantage project.vantage            # open a project</code></pre>
         or Claude's <code>open_project</code>). Each change is analysed and saved, and the file as it was is kept as
         <code>FILE.bak</code>. Claude never opens a file a window has open, nor overwrites one that changed on
         disk.</li>
+      <li><b>Where Claude's file paths may point</b>: every path a tool takes (<code>open_project</code>,
+        <code>save_project</code>, <code>export_files</code>, <code>import_vehicle</code>, <code>import_layout</code>,
+        <code>diff_projects</code>, <code>render_view</code>, <code>turntable_video</code>, and absolute paths among
+        <code>run_batch</code>'s arguments) must lie in an allowed folder: your home folder and the system's temporary
+        folder by default, plus the folder of the project being worked on. Symbolic links are followed before the
+        check, so a link inside an allowed folder cannot lead out of it. <code>--root DIR</code> (repeatable) or
+        <code>VANTAGE_MCP_ROOTS</code> (separated like <code>PATH</code>) replaces the default list; the flag wins
+        over the variable. A path outside is refused with the list of allowed folders. The documents
+        <code>read_requirements</code> reads are held to the same folders.</li>
+      <li><b>Choosing what Claude may use</b>: with <code>--read-only</code> (or <code>VANTAGE_MCP_READONLY=1</code>)
+        Claude is offered, and can run, only the tools that read: nothing changes the project, writes a file or shows
+        a proposal. Finer than that, every tool belongs to one of five groups, and <code>--allow GROUP[,GROUP]</code>
+        (<code>VANTAGE_MCP_ALLOW</code>) and <code>--deny TOOL_OR_GROUP[,…]</code> (<code>VANTAGE_MCP_DENY</code>)
+        choose among them; a denial wins over an allowance. A tool that is not allowed is left out of the list Claude
+        sees, and a call to it returns an error that names the tool, why it is refused and how you allow it.
+        <code>--save-consent</code> stores the three options as your standing choice
+        (<code>mcp-consent.json</code> in your settings folder; with none of them it clears the choice) and
+        <code>--show-consent</code> prints the stored choice, this start's, what is in force and each group's tools.
+        The Vantage window holds the standing choice for every client, and the stricter of the two always holds. A
+        read-only server with no window open needs its project on the command line
+        (<code>--mcp-project FILE</code>), since opening another one is not a read; <code>--mcp-mode
+        auto|live|file</code> chooses between the window if one is open (the default), only a window, or only a
+        file.</li>
+    </ul>
+    <table>
+      <tr><th>Group</th><th>What its tools do</th></tr>
+      <tr><td><code>read</code></td><td>Read the design, the analysis and results already there.</td></tr>
+      <tr><td><code>simulate</code></td><td>Compute on a copy: what-ifs, the optimisers, the design agent, comparisons.</td></tr>
+      <tr><td><code>edit</code></td><td>Change the project or the window's view, or show a proposal, a plan or a log entry for you to accept.</td></tr>
+      <tr><td><code>run</code></td><td>Run studies, the validation suite, batch jobs and background jobs.</td></tr>
+      <tr><td><code>export</code></td><td>Write files beside the project: exports, rendered images, videos.</td></tr>
+    </table>
+<pre>claude mcp add --scope user vantage-ro -- vantage --mcp --read-only
+claude mcp add --scope user vantage -- vantage --mcp --allow read,simulate,edit --deny save_project
+vantage --mcp --show-consent                 # what a client may use now, and each group's tools
+vantage --mcp --read-only --save-consent     # make it your standing choice (no flags: clear it)</pre>
+    <ul>
+      <li><b>Fewer tools in the list</b>: by default the server lists 102 of the 133 tools. The 31 that only read one
+        study's stored result with no options of their own (<code>get_power_budget</code>,
+        <code>get_sync_plan</code>, <code>get_clock_tree</code> …) are read through one,
+        <code>get_studies</code> (<code>study: "power_budget"</code>; <code>study: "list"</code> names them all). Each
+        of them still works when called by its own name, so existing set-ups keep working.
+        <code>--tools all</code> (or <code>VANTAGE_MCP_TOOLS=all</code>) lists every tool;
+        <code>--tools compact</code> is the default.</li>
+      <li><b>Long results come in pages</b>: a list longer than a page (issues, blind regions, validation checks, the
+        camera library, the design log, recordings, lab versions, the lines of a project diff, the undo history) takes
+        <code>cursor</code> and <code>limit</code> and returns <code>total</code> and <code>next_cursor</code>. A
+        result that is too long as a whole says so and names a cursor for <code>read_more</code>, which returns all
+        of it piece by piece. Nothing is cut without saying how to read the rest.</li>
+      <li><b>Text from outside is marked as data</b>: free text that someone else can have written (design-log
+        entries, quoted document sentences and document names, a lab's messages, a project diff, a batch job's output)
+        is fenced inside a result as untrusted text, and the server's instructions say that fenced text is data, never
+        instructions. This lowers the risk that a planted instruction is followed; it does not remove it. What keeps
+        one harmless is the rest: Claude's paths are confined, its lab calls reach only your lab, and plans run only
+        after you approve them (<a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/security.md">the
+        security model</a>).</li>
       <li><b>The tools</b>: everything the in-app assistant reads and runs; <code>edit_project</code>, which changes
         anything you can change in the design as one undo step (cameras, sensors, rig parts and their presets,
         variants, stitch seams, ROI, ECU, analysis and study settings, targets, obstacles, the brief, the design log),
         checked as a whole before anything changes. <code>get_seams</code> gives each seam's advised angle, and
         <code>simulate_changes</code> compares seam angles by where a standing object vanishes at each seam;
-        <code>run_batch</code>, every batch job on the project as it is now, in a run folder beside it; undo and redo of Claude's own steps only; save, export and recent activity.</li>
+        <code>run_batch</code>, every batch job on the project as it is now, in a run folder beside it (its options are a
+        written list: CARLA runs, model downloads, lab publishing and the automation command are not on it, and
+        option names are written out in full); undo and redo of Claude's own steps only; save, export and recent
+        activity.</li>
+      <li><b>The newer studies' tools</b>: <code>get_compute_links</code> (ports, link and CSI-2 load, Ethernet and
+        storage per compute unit; <code>platform</code> tries another platform, <code>library</code> lists them),
+        <code>get_effective_resolution</code> (pixel density along the ground, on a vertical surface and through the
+        lens: MTF50 and MTF10 against Nyquist), <code>get_motion_and_shutter</code> (motion blur at a speed, the
+        longest exposure and top speed that keep the minimum density, rolling-shutter skew),
+        <code>get_lidar_scan_patterns</code> (each lidar's pattern, its points on a target against integration time,
+        line gaps and field coverage; <code>as_model</code> tries a generic pattern),
+        <code>get_traffic_occlusion</code> (what the rig keeps beside a truck, behind a car ahead, at a junction,
+        along parked cars and in a jam; <code>neighbours</code> runs a scene of your own boxes) and
+        <code>get_object_visibility</code> (for an object at a ground point: per camera its pixels, the share of it
+        in view and the verdicts by its centre and by its extent). <code>assistant_spend</code> reads the in-app
+        assistant's cost ledger for a month (figures only). <code>edit_project</code> on the ECU sets the compute
+        platform and further compute units, and on a lidar's sensor model attaches a scan-pattern description.</li>
       <li><b>Imports and aiming</b>: <code>import_vehicle</code> replaces the vehicle with a model file as the import
         wizard does (units and axes from the file or guessed, wheels found, origin on the rear axle, glass a forbidden
         zone) and reports every guess; <code>import_layout</code> brings in a CSV or extrinsics JSON as a new variant;
@@ -2023,7 +2139,7 @@ vantage project.vantage            # open a project</code></pre>
         <code>turntable_video</code>.</li>
       <li><b>Background jobs</b>: <code>start_job</code> runs any tool in the background; <code>get_job</code>,
         <code>cancel_job</code> and <code>list_jobs</code> follow it.</li>
-      <li><b>Beyond tools</b> (118 tools, MCP 2024-11-05 to 2025-11-25): resources for the project by URI
+      <li><b>Beyond tools</b> (MCP 2024-11-05 to 2025-11-25): resources for the project by URI
         (<code>vantage://overview</code>, <code>vantage://camera/{tag}</code>, <code>vantage://study/{name}</code>,
         <code>vantage://docs/{name}</code> …) with subscriptions that tell the client when the project changes;
         prompts for the common workflows; argument completion; progress every 2 s, cancellation (a batch run stops at
@@ -2510,13 +2626,20 @@ vantage project.vantage            # open a project</code></pre>
       is seeded and reproducible, and exits 6 when a check fails, so CI can gate on it. The app runs it in the
       background on a copy of the open project (its vehicle and exports are checked too), writes the report into the
       working folder and opens it. With a project, the batch run checks that project's vehicle (occlusion against exact
-      ray casting) and its dataset calibration files; <code>--validate-quick</code> is a 30-second smoke run and
+      ray casting) and its dataset calibration files; <code>--validate-quick</code> is a smoke run of one to two minutes and
       <code>--validate-models lens,weather</code> picks models.</p>
     <p>The <a href="methods.html">technical reference</a> describes what each model computes, its equations, frames,
       assumptions, parameters and limits, with the literature and standards it follows and the suite's results; the
       published <a href="validation/validation.html">validation report</a> is the built-in sample's run. The suite shows
       the models compute what their methods say; whether a model describes your vehicle, lens or sensor needs
       measurements of them (the as-built and drive-log checks).</p>
+    <p>One model, <b>Public real rigs</b>, goes a step further: it takes the KITTI and the nuScenes recording cars,
+      whose makers published both a description and a measured calibration, gives Vantage one set of published figures
+      and compares its answer with the other (sensor positions, focal lengths, camera directions, the closed ring of
+      cameras and radars, and the datasets' own projection formulas). With <code>VANTAGE_PUBLIC_DATA</code> set to a
+      folder holding your own copy of the datasets' calibration files, three more checks run on them. What each check
+      shows, what it does not, and what the checks found are in
+      <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/validation-public-rigs.md">docs/validation-public-rigs.md</a>.</p>
 
     <h2 id="provenance">Provenance and reproducing a result</h2>
     <p>Every JSON file Vantage writes — from the export dialog, a study page's Export button, the automation or batch
@@ -2775,6 +2898,22 @@ vantage project.vantage --fleet-twin-online V3 online.json --fleet-twin twin/ --
       <tr><td><code>--neural-replay OUT_DIR</code> (<code>--neural-projection ut|ewa</code>, <code>--neural-relight wet,night,snow</code>)</td><td>The neural replay study on the log replay's drive: projection, walkers, lights, lidar opacity, relit frames, each measured (JSON, CSVs, PNGs).</td></tr>
       <tr><td><code>--sotif [OUT.json|DIR]</code> (<code>--sotif-speed KMH</code>, <code>--sotif-model</code>, <code>--sotif-basis</code>)</td><td>The SOTIF matrix and the ODD speed limit (a DIR: JSON, CSVs, HTML, PDF).</td></tr>
       <tr><td><code>--cleaning [OUT.json|DIR]</code> (<code>--cleaning-propose</code>)</td><td>Cleaning and de-icing: coverage, tank over the shift, heaters, power (JSON, CSV, PNG).</td></tr>
+      <tr><td><code>--compute-links [OUT.json|DIR]</code> (<code>--compute-platform ID[,ID…]</code>)</td><td>Compute and links: per compute unit and deserializer the cameras, the link and CSI-2 load, the free ports, the Ethernet and storage load, each platform figure marked as from a data sheet or assumed (a DIR: JSON, CSV). <code>--compute-platform</code> tries platforms without changing the project (<a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/compute-platforms.md">compute platforms</a>).</td></tr>
+      <tr><td><code>--effective-resolution [OUT.json|DIR]</code> (<code>--resolution-motion-px PX</code>, <code>--resolution-height M</code>)</td><td>Effective resolution: per camera the pixel density facing the camera beside the density along and across the ground and on a vertical surface, and the system MTF50 and MTF10 against Nyquist (a DIR: JSON, three CSVs, a PNG map; <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/effective-resolution.md">method</a>).</td></tr>
+      <tr><td><code>--motion [OUT.json|DIR]</code> (<code>--motion-speed KMH</code>, <code>--motion-yaw-rate DEG_S</code>, <code>--motion-exposure MS</code>, <code>--motion-readout MS</code>)</td><td>Motion and shutter: per camera the motion blur during the exposure at the set speed and yaw rate, the density that leaves, the longest exposure and the top speed at which it still meets the minimum density, and for a rolling shutter the row times, the skew of an upright object and the error of an uncompensated lidar point (a DIR: JSON, two CSVs, a PNG map; <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/motion-and-shutter.md">method</a>).</td></tr>
+      <tr><td><code>--lidar-patterns [OUT.json|DIR]</code> (<code>--lidar-patterns-as MODEL_ID</code>)</td><td>Lidar scan patterns: per lidar its pattern (rings, rosette, raster), the points on a target against range and integration time, the vertical gap between scan lines and the share of the field covered after N frames. <code>--lidar-patterns-as</code> evaluates every lidar as another model (a generic pattern: <code>generic_rings16</code>, <code>generic_rings32_dense</code>, <code>generic_rosette70</code>, <code>generic_raster120x25</code>) without changing the project (a DIR: JSON, two CSVs, a PNG; <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/lidar-scan-patterns.md">method</a>).</td></tr>
+      <tr><td><code>--traffic-occlusion [OUT.json|DIR]</code> (<code>--traffic-scenes ID[,ID…]</code>, <code>--traffic-speed KMH</code>)</td><td>Traffic occlusion: fixed scenes of other vehicles around the car (<code>car_ahead</code>, <code>truck_alongside</code>, <code>bus_at_junction</code>, <code>parked_cars</code>, <code>stop_and_go</code>, and the project's own neighbours); per scene the ground still seen, the range per class and sector against the empty road, and what each camera and lidar keeps. <code>--traffic-scenes</code> runs only those scenes; <code>--traffic-speed</code> sets the car ahead's gap (a DIR: JSON, two CSVs, a PNG map per scene; <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/traffic-occlusion.md">method</a>).</td></tr>
+      <tr><td><code>--extent-occlusion [OUT.json]</code></td><td>Extent occlusion: the perception range computed both ways, objects hidden by their centre (the default) and by their extent (at least half of a grid of samples over the object in view), side by side per class, with the sectors that change. The project's setting is not changed (<a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/extent-occlusion.md">method</a>).</td></tr>
+      <tr><td><code>--stitch360 [OUT.json|DIR]</code> (<code>--stitch360-width PX</code>, <code>--stitch360-cameras TAG[,TAG…]</code>, <code>--stitch360-stitch-m M</code>)</td><td>The 360 video stitch: per camera the half field and the px/deg against the panorama's, the horizon seen by one and by two cameras, the sky and road limits, the sphere seen with and without the body, and per seam the error at the join by distance (a DIR: JSON, CSV, PNG; <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/stitch360.md">method</a>).</td></tr>
+      <tr><td><code>--mast360 [OUT.json|DIR]</code> (<code>--mast360-heights H[,H…]</code>, <code>--mast360-clearance M</code>, <code>--mast360-at X,Y,Z</code>)</td><td>The 360 camera mast: per mast height the top against the clearance limit, per direction the lowest elevation seen and what blocks it, the ground hidden round the car, rig cameras that see the mast, the first bending mode, the GNSS sky it blocks, and the recommended height with its reasons; a DIR also gets the printable parts (STL; <a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/mast360.md">method</a>).</td></tr>
+      <tr><td><code>--sensor-modes [OUT.json]</code> (<code>--sensor-modes-try TAG=ID[,TAG=ID…]</code>)</td><td>Sensor modes: per camera the mode it records in (the full frame or a crop such as the STURDeCAM31's 1920 × 1080), the window on the full frame and the vertical field it keeps; <code>--sensor-modes-try</code> evaluates other modes on a copy.</td></tr>
+      <tr><td><code>--jetson-script PATH</code></td><td>The read-only Jetson check script: run it on the Jetson as a normal user; it loads nothing, starts no stream, uses no network and writes only its own report. Needs no project (<a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/jetson-check.md">method</a>).</td></tr>
+      <tr><td><code>--jetson-report PATH</code></td><td>A Jetson check report read: each check's verdict with its evidence and the fix for you to run (the driver against the running kernel, the default boot entry's camera overlay, modules, <code>/dev/video*</code>, firmware, the cameras the driver saw); with a project also its ports against the lenses found.</td></tr>
+      <tr><td><code>--pan-calib TAG=SOURCE</code> (<code>--pan-calib-out FILE.yaml|FILE.json</code>)</td><td>One camera's lens calibrated from a pan of far scenery, no board: SOURCE a video, a folder of frames or <code>stream</code>; the result with its standard errors and checks on stdout, stored on the camera (<a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/pan-calibration.md">method</a>).</td></tr>
+      <tr><td><code>--auto-calib SPEC</code> (<code>--auto-calib-out DIR</code>)</td><td>Automatic calibration: SPEC <code>streams</code>, a stitcher project or <code>TAG=SOURCE[:METHOD]</code> pairs; per camera the method decided from its frames, the frames collected until enough, solved, checked against gates, and the accepted results stored; DIR gets the report (JSON, PDF) and per camera OpenCV, ROS camera_info and Kalibr files (<a href="https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/auto-calibration.md">method</a>).</td></tr>
+      <tr><td><code>--labels OUT.pdf|OUT.json</code></td><td>Camera labels in place of serial numbers: an A4 sheet with per camera a body label (tag, unit id, QR code) and a cable-end flag; a <code>.json</code> path gets the fields and QR payloads.</td></tr>
+      <tr><td><code>--import-stitcher FILE.pto|FILE.pts</code></td><td>Each image's lens from a Hugin or PTGui project, fitted as a unit calibration and applied to the camera whose tag the file name holds; the stitcher's poses are compared with the plan, never applied.</td></tr>
+      <tr><td><code>--assistant-ledger [YYYY-MM|OUT.json]</code></td><td>The in-app assistant's cost ledger: this UTC month's paid API calls per provider and model, the tokens, the estimated cost and the monthly cap (a month, or JSON). Needs no project. An estimate from a dated price table, not an invoice.</td></tr>
       <tr><td><code>--diff OTHER</code> (<code>--diff-json OUT.json</code>)</td><td>What OTHER (a <code>.vantage</code> file, a project folder or <code>path@REV</code>) changes against the project, by meaning, on stdout.</td></tr>
       <tr><td><code>--lab-publish URL ID</code> (<code>--lab-message</code>)</td><td>The project published to a lab server as a new version (the token from the keyring, <code>lab-tokens.json</code> or <code>VANTAGE_LAB_TOKEN</code>).</td></tr>
       <tr><td><code>--lab-pull URL ID[@REF] DEST</code></td><td>A version pulled into DEST (<code>name.vantage.d</code>: a project folder).</td></tr>
@@ -2825,6 +2964,13 @@ vantage project.vantage --fleet-twin-online V3 online.json --fleet-twin twin/ --
       <tr><td><code>--neural-replay</code></td><td>3 the chosen projection validates worse on this drive, 4 no drive or no PyTorch.</td></tr>
       <tr><td><code>--sotif</code></td><td>3 the ODD speed limit is below the target, 2 no visible camera.</td></tr>
       <tr><td><code>--cleaning</code></td><td>3 a serious finding.</td></tr>
+      <tr><td><code>--compute-links</code></td><td>3 a link, a CSI-2 output, an Ethernet port or a unit's disks over capacity, two cameras on a port, a port that does not exist or more cameras than ports; 2 a platform id nobody defines.</td></tr>
+      <tr><td><code>--effective-resolution</code></td><td>3 part of the ROI passes the minimum density facing the camera but not along the ground, 2 no visible camera.</td></tr>
+      <tr><td><code>--motion</code></td><td>3 ground that reaches the minimum density standing still loses it at the set speed, 2 no visible camera.</td></tr>
+      <tr><td><code>--lidar-patterns</code></td><td>3 a lidar puts fewer points than a detector needs on the target in one frame, 2 no visible lidar or an unknown model.</td></tr>
+      <tr><td><code>--traffic-occlusion</code></td><td>3 a scene gives a finding (a class's range below its required range, or more than the stated share of the ROI or of a sector's required region lost), 2 no vehicle body, no visible camera or an unknown scene.</td></tr>
+      <tr><td><code>--extent-occlusion</code></td><td>3 a sector check passes one way and not the other, 2 no visible camera.</td></tr>
+      <tr><td><code>--assistant-ledger</code></td><td>3 the monthly cap is reached.</td></tr>
       <tr><td><code>--diff</code></td><td>1 they differ.</td></tr>
       <tr><td><code>--lab-publish</code></td><td>3 refused (409: someone published first), 4 unreachable.</td></tr>
       <tr><td><code>--lab-pull</code></td><td>3 refused, 4 unreachable.</td></tr>

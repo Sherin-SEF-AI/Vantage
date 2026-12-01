@@ -11,13 +11,20 @@ of them reaches the server. Perception records leave anonymised (core.perf_model
 whose owner switched share_records on.
 
 Sync state (which lab project and version a local copy was last published or pulled as) is kept per user in the
-settings folder (lab-sync.json), keyed by the project's file or folder, never in the project."""
+settings folder (lab-sync.json), keyed by the project's file or folder, never in the project.
+
+Where a token may go (docs/security.md): VANTAGE_LAB_TOKEN is the token of VANTAGE_LAB_URL and of no other server; a
+saved token is the token of the address it was saved for. Plain http is spoken to this machine only (unless
+VANTAGE_LAB_ALLOW_HTTP=1), and a redirect to another server is refused, so the Authorization header never follows
+one. known_urls() lists the servers this user set up: the only ones a model's tool call may name (allowed_url)."""
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,11 +75,108 @@ def _write_private_json(name: str, d: dict):
         pass
 
 
+def _split(url: str) -> tuple:
+    """(scheme, host, port) of an address, lower case, the port the scheme's own when none is given."""
+    try:
+        u = urllib.parse.urlsplit(str(url or '').strip())
+        scheme, host = (u.scheme or '').lower(), (u.hostname or '').lower()
+        port = u.port
+    except ValueError:
+        return '', '', None
+    return scheme, host, port or {'http': 80, 'https': 443}.get(scheme)
+
+
+def is_loopback(host: str) -> bool:
+    """This machine: localhost, 127.x.x.x, ::1."""
+    h = str(host or '').strip().lower().strip('[]')
+    if h == 'localhost' or h.endswith('.localhost'):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def same_origin(a: str, b: str) -> bool:
+    """Two addresses name the same server: the same scheme, host and port."""
+    sa, sb = _split(a), _split(b)
+    return bool(sa[0] and sa[1]) and sa == sb
+
+
 def norm_url(url: str) -> str:
+    """The address as it is kept. One typed without a scheme is https, except on this machine (http): a token is
+    never sent in clear to another machine because a scheme was left out."""
     u = str(url or '').strip().rstrip('/')
     if u and '://' not in u:
-        u = 'http://' + u
+        host = u.split('/', 1)[0]
+        host = host[1:].split(']', 1)[0] if host.startswith('[') else host.rsplit(':', 1)[0] if ':' in host else host
+        u = ('http://' if is_loopback(host) else 'https://') + u
     return u
+
+
+def env_url() -> str:
+    """VANTAGE_LAB_URL: the one server VANTAGE_LAB_TOKEN is for ('' when not set)."""
+    return norm_url(os.environ.get('VANTAGE_LAB_URL', ''))
+
+
+def allow_http() -> bool:
+    return os.environ.get('VANTAGE_LAB_ALLOW_HTTP', '').strip() == '1'
+
+
+def check_transport(url: str):
+    """Refuse an address that is not http(s), and plain http to another machine (the token and the project would
+    travel in clear) unless VANTAGE_LAB_ALLOW_HTTP=1."""
+    scheme, host, _ = _split(url)
+    if scheme not in ('http', 'https') or not host:
+        raise LabClientError(0, f'{url}: a lab address is https://host[:port] (or http:// on this machine)')
+    if scheme == 'http' and not is_loopback(host) and not allow_http():
+        raise LabClientError(0, f'{url} is plain http on another machine: the token and the project would travel '
+                                'unencrypted. Use https:// (the lab server takes --cert and --key, or put a '
+                                'reverse proxy in front), or set VANTAGE_LAB_ALLOW_HTTP=1 on a network you trust')
+
+
+def _page_url() -> str:
+    """The address on the Lab page: the page keeps it in the user's settings (lab/url)."""
+    try:
+        from PyQt6.QtCore import QSettings
+        return str(QSettings('Vantage', 'Vantage').value('lab/url', '') or '')
+    except Exception:                                   # noqa: BLE001  no Qt here: the files and the environment
+        return ''
+
+
+def known_urls() -> list:
+    """The lab servers this user has set up, as norm_url keeps them: VANTAGE_LAB_URL, the address on the Lab page
+    (the user's settings), those with a token in the private file and those a project was last synced with. A
+    model's tool call may name one of these and no other (allowed_url)."""
+    out = [env_url(), norm_url(_page_url())]
+    out += [norm_url(u) for u in _private_json(TOKENS_FILE)]
+    out += [norm_url(d.get('url', '')) for d in _private_json(SYNC_FILE).values() if isinstance(d, dict)]
+    seen, urls = set(), []
+    for u in out:
+        if u and u not in seen:
+            seen.add(u)
+            urls.append(u)
+    return urls
+
+
+def allowed_url(url: str | None = None) -> str:
+    """The address a tool call may use: url when it is one of known_urls() (the same server and path), or the only
+    known one when none is given. Anything else is refused: a token is never sent to an address a model chose."""
+    known = known_urls()
+    if not url:
+        if len(known) == 1:
+            return known[0]
+        raise LabClientError(0, 'no lab server is set up here: the user connects one on File ▸ Lab (or sets '
+                                'VANTAGE_LAB_URL)' if not known else
+                             'url is needed: one of ' + ', '.join(known))
+    u = norm_url(url)
+    for k in known:
+        if same_origin(k, u) and urllib.parse.urlsplit(k).path.rstrip('/') == urllib.parse.urlsplit(u).path.rstrip('/'):
+            return k
+    raise LabClientError(0, f'{u} is not a lab server set up on this computer' +
+                         (' (set up: ' + ', '.join(known) + ')' if known else '') +
+                         ': the user connects a lab on File ▸ Lab (or sets VANTAGE_LAB_URL); the token is never sent '
+                         'to any other address')
 
 
 def save_token(url: str, token: str) -> str:
@@ -96,10 +200,12 @@ def save_token(url: str, token: str) -> str:
 
 
 def load_token(url: str) -> str | None:
+    """The token for this server: VANTAGE_LAB_TOKEN when url is VANTAGE_LAB_URL's server (and only then: the
+    environment's token is one server's, never sent to whatever address is asked for), else the saved one."""
     from ..assistant.secrets import _keyring
     url = norm_url(url)
     env = os.environ.get('VANTAGE_LAB_TOKEN', '').strip()
-    if env:
+    if env and env_url() and same_origin(env_url(), url):
         return env
     kr = _keyring()
     if kr is not None:
@@ -107,7 +213,7 @@ def load_token(url: str) -> str | None:
             t = kr.get_password(KEYRING_SERVICE, url)
             if t:
                 return t
-        except Exception:                               # noqa: BLE001
+        except Exception:                               # noqa: BLE001  a keyring that refuses: the file next
             pass
     return _private_json(TOKENS_FILE).get(url) or None
 
@@ -119,7 +225,7 @@ def forget_token(url: str):
     if kr is not None:
         try:
             kr.delete_password(KEYRING_SERVICE, url)
-        except Exception:                               # noqa: BLE001
+        except Exception:                               # noqa: BLE001  nothing there, or it refuses: the file next
             pass
     d = _private_json(TOKENS_FILE)
     if d.pop(url, None) is not None:
@@ -175,6 +281,25 @@ def core_digest(manifest: dict) -> str:
 
 
 # =========================================================================== the client
+class _SameServerRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect is followed on the same server only. urllib would send every header, Authorization included, to
+    wherever a redirect points: one to another host, port or scheme is refused instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not same_origin(req.full_url, newurl):
+            scheme, host, port = _split(newurl)
+            try:
+                fp.close()
+            except OSError:                             # (closing the refused redirect's body: nothing to keep)
+                pass
+            raise LabClientError(code, f'the lab redirected to another server ({scheme}://{host}:{port}): refused, '
+                                       'the token is not sent on. Give the lab\'s final address')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+RETRY_429 = 4                       # a busy lab (its per-token rate limit) is asked again this often, after its wait
+
+
 class LabClient:
     def __init__(self, url: str, token: str | None = None, timeout: float = TIMEOUT, cafile: str | None = None):
         self.url = norm_url(url)
@@ -183,10 +308,15 @@ class LabClient:
         self.token = token if token is not None else load_token(self.url)
         self.timeout = timeout
         self._ctx = ssl.create_default_context(cafile=cafile) if self.url.startswith('https') else None
+        handlers = [_SameServerRedirects()]
+        if self._ctx is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=self._ctx))
+        self._opener = urllib.request.build_opener(*handlers)
 
     # ---------------------------------------------------------------- HTTP
     def request(self, method: str, path: str, body=None, query: dict | None = None, raw: bool = False,
                 auth: bool = True):
+        check_transport(self.url)
         url = f'{self.url}/api/v{API_VERSION}/{path.lstrip("/")}'
         if query:
             url += '?' + urllib.parse.urlencode({k: v for k, v in query.items() if v is not None})
@@ -200,22 +330,36 @@ class LabClient:
             headers['Content-Type'] = 'application/json'
         if auth:
             if not self.token:
-                raise LabClientError(401, 'no token for this lab: enter the token your lab admin gave you')
+                hint = ''
+                if os.environ.get('VANTAGE_LAB_TOKEN', '').strip():
+                    hint = (' (VANTAGE_LAB_TOKEN is the token of VANTAGE_LAB_URL only' +
+                            (f', which is {env_url()})' if env_url() else ': set VANTAGE_LAB_URL to this lab)'))
+                raise LabClientError(401, 'no token for this lab: enter the token your lab admin gave you' + hint)
             headers['Authorization'] = f'Bearer {self.token}'
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ctx) as r:
-                payload = r.read()
-        except urllib.error.HTTPError as e:
+        for attempt in range(RETRY_429 + 1):
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
             try:
-                doc = json.loads(e.read().decode('utf-8'))
-            except Exception:                           # noqa: BLE001
-                doc = {}
-            msg = doc.pop('error', None) or e.reason or 'refused'
-            doc.pop('status', None)
-            raise LabClientError(e.code, str(msg), doc) from None
-        except (urllib.error.URLError, OSError) as e:
-            raise LabClientError(0, f'cannot reach the lab at {self.url}: {getattr(e, "reason", e)}') from None
+                with self._opener.open(req, timeout=self.timeout) as r:
+                    payload = r.read()
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < RETRY_429:   # the lab's rate limit: wait as it says, then again
+                    try:
+                        wait = float(e.headers.get('Retry-After') or 1.0)
+                    except (TypeError, ValueError):
+                        wait = 1.0
+                    e.close()
+                    time.sleep(min(max(wait, 0.05), 10.0))
+                    continue
+                try:
+                    doc = json.loads(e.read().decode('utf-8'))
+                except Exception:                           # noqa: BLE001
+                    doc = {}
+                msg = doc.pop('error', None) or e.reason or 'refused'
+                doc.pop('status', None)
+                raise LabClientError(e.code, str(msg), doc) from None
+            except (urllib.error.URLError, OSError) as e:
+                raise LabClientError(0, f'cannot reach the lab at {self.url}: {getattr(e, "reason", e)}') from None
         if raw:
             return payload
         return json.loads(payload.decode('utf-8')) if payload else {}

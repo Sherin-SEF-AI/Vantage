@@ -1684,13 +1684,13 @@ def map_values(res: RigPerceptionResult, cls, kind='recall', rig=None, other=Non
 def map_png(res: RigPerceptionResult, cls, kind='recall', rig=None, other=None, size=420, theme='light') -> bytes:
     """One polar region map as PNG (rings not to scale: equal width per range bin, labelled)."""
     import cv2
-    from ..ui import colormaps as CM
+    from . import colormaps as CM                       # (the app's palette as data: core.colormaps, no UI needed)
     S = size
     img = np.full((S + 60, S, 3), 255, np.uint8)
     cx, cy, R = S / 2, S / 2 + 28, S / 2 - 14
     vals = map_values(res, cls, kind, rig, other)
     seq = CM.ramp(CM.BLUE, 256)[:, ::-1]                # recall 0 (pale) … 1 (dark blue), BGR
-    div = CM.diverging('light')[:, ::-1]
+    div = CM.ramp(CM.DIVERGING['light'], 257)[:, ::-1]  # (ui.colormaps.diverging('light'))
     grey = tuple(int(x) for x in (CM.hex_rgb(CM.BELOW_MIN['light']) * 255)[::-1])
     hatch = tuple(int(x) for x in (CM.hex_rgb(CM.HATCH['light']) * 255)[::-1])
     for s, r, rid, pts in polar_cells(res.grid):

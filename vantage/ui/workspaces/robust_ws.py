@@ -6,24 +6,26 @@ app's studies (editable), the budget (builds, Sobol base samples, instants), Run
 band over builds of the chosen class and figure (recall, BEV error, out of view, ghost rate) as a sector × range heat
 map, the sensitivity of each figure to each source and camera (first-order and total Sobol indices, or one source at a
 time for detection), and the worst build's images. Right: the headline per recording, the sources' figures and the
-notes. The study runs in a background thread with a progress bar; settings are saved with the project (undoable)."""
+notes. The study runs in a background thread with a progress bar; settings are saved with the project (undoable).
+The shell, the run, the out-of-date mark and the export are ui.pagebase.PageBase's; the study takes minutes, so it
+runs only from its Run button."""
 from __future__ import annotations
 
 import math
 import os
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-                             QListWidget, QProgressBar, QScrollArea, QSlider, QSplitter, QTableWidget,
-                             QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                             QListWidget, QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem,
+                             QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import robust_perception as RP
+from ..pagebase import PageBase, Section as S, study
 from ..theme import THEME, mono, sans
-from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, Section, SegmentedControl, ToggleSwitch, button, label
+from .event_ws import Note
 
 # key, label, decimals, unit, scrub step, tooltip
 SOURCE_FIELDS = {
@@ -62,13 +64,6 @@ FIELD_LABEL.update(mode='mode', recordings='recordings', detect='detector', lift
 FIGURES = (('recall', 'Recall'), ('bev', 'BEV error'), ('oov', 'Out of view'), ('ghost', 'Ghosts'))
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
-    sources = pyqtSignal(int, object)
-
-
 def _table(cols):
     t = QTableWidget(0, len(cols))
     t.verticalHeader().setVisible(False)
@@ -105,7 +100,7 @@ class RegionMap(QWidget):
         self.lo, self.hi, self.good_high = 0.0, 1.0, True
         self.title = ''
         self.empty = 'No result yet'
-        self.setMinimumHeight(220)
+        self.setMinimumSize(340, 220)
         self.setMouseTracking(True)
 
     def set_data(self, grid, cells, lo, hi, good_high=True, title='', empty='No data'):
@@ -189,7 +184,7 @@ class IndexBars(QWidget):
         self.rows = []           # (label, S, ST, S_ci)
         self.title = ''
         self.note = ''
-        self.setMinimumHeight(160)
+        self.setMinimumSize(300, 160)
 
     def set_rows(self, rows, title='', note=''):
         self.rows, self.title, self.note = rows, title, note
@@ -233,38 +228,39 @@ class IndexBars(QWidget):
 
 
 # =========================================================================== the page
-class RobustPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: RP.RobustResult | None = None
-        self.busy = False
-        self._gen = 0
-        self._syncing = False
+class RobustPage(PageBase):
+    title = 'Robust perception'
+    blurb = ('Each build of the car is drawn from the tolerances; its cameras see the recorded drive turned and moved '
+             'accordingly, while the perception keeps its calibration. Recall, BEV error and ghosts per region, with '
+             'the band over builds.')
+    # what the builds are drawn from and seen through: the cameras and their models, the body and the rig parts,
+    # the mounting tolerance (a coverage setting) and the fleet's measured builds, and the studies the sources'
+    # figures come from (thermal and vibration with what it reads, calibration observability), the detector and the
+    # lift. The recordings are the study's own setting.
+    depends = {S.VARIANT, S.VEHICLE, S.RIG, S.LIBRARY, S.ANALYSIS, S.FLEET, study('thermo_vib'),
+               study('suspension'), study('terrain'), study('exposure'), study('timing'), study('observability'),
+               study('fleet_twin'), study('detection'), study('rig_perception'), study('perception'),
+               study('housings')}
+    study_id = 'robust_perception'
+    auto = False                            # minutes with the detector: only from Run
+    run_tip = 'Run the study on the recordings (minutes with the detector)'
+    export_tip = ('The study as JSON (per region and class, the builds, the indices), CSV, PNG and the perception '
+                  'records')
+    export_caption = 'Export the robust perception study into'
+    exported_text = 'Exported the robust perception study to {folder}'
+    side_min_width = 340                    # the four-way "From" switch of the mounting source, unclipped
+    split_sizes = (350, 740, 510)
+
+    def init_state(self):
         self.detector = None                  # a callable for tests; None: the project's YOLOX
         self.studies = None                   # reused source studies (tests)
         self._sources = None
-        self.status_text = ''
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.sig.sources.connect(self._sources_done)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._centre())
-        split.addWidget(self._right())
-        split.setSizes([320, 760, 520])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_store)
-        ctx.store.project_replaced.connect(self._replaced)
-        THEME.changed.connect(lambda *_: self.refresh())
-        self._sync_fields()
-        self.refresh()
+        self._src_gen = 0                     # bumped when the sources being loaded are no longer the ones wanted
+        self._src_job = None
+        self.fields, self.segs, self.toggles = {}, {}, {}
+
+    def build_main(self):
+        return [self._centre(), self._right()]
 
     # ------------------------------------------------------------------ the settings panel
     def _spin(self, key, dec, unit, step, tip):
@@ -274,33 +270,7 @@ class RobustPage(QWidget):
         self.fields[key] = f
         return f
 
-    def _left(self):
-        outer = QWidget()
-        outer.setObjectName('panel')
-        outer.setMinimumWidth(300)
-        ol = QVBoxLayout(outer)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(0)
-        head = QWidget()
-        hl = QVBoxLayout(head)
-        hl.setContentsMargins(8, 6, 8, 4)
-        hl.setSpacing(4)
-        hl.addWidget(label('Robust perception'))
-        hl.addWidget(hline())
-        hl.addWidget(label('Each build of the car is drawn from the tolerances; its cameras see the recorded drive '
-                           'turned and moved accordingly, while the perception keeps its calibration. Recall, BEV '
-                           'error and ghosts per region, with the band over builds.', muted=True, small=True,
-                           wrap=True))
-        ol.addWidget(head)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        body = QWidget()
-        body.setObjectName('panel')
-        bl = QVBoxLayout(body)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(0)
-        self.fields, self.segs, self.toggles = {}, {}, {}
+    def build_side(self, bl):
         # ---- recordings
         s = Section('Recordings with ground truth')
         self.rec_list = QListWidget()
@@ -311,7 +281,7 @@ class RobustPage(QWidget):
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 0)
         b_add = button('Add…', None, 'folder', 'Add a recording folder')
-        b_add.clicked.connect(lambda: self.add_recording())
+        b_add.clicked.connect(self._add_clicked)
         b_rm = button('Remove', None, 'trash', 'Remove the selected recording')
         b_rm.clicked.connect(self.remove_recording)
         rl.addWidget(b_add)
@@ -373,35 +343,9 @@ class RobustPage(QWidget):
         self.budget_note = label('', muted=True, small=True, wrap=True)
         s.add(self.budget_note)
         bl.addWidget(s)
-        bl.addStretch(1)
-        scroll.setWidget(body)
-        ol.addWidget(scroll, 1)
-        foot = QWidget()
-        fl = QVBoxLayout(foot)
-        fl.setContentsMargins(8, 4, 8, 8)
-        fl.setSpacing(4)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(4)
-        fl.addWidget(self.bar)
-        self.status = label('', muted=True, small=True, wrap=True)
-        fl.addWidget(self.status)
-        row = QHBoxLayout()
-        self.b_run = button('Run', 'primary', 'play', 'Run the study on the recordings (minutes with the detector)')
-        self.b_run.clicked.connect(lambda: self.run())
-        self.b_cancel = button('Cancel', None, 'stop', 'Stop the running study')
-        self.b_cancel.clicked.connect(self.cancel)
-        self.b_export = button('Export…', None, 'export', 'The study as JSON (per region and class, the builds, the '
-                                                          'indices), CSV, PNG and the perception records')
-        self.b_export.clicked.connect(lambda: self.export())
-        row.addWidget(self.b_run)
-        row.addWidget(self.b_cancel)
-        row.addStretch(1)
-        row.addWidget(self.b_export)
-        fl.addLayout(row)
-        ol.addWidget(foot)
-        return outer
+
+    def _add_clicked(self, *_):
+        self.add_recording()
 
     def _centre(self):
         w = QWidget()
@@ -409,22 +353,22 @@ class RobustPage(QWidget):
         cl = QVBoxLayout(w)
         cl.setContentsMargins(8, 4, 8, 6)
         cl.setSpacing(4)
-        self.head = label('', ink2=True, wrap=True)
+        self.head = Note('', ink2=True)
         cl.addWidget(self.head)
         row = QHBoxLayout()
         self.c_rec = QComboBox()
         self.c_rec.setToolTip('The recording the views show')
-        self.c_rec.activated.connect(lambda _: self.refresh_views())
+        self.c_rec.activated.connect(self._views_picked)
         row.addWidget(self.c_rec, 2)
         self.c_cls = QComboBox()
         self.c_cls.setToolTip('The class')
         for c in RP.CLASSES:
             self.c_cls.addItem(c, c)
-        self.c_cls.activated.connect(lambda _: self.refresh_views())
+        self.c_cls.activated.connect(self._views_picked)
         row.addWidget(self.c_cls, 1)
         self.fig = SegmentedControl(FIGURES, 'recall')
         self.fig.setToolTip('The figure the map shows')
-        self.fig.changed.connect(lambda _: self.refresh_views())
+        self.fig.changed.connect(self._views_picked)
         row.addWidget(self.fig)
         cl.addLayout(row)
         self.tabs = QTabWidget()
@@ -446,21 +390,21 @@ class RobustPage(QWidget):
         r2 = QHBoxLayout()
         self.c_cam = QComboBox()
         self.c_cam.setToolTip('The camera')
-        self.c_cam.activated.connect(lambda _: self.refresh_image())
+        self.c_cam.activated.connect(self._image_picked)
         r2.addWidget(self.c_cam)
         self.c_build = SegmentedControl([('worst', 'Worst build'), ('nominal', 'Nominal')], 'worst')
-        self.c_build.changed.connect(lambda _: self.refresh_image())
+        self.c_build.changed.connect(self._image_picked)
         r2.addWidget(self.c_build)
         self.s_frame = QSlider(Qt.Orientation.Horizontal)
         self.s_frame.setToolTip('The instant')
-        self.s_frame.valueChanged.connect(lambda _: self.refresh_image())
+        self.s_frame.valueChanged.connect(self._image_picked)
         r2.addWidget(self.s_frame, 1)
         wl.addLayout(r2)
         self.img = QLabel()
         self.img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.img.setMinimumHeight(200)
+        self.img.setMinimumSize(320, 200)        # its own: a label's minimum is otherwise the picture it shows
         wl.addWidget(self.img, 1)
-        self.img_note = label('', muted=True, small=True, wrap=True)
+        self.img_note = Note('', muted=True, small=True)
         wl.addWidget(self.img_note)
         self.tabs.addTab(wb, 'Worst build')
         cl.addWidget(self.tabs, 1)
@@ -501,16 +445,6 @@ class RobustPage(QWidget):
         right.setSizes([480, 380])
         return right
 
-    def _engine(self):
-        """The window's shared engine (its occlusion maps are reused), else a share of the analysis engine."""
-        win = getattr(self.ctx, 'window', None)
-        try:
-            if win is not None and hasattr(win, '_shared_engine'):
-                return win._shared_engine()
-            return self.ctx.analysis.engine.share()
-        except Exception:                                        # noqa: BLE001 — the study makes its own
-            return None
-
     # ------------------------------------------------------------------ settings
     @property
     def settings(self) -> RP.RobustSettings:
@@ -535,10 +469,7 @@ class RobustPage(QWidget):
         elif isinstance(shown, list):
             shown = f'{len(shown)} recording{"s" * (len(shown) != 1)}'
 
-        def fn(p):
-            p.analysis.robust_perception = new
-        self.ctx.store.edit('analysis', fn, f'Robust perception · {FIELD_LABEL.get(key, key)} {shown}')
-        return True
+        return self.edit_settings(new, f'Robust perception · {FIELD_LABEL.get(key, key)} {shown}')
 
     def add_recording(self, path=None) -> bool:
         if path is None:
@@ -560,9 +491,12 @@ class RobustPage(QWidget):
             recs.pop(i)
             self.set_option('recordings', recs)
 
+    def sync_settings(self):
+        self._sync_fields()
+
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for key, f in self.fields.items():
                 f.set_value(float(getattr(st, key)))
@@ -584,7 +518,7 @@ class RobustPage(QWidget):
                 + ('The calibration source is off in the design mode.' if st.mode == 'design' else ''))
             self._fill_sources()
         finally:
-            self._syncing = False
+            self._syncing = was
 
     def _fill_sources(self):
         srcs = self._sources if self._sources is not None else (self.result.sources if self.result else None)
@@ -606,135 +540,109 @@ class RobustPage(QWidget):
             note.setText('\n'.join(bits))
 
     # ------------------------------------------------------------------ running
-    def _on_store(self, sections=None, *_):
+    def _store_changed(self, sections=None):
         if sections is not None and 'variants' in sections:     # another variant: (a camera edit waits for Run)
-            self._sources = None                     # the sources' figures are per camera of the active variant
-            self._src_gen = getattr(self, '_src_gen', 0) + 1     # one still loading is for the variant before
-            if self.isVisible() and self.ctx.store.project is not None:
+            self._drop_sources()                     # the sources' figures are per camera of the active variant
+            if self.isVisible() and not self._shut:
                 self.load_sources()
-        self._sync_fields()
-        self.refresh_status()
+        super()._store_changed(sections)
 
-    def _replaced(self, *_):
-        self._gen += 1
-        self.result, self.busy, self._sources = None, False, None
-        self._src_gen = getattr(self, '_src_gen', 0) + 1
-        self._sync_fields()
-        self.refresh()
+    def _project_replaced(self, *_):
+        self._drop_sources()
+        super()._project_replaced(*_)
+
+    def _drop_sources(self):
+        self._sources = None
+        self._src_gen += 1                           # one still loading is for the design before
+        if self._src_job is not None:
+            self.jobs.forget(self._src_job)
+            self._src_job = None
+
+    def shutdown(self):
+        self._src_gen += 1
+        if self._src_job is not None:
+            self.jobs.forget(self._src_job)
+            self._src_job = None
+        super().shutdown()
 
     def activate(self):
+        super().activate()
         self._sync_fields()
         if self._sources is None and self.ctx.store.project is not None:
             self.load_sources()
 
     def load_sources(self):
-        """The sources' figures from the app's studies (a few seconds: the observability study), in the background."""
-        p = self.ctx.store.project
-        project = p.snapshot()
+        """The sources' figures from the app's studies (a few seconds: the observability study), as a background
+        job of the project (dropped with it)."""
+        project = self.ctx.store.project.snapshot()
         st = self.settings
-        gen = getattr(self, '_src_gen', 0)
+        gen = self._src_gen
         tags = [c.tag for c in project.variant.cameras if c.visible]
         studies = self.studies
-        eng = self._engine()
+        eng = self.engine_for(project)
+        page = self
 
-        def thread():
-            try:
-                src = RP.resolve_sources(project, st, tags, None, eng, studies)
-                self.sig.sources.emit(gen, src)
-            except Exception:                                    # noqa: BLE001 — the run reports its own errors
-                pass
-        threading.Thread(target=thread, daemon=True).start()
+        def work(progress, cancel):
+            return RP.resolve_sources(project, st, tags, None, eng, studies)
+
+        def done(src):
+            page._sources_done(gen, src)
+        if self._src_job is not None:
+            self.jobs.forget(self._src_job)
+        # no failure callback: the run reports its own errors
+        self._src_job = self.jobs.start('Robust perception · the sources\' figures', work, done, None, owner=self,
+                                        quiet=True)
 
     def _sources_done(self, gen, src):
-        if gen != getattr(self, '_src_gen', 0):
+        if gen != self._src_gen or self._gone():
             return
+        self._src_job = None
         self._sources = src
         self._fill_sources()
 
     def run(self, quiet=False) -> bool:
-        st = self.settings
-        if not st.recordings:
+        if not self.settings.recordings:
             self.status_text = 'Add a recording with ground truth first (a CARLA run with ground truth on).'
             self.refresh_status()
             return False
-        project = self.ctx.store.project.snapshot()
-        self._gen += 1
-        gen = self._gen
-        self.busy = True
-        self.status_text = 'Reading the ground truth…'
-        self.bar.setValue(0)
-        self.refresh_status()
-        det, studies = self.detector, self.studies
-        eng = self._engine()
+        return super().run(quiet)
 
-        def thread():
-            try:
-                res = RP.run(project, eng, settings=st, detector=det, studies=studies,
-                             progress=lambda f, t='': self.sig.progress.emit(gen, f, t),
-                             cancel=lambda: gen != self._gen)
-                self.sig.done.emit(gen, res)
-            except RuntimeError:
-                pass
-            except Exception as e:                               # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+    def running_text(self, snapshot):
+        return 'Reading the ground truth…'
 
-    def cancel(self):
-        if self.busy:
-            self._gen += 1
-            self.busy = False
-            self.status_text = 'Cancelled'
-            self.refresh_status()
+    def compute(self, snapshot, engine, progress, cancel):
+        return RP.run(snapshot, engine, settings=RP.settings_of(snapshot), detector=self.detector,
+                      studies=self.studies, progress=progress, cancel=cancel)
 
-    def _progress(self, gen, f, text):
-        if gen == self._gen:
-            self.bar.setValue(int(f * 1000))
-            if text:
-                self.status_text = text
-                self.status.setText(text)
-
-    def _done(self, gen, res):
-        if gen != self._gen:
-            return
-        self.busy = False
-        if res is None:
-            self.status_text = 'Cancelled'
-            self.refresh_status()
-            return
-        self.result = res
-        self._sources = res.sources
+    def describe(self, res):
         n = sum(r.info['objects'] for r in res.recordings)
-        self.status_text = (f'{len(res.recordings)} recording{"s" * (len(res.recordings) != 1)}, {n} object views, '
-                            f'{res.settings.samples} builds with the detector · {res.seconds:.0f} s')
+        text = (f'{len(res.recordings)} recording{"s" * (len(res.recordings) != 1)}, {n} object views, '
+                f'{res.settings.samples} builds with the detector · {res.seconds:.0f} s')
         if res.records:
-            self.status_text += f' · {len(res.records)} perception record(s)'
-        self.bar.setValue(1000)
-        self._sync_fields()
-        self.refresh()
+            text += f' · {len(res.records)} perception record(s)'
+        return text
 
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh_status()
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if text and gen == self._gen and not self._gone():
+            self.status_text = text                  # which step the minutes are at
+            self.status.setText(text)
+
+    def _done(self, gen, key, variant, res):
+        if gen == self._gen and res is not None and not self._gone():
+            self._sources = res.sources              # the figures the builds were drawn from
+        super()._done(gen, key, variant, res)
+        if self.result is res and res is not None:
+            self._sync_fields()
 
     # ------------------------------------------------------------------ views
     def refresh_status(self):
-        self.status.setText(self.status_text)
-        self.b_cancel.setEnabled(self.busy)
+        super().refresh_status()
         self.b_run.setEnabled(not self.busy)
-        self.b_export.setEnabled(self.result is not None)
         if hasattr(self, 'b_store'):
             self.b_store.setEnabled(bool(self.result is not None and self.result.records))
 
-    def refresh(self):
-        self.refresh_status()
-        res = self.result
+    def show_result(self, res):
         cur = self.c_rec.currentIndex()
         self.c_rec.blockSignals(True)
         self.c_rec.clear()
@@ -753,6 +661,12 @@ class RobustPage(QWidget):
                               + (', '.join(RP.SOURCE_LABEL[s].lower() for s in st.active()) or 'none') + det)
         self.refresh_views()
         self._fill_findings()
+
+    def _views_picked(self, *_):
+        self.refresh_views()
+
+    def _image_picked(self, *_):
+        self.refresh_image()
 
     def _rr(self):
         res = self.result
@@ -928,15 +842,6 @@ class RobustPage(QWidget):
         self.ctx.msg(f'{info["stored"]} perception record(s): {info["where"]}', 6000)
         return info
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the robust perception study into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(RP.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the robust perception study to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(RP.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

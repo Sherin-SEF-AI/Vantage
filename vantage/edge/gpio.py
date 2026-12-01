@@ -135,7 +135,7 @@ class GpiodLine(_Line):
     def release(self):
         try:
             self.req.release()
-        except Exception:                                         # noqa: BLE001
+        except Exception:                                         # noqa: BLE001 — giving the line back: best effort
             pass
 
     def where(self):

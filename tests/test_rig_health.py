@@ -285,6 +285,7 @@ def test_synthetic_source_delivers_at_its_rate():
     assert not bad.running and 'cannot render' in bad.error
 
 
+@pytest.mark.slow
 def test_monitor_files_errors_and_reconnect(tmp_path):
     from vantage.core import samples
     p = samples.tigor_sample_project()
@@ -343,6 +344,7 @@ def planned():
     return p, e
 
 
+@pytest.mark.slow
 def test_drift_rotated_camera_scores_worse(planned):
     from vantage.core.mathutil import rot_zyx
     p, e = planned
@@ -364,6 +366,7 @@ def test_drift_rotated_camera_scores_worse(planned):
 
 
 # ----------------------------------------------------------------------------- batch
+@pytest.mark.slow
 def test_batch_rig_health(planned, tmp_path):
     import argparse
     import cv2
@@ -422,6 +425,8 @@ def _open(app, win):
     return pg
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_live_rig_page_synthetic(app, win, tmp_path):
     from vantage.assistant import tools as T
     from vantage.core import samples
@@ -482,6 +487,8 @@ def test_live_rig_page_synthetic(app, win, tmp_path):
     assert T.get_rig_health(win.ctx.assistant._context())['streaming'] is False
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_live_rig_files_save_and_check_installation(app, win, tmp_path):
     st = win.store
     f, r, ml = (st.variant.by_tag(t) for t in ('F', 'R', 'ML'))
@@ -528,6 +535,7 @@ def test_live_rig_files_save_and_check_installation(app, win, tmp_path):
     assert not pg.running
 
 
+@pytest.mark.slow
 def test_stream_passwords_stay_out_of_the_project_file(tmp_path):
     """rtsp://user:password@host is saved as rtsp://user@host; the password lives in the user's private store."""
     import os

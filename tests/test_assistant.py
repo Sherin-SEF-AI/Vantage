@@ -288,6 +288,7 @@ def _wait_idle(app, win, timeout=30):
     pump(app, 0.2)
 
 
+@pytest.mark.gui
 def test_panel_question_answer_and_proposal(app, win, srv):
     _ready(win, srv)
     win.actions_by_id['assistant'].trigger()
@@ -324,6 +325,7 @@ def test_panel_question_answer_and_proposal(app, win, srv):
     assert st.project.variant.by_tag('QR').pitch == pytest.approx(p0) and card.b_apply.isVisible()
 
 
+@pytest.mark.gui
 def test_stop_continues_from_before_the_question(app, win, srv):
     _ready(win, srv)
     win.show_assistant()
@@ -343,6 +345,7 @@ def test_stop_continues_from_before_the_question(app, win, srv):
     assert [m['role'] for m in ctl.session.messages] == ['system', 'user', 'assistant']
 
 
+@pytest.mark.gui
 def test_preferences_test_the_key_and_save_it(app, win, srv):
     K.delete()
     from vantage.ui.dialogs.misc import PreferencesDialog
@@ -369,6 +372,7 @@ def test_preferences_test_the_key_and_save_it(app, win, srv):
     assert K.load() == (None, None) and not ctl.ready
 
 
+@pytest.mark.gui
 def test_wrong_key_shows_what_to_do(app, win, srv):
     K.save('wrong-key')
     win.ctx.settings.setValue('assistant/enabled', True)
@@ -384,6 +388,7 @@ def test_wrong_key_shows_what_to_do(app, win, srv):
     assert win.ctx.assistant.session.messages[-1]['role'] == 'system'     # nothing half-done kept
 
 
+@pytest.mark.gui
 def test_issues_ask_and_new_project(app, win, srv):
     _ready(win, srv)
     srv.script.append(srv.answer('It is the wheel arch.'))
@@ -412,6 +417,7 @@ def tilted():
     return p, e, e.analyse(p)
 
 
+@pytest.mark.gui
 def test_compare_variants_and_studies(sample):
     tc = _tc(sample)
     out = T.compare_variants(tc)
@@ -429,6 +435,7 @@ def test_compare_variants_and_studies(sample):
     assert 'error' in T.run_study(tc, study='nope')
 
 
+@pytest.mark.gui
 def test_studies_run_inside_a_conversation(sample):
     """In the app the session sets tc.cancel to a threading.Event; the studies take a callable."""
     tc = _tc(sample)
@@ -440,6 +447,7 @@ def test_studies_run_inside_a_conversation(sample):
     assert T.run_study(tc, study='blind_volume') == {'error': 'cancelled'}
 
 
+@pytest.mark.gui
 def test_optimiser_finds_the_fix_and_says_when_there_is_none(tilted, sample):
     p, e, res = tilted
     tc = T.ToolContext(p.snapshot(), res, e.share())
@@ -455,6 +463,7 @@ def test_optimiser_finds_the_fix_and_says_when_there_is_none(tilted, sample):
     assert 'error' in T.optimise_camera(tc, camera='QR', objective='speed')
 
 
+@pytest.mark.gui
 def test_seam_and_threshold_proposals(sample):
     seen = []
     tc = _tc(sample, on_proposal=seen.append)
@@ -481,6 +490,7 @@ def test_seam_and_threshold_proposals(sample):
     assert not T.validate_args('simulate_changes', {'seams': [{'between': pair, 'auto': True}]})
 
 
+@pytest.mark.gui
 def test_plan_and_app_actions_go_to_the_ui(sample):
     plans, ui = [], []
     tc = _tc(sample, on_plan=plans.append, on_ui=ui.append)
@@ -494,6 +504,7 @@ def test_plan_and_app_actions_go_to_the_ui(sample):
     assert 'error' in T.show_in_app(tc, action='heatmap', heatmap='rainbow')
 
 
+@pytest.mark.gui
 def test_agent_mode_plans_and_wraps_up_within_its_budget(srv, sample, monkeypatch):
     monkeypatch.setattr(A, 'AGENT_ROUNDS', 4)
     s = A.Session('test-key', A.Settings('openai/gpt-oss-120b', agent=True))
@@ -512,6 +523,7 @@ def test_agent_mode_plans_and_wraps_up_within_its_budget(srv, sample, monkeypatc
     assert len(srv.requests) == 4
 
 
+@pytest.mark.gui
 def test_slash_commands():
     from vantage.ui.assistant import expand_slash
     assert expand_slash('/goal no blind ground') == ('no blind ground', True, None)
@@ -526,6 +538,7 @@ def test_slash_commands():
 
 
 # ============================================================================== agentic UI
+@pytest.mark.gui
 def test_agent_toggle_slash_popup_and_brief(app, win, srv):
     _ready(win, srv)
     win.show_assistant()
@@ -553,6 +566,7 @@ def test_agent_toggle_slash_popup_and_brief(app, win, srv):
     assert ctl.brief() == ''
 
 
+@pytest.mark.gui
 def test_a_seam_proposal_hands_a_seam_back_to_the_automatic_placement(app, win):
     st, ctl = win.store, win.ctx.assistant
     _wait(app, lambda: win.ctx.analysis.result is not None, 60)
@@ -585,6 +599,7 @@ def test_a_seam_proposal_hands_a_seam_back_to_the_automatic_placement(app, win):
     assert key not in st.project.variant.seams
 
 
+@pytest.mark.gui
 def test_agent_run_in_the_panel_with_a_variant_and_a_measurement(app, win, srv):
     _ready(win, srv)
     win.show_assistant()
@@ -621,6 +636,7 @@ def test_agent_run_in_the_panel_with_a_variant_and_a_measurement(app, win, srv):
     assert len(st.project.variants) == nvar and st.project.variant.uid == v0.uid
 
 
+@pytest.mark.gui
 def test_groq_optional_arguments_may_be_null_and_the_null_is_dropped(srv, sample):
     """GPT-OSS writes null for an optional argument it does not set; Groq refuses a call that does not match the
     schema, so the Groq schemas allow null on optional arguments, and the null is dropped before the tool runs."""
@@ -642,6 +658,7 @@ def test_groq_optional_arguments_may_be_null_and_the_null_is_dropped(srv, sample
     assert all('null' not in json.dumps(T.input_schema(t)) for t in T.TOOLS)   # Claude's strict schemas unchanged
 
 
+@pytest.mark.gui
 def test_a_refused_tool_call_is_retried_with_the_reason(srv, sample):
     s = A.Session('test-key', A.Settings('openai/gpt-oss-120b'))
     srv.script += [srv.error(400, 'tool call validation failed: parameters for tool run_study did not match schema',
@@ -654,6 +671,7 @@ def test_a_refused_tool_call_is_retried_with_the_reason(srv, sample):
     assert srv.requests[0]['messages'] != srv.requests[1]['messages']        # not the identical request again
 
 
+@pytest.mark.gui
 def test_br_in_a_table_cell_is_a_line_break():
     from vantage.ui.assistant import md_to_html
     out = md_to_html('| a | b |\n|---|---|\n| one<br>two | x<br/>y |')
@@ -662,6 +680,7 @@ def test_br_in_a_table_cell_is_a_line_break():
 
 
 # ============================================================================== chat history
+@pytest.mark.gui
 def test_chats_are_kept_privately_and_pruned(tmp_path, monkeypatch):
     from vantage.assistant import chats as CH
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
@@ -684,6 +703,7 @@ def test_chats_are_kept_privately_and_pruned(tmp_path, monkeypatch):
     assert CH.title_of('a ' * 100).endswith('…') and len(CH.title_of('a ' * 100)) == CH.TITLE_MAX
 
 
+@pytest.mark.gui
 def test_conversations_are_kept_and_can_be_continued(app, win, srv, tmp_path, monkeypatch):
     from vantage.assistant import chats as CH
     from vantage.ui.assistant import ChatHistoryDialog
@@ -714,6 +734,7 @@ def test_conversations_are_kept_and_can_be_continued(app, win, srv, tmp_path, mo
     assert titles[0].startswith('↪ Which camera') and 'Which camera sees the least?' in titles
 
 
+@pytest.mark.gui
 def test_claude_s_blind_volume_and_issue_counts_match_the_window_s(sample):
     """Two answers to one question disagreed (found filming the Claude Code video): run_study's blind volume used a
     coarser grid than the page and the scorecard (0 vs 0.018 m² for the 0.5 m pole), and compare_variants counted the

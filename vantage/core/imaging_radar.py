@@ -72,14 +72,13 @@ import io
 import json
 import math
 import os
-import threading
 import time
-from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
 from . import sensors as S
+from .cache import ResultCache, log_key_error
 
 SCHEMA = 'vantage.imaging_radar/1'
 FRAME = 'vehicle (ISO 8855, rear axle): x forward, y left, z up; radar frame: x along its boresight, y left, z up'
@@ -1789,8 +1788,7 @@ def export(res: ImagingRadarResult, project, out_dir) -> list:
 
 
 # =========================================================================== issues (cached)
-_CACHE = OrderedDict()
-_LOCK = threading.RLock()
+_CACHE = ResultCache(6, 'imaging_radar')
 
 
 def cache_key(project) -> str | None:
@@ -1810,22 +1808,13 @@ def cache_key(project) -> str | None:
         return json.dumps([sens, mods, st.to_dict(), getattr(project.analysis, 'materials', None), str(geo), rig],
                           sort_keys=True, default=str)
     except Exception:                                      # noqa: BLE001
+        log_key_error('imaging_radar')                     # no key: the run is not cached (and the reason is logged)
         return None
 
 
 def cached_run(project) -> ImagingRadarResult | None:
-    key = cache_key(project)
-    with _LOCK:
-        if key is not None and key in _CACHE:
-            _CACHE.move_to_end(key)
-            return _CACHE[key]
-    res = run(project, maps=False, advise=False)
-    if key is not None:
-        with _LOCK:
-            _CACHE[key] = res
-            while len(_CACHE) > 6:
-                _CACHE.popitem(last=False)
-    return res
+    """The cheap run (no maps, no advice) for these inputs, computed once: two callers at once share one run."""
+    return _CACHE.get_or_compute(cache_key(project), lambda: run(project, maps=False, advise=False))
 
 
 ISSUE_KINDS = ('grating', 'cavity_ghost', 'fade', 'near_blind')
@@ -1858,8 +1847,7 @@ def issues(project, vg=None) -> list:
 
 
 def clear_cache():
-    with _LOCK:
-        _CACHE.clear()
+    _CACHE.clear()
 
 
 # =========================================================================== validation (for vantage.validation)

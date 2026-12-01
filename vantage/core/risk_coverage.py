@@ -60,6 +60,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache, digest, safe_key
 from .regions import RegionGrid, default_grid
 
 SCHEMA = 'vantage.risk_coverage/1'
@@ -545,9 +546,13 @@ class RiskSettings:
     area_m: float = 60.0                # the unweighted area figure counts the ground out to here
     map_m: float = 80.0                 # the fine hazard map's half width
     issue_min: dict = field(default_factory=dict)   # class -> % below which the Issues list says so (empty: default)
+    extent_occlusion: str = 'off'       # off: an object is hidden when its centre is | on: by its extent (core.extent)
 
     def to_dict(self):
-        return asdict(self)
+        d = asdict(self)
+        if d.get('extent_occlusion') == 'off':          # written only when on: stored as before it existed
+            d.pop('extent_occlusion')
+        return d
 
     def result_dict(self) -> dict:
         """What the result depends on (the Issues thresholds do not change it)."""
@@ -568,6 +573,8 @@ class RiskSettings:
         v = d.get('extended')
         if isinstance(v, bool):
             s.extended = v
+        from .extent import mode_of
+        s.extent_occlusion = mode_of(d.get('extent_occlusion'))
         im = d.get('issue_min')
         for c, x in (im.items() if isinstance(im, dict) else []):
             try:
@@ -960,10 +967,12 @@ def _object_classes(project):
 class Coverage:
     """The cameras' perception test at ground points, per class (core.perception.object_pixels)."""
 
-    def __init__(self, project, engine, variant=None):
+    def __init__(self, project, engine, variant=None, extent=None):
+        """extent: a core.extent.ExtentSettings that is on (objects hidden by their extent); None: the centre ray."""
         from . import perception as PE
         from .lens import resolve
         self.PE = PE
+        self.extent = extent
         v = variant or project.variant
         self.cams = [c for c in v.cameras if c.visible]
         self.intr = [resolve(project.module_for(c), project.lens_for(c)) for c in self.cams]
@@ -981,7 +990,7 @@ class Coverage:
         xy = np.asarray(xy, float).reshape(-1, 2)
         n = np.zeros(len(xy), int)
         for c, intr, cube in zip(self.cams, self.intr, self.cubes):
-            h, _, seen = self.PE.object_pixels(c, intr, xy, oc, cube)
+            h, _, seen = self.PE.object_pixels(c, intr, xy, oc, cube, self.extent)
             ok = seen if metric == 'seen' else seen & (h >= oc.min_px)
             n += ok.astype(int)
         return n
@@ -997,7 +1006,7 @@ class Coverage:
         xy = np.asarray(xy, float).reshape(-1, 2)
         seen = np.zeros((len(self.cams), len(xy)), bool)
         for i, (c, intr, cube) in enumerate(zip(self.cams, self.intr, self.cubes)):
-            seen[i] = self.PE.object_pixels(c, intr, xy, oc, cube)[2]
+            seen[i] = self.PE.object_pixels(c, intr, xy, oc, cube, self.extent)[2]
         return [c.uid for c in self.cams], [c.tag for c in self.cams], seen
 
     def inside_body(self, xy) -> np.ndarray:
@@ -1052,7 +1061,8 @@ def run(project, engine=None, settings: RiskSettings | None = None, variant=None
             return hit
     if coverage is None:
         from .analysis import Engine
-        coverage = Coverage(project, engine or Engine(), v)
+        from . import extent as EX
+        coverage = Coverage(project, engine or Engine(), v, EX.settings_for(project, mode=st.extent_occlusion))
     grid = default_grid(project, v) if project is not None else RegionGrid()
     body = Body.of(project, v) if project is not None else Body()
     W = weighting(st)
@@ -1201,17 +1211,8 @@ SERIOUS_POINTS = 10.0         # a class this many percentage points below its th
 # sample's Data rig (requirement_proposal: the measured 88.3 / 83.5 / 93.2 / 79.3 % minus 5, rounded down to 5;
 # crash frequency, resolved). Used when neither the requirements scorecard nor the page sets one.
 ISSUE_MIN_DEFAULT = {'pedestrian': 80.0, 'cyclist': 75.0, 'vehicle': 85.0, 'motorcyclist': 70.0}
-_CACHE: dict = {}
-_CACHE_LOCK = None
+_CACHE = ResultCache(CACHE_KEPT, 'risk_coverage')
 _TABLES_VERSION = []
-
-
-def _lock():
-    global _CACHE_LOCK
-    if _CACHE_LOCK is None:
-        import threading
-        _CACHE_LOCK = threading.Lock()
-    return _CACHE_LOCK
 
 
 def tables_version() -> str:
@@ -1238,7 +1239,6 @@ def _variant_of(project, variant=None):
 
 def cache_key(project, settings: RiskSettings | None = None, variant=None) -> str:
     """The cache key of a design and settings (sha256 of everything the result depends on; see above)."""
-    import hashlib
     from . import housings as H
     from .experiments import _mesh_key
     from .rig import rig_key
@@ -1252,37 +1252,29 @@ def cache_key(project, settings: RiskSettings | None = None, variant=None) -> st
            'mesh': _mesh_key(getattr(veh, 'mesh', None)), 'occluder': getattr(veh, 'occluder_target', None),
            'rig': rig_key([r for r in getattr(project, 'rig', ()) if r.visible]),
            'housings': repr(H.key(project, v))}
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
+    if st.extent_occlusion == 'on':                   # the thresholds are the perception range's (core.extent)
+        from . import extent as EX
+        doc['extent'] = EX.settings_for(project, mode='on').key()
+    return digest(doc)
 
 
 def _cache_get(key):
-    with _lock():
-        res = _CACHE.pop(key, None)
-        if res is not None:
-            _CACHE[key] = res                         # most recent last
-        return res
+    return _CACHE.get(key)                            # a hit becomes the most recent
 
 
 def _cache_put(key, res):
-    with _lock():
-        _CACHE.pop(key, None)
-        _CACHE[key] = res
-        while len(_CACHE) > CACHE_KEPT:
-            _CACHE.pop(next(iter(_CACHE)))
+    _CACHE.put(key, res)
 
 
 def clear_cache():
-    with _lock():
-        _CACHE.clear()
+    _CACHE.clear()
 
 
 def cached(project, settings: RiskSettings | None = None, variant=None) -> RiskResult | None:
     """The result for exactly this design and these settings when it has been computed (by the page, the batch, the
     scorecard or the background run after an analysis), else None. Cheap (a key and a lookup)."""
-    try:
-        return _cache_get(cache_key(project, settings, variant))
-    except Exception:                                            # noqa: BLE001 — a half-built project: no result
-        return None
+    # a half-built project has no key and so no result (the failure is logged, core.cache)
+    return _cache_get(safe_key(cache_key, project, settings, variant, what='risk_coverage'))
 
 
 def wants_prime(project, variant=None) -> bool:

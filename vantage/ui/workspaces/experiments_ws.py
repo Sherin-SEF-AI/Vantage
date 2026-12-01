@@ -2,24 +2,28 @@
 sensor models, mount offsets, the ROI distance, a load case, the weather), the responses to compute (any metric of the
 requirements scorecard), a design (full factorial, one at a time, Latin hypercube, Sobol, Morris, Monte Carlo) — and
 what comes out: Sobol indices with intervals, Morris μ*/σ, main effects, two-factor surfaces, the Pareto front, the
-best design (Add as variant), and the uncertainty of every figure under random inputs. The run is a background job
-(cancel resumes from the points done); nothing runs by itself after an edit (the result is marked stale)."""
+best design (Add as variant), and the uncertainty of every figure under random inputs. The run and the estimate are
+jobs of the window's job manager (ui.jobs), bound to the project they were started on (cancel resumes from the points
+done); nothing runs by itself after an edit: a result is kept with the key of the spec and the base design it was
+made for (core.experiments.base_key) and marked stale when they differ. The worker count is not part of that key:
+the figures do not depend on it."""
 from __future__ import annotations
 
 import json
 import math
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
                              QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar, QScrollArea,
                              QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import experiments as EX
 from ..charts import ChartBase
+from ..jobs import JobManager
+from ..pagebase import scrolling
+from ..store import Section as S, study
 from ..theme import SEQ, THEME, mono, sans
 from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
 from .recording_ws import Tile
@@ -688,12 +692,6 @@ class ConvergenceChart(_Plot):
         self.update()
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
-
-
 # ============================================================================ the page
 class ExperimentsPage(QWidget):
     def __init__(self, ctx):
@@ -710,24 +708,25 @@ class ExperimentsPage(QWidget):
         self._rsel = -1                         # the response in the editor
         self._gen = 0
         self._est_gen = 0
-        self._for = None                        # (project, key) of the result
+        self._for = None                        # the spec key of the result
         self._est_for = None
         self._then_run = False
         self._dirty = True
         self._shown = None
         self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.bar.setValue(int(f * 1000)) if g == self._gen else None)
+        self._jobs = {}                         # kind -> the job in progress when there is no window (tests, scripts)
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
         self.setObjectName('base')
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
         split.addWidget(self._left())
-        split.addWidget(self._right())
+        split.addWidget(scrolling(self._right()))     # a small window scrolls the results, never squeezes them
         split.setSizes([380, 1000])
+        split.setStretchFactor(1, 1)
+        self.split = split
         lay.addWidget(split)
         ctx.store.changed.connect(self._on_change)
         ctx.store.project_replaced.connect(self._on_replaced)
@@ -897,13 +896,19 @@ class ExperimentsPage(QWidget):
         self._probs = []
         ll.addWidget(self.prob_host)
         ll.addStretch(1)
+        # the status and the buttons stay in view under the scrolling spec, however small the window
+        foot = QWidget()
+        foot.setObjectName('panel')
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(8, 4, 8, 8)
+        fl.setSpacing(4)
         self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
+        fl.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
         self.bar.hide()
-        ll.addWidget(self.bar)
+        fl.addWidget(self.bar)
         bl = QHBoxLayout()
         self.b_import = button('Import…', 'ghost', 'import', 'Load an experiment spec (experiment_spec.json) saved '
                                                              'with an earlier export')
@@ -914,7 +919,7 @@ class ExperimentsPage(QWidget):
                                                            'analysis (JSON) and the plots (PNG)')
         self.b_export.clicked.connect(lambda: self.export())
         bl.addWidget(self.b_export)
-        ll.addLayout(bl)
+        fl.addLayout(bl)
         bl2 = QHBoxLayout()
         self.b_cancel = button('Cancel', 'ghost', None, 'Stop the run: the points done stay cached, Run resumes')
         self.b_cancel.clicked.connect(self.cancel)
@@ -926,13 +931,22 @@ class ExperimentsPage(QWidget):
         self.b_run.clicked.connect(lambda: self.run())
         bl2.addWidget(self.b_est)
         bl2.addWidget(self.b_run)
-        ll.addLayout(bl2)
+        fl.addLayout(bl2)
         sc = QScrollArea()
         sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.Shape.NoFrame)
         sc.setWidget(w)
         fit_width(sc)
         sc.setMinimumWidth(340)
-        return sc
+        side = QWidget()
+        side.setObjectName('panel')
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        sl.addWidget(sc, 1)
+        sl.addWidget(foot)
+        self.side, self.side_scroll, self.footer = side, sc, foot
+        return side
 
     # ------------------------------------------------------------------ the results panel
     def _right(self):
@@ -1066,7 +1080,8 @@ class ExperimentsPage(QWidget):
 
         def fn(p):
             p.analysis.experiments = new
-        self.ctx.store.edit('analysis', fn, f'Experiments · {text}')
+        # the spec is this study's own section: the coverage analysis does not run again for it
+        self.ctx.store.edit_study('experiments', fn, f'Experiments · {text}')
         return True
 
     def _name_edited(self):
@@ -1432,7 +1447,7 @@ class ExperimentsPage(QWidget):
             w = StatusLine('critical' if sev == 'error' else 'warning', msg)
             self.prob_lay.addWidget(w)
             self._probs.append(w)
-        est = self.estimate if self._est_for == self._spec_key() else None
+        est = self.estimate if self._est_for == self._est_key() else None
         if est is not None:
             txt = (f'About {_dur(est["total_s"])} for {est["points"] - est["cached"]:,} new points '
                    f'({est["per_point_s"] * 1000:.0f} ms a point, {est["workers"]} workers)' +
@@ -1447,7 +1462,9 @@ class ExperimentsPage(QWidget):
                               ('Cheap responses only (no geometry).' if st.responses else ''))
 
     # ------------------------------------------------------------------ state
-    def _spec_key(self, p=None):
+    def _est_key(self, p=None):
+        """What an estimate is of: the spec with its worker count (the time depends on it) and the base design
+        (core.experiments.base_key: everything of the project the points are worked out from)."""
         p = p or self.ctx.store.project
         st = EX.settings_of(p)
         v = p.variant_by_uid(st.variant) or p.variant
@@ -1458,9 +1475,17 @@ class ExperimentsPage(QWidget):
         d = dict(st.to_dict(), variant=v.uid)  # the variant it runs on: following the active one or pinned to it alike
         return json.dumps([d, bk], sort_keys=True, default=str)
 
+    def _spec_key(self, p=None):
+        """What a result is of: as the estimate's key without the worker count. The figures do not depend on how
+        many points are evaluated at once (the occlusion cache is keyed by the exact position), so changing the
+        workers leaves a result current."""
+        d, bk = json.loads(self._est_key(p))
+        d.pop('workers', None)
+        return json.dumps([d, bk], sort_keys=True, default=str)
+
     @property
     def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for[1] != self._spec_key()
+        return self.result is not None and self._for is not None and self._for != self._spec_key()
 
     def _on_change(self, *_):
         if not self.isVisible():
@@ -1469,9 +1494,24 @@ class ExperimentsPage(QWidget):
         self._sync_fields()
         self.refresh()
 
-    def _on_replaced(self, *_):
-        self._gen += 1                          # a run still going is for the old project
+    def _forget(self, kind=None):
+        """Drop the page's own job of this kind (every kind when None): its callbacks are not called."""
+        for k in ([kind] if kind else list(self._jobs)):
+            job = self._jobs.pop(k, None)
+            if job is not None:
+                self.jobs.forget(job)
+
+    def shutdown(self):
+        """The window is closing: nothing of a run or an estimate is taken any more."""
+        self._gen += 1
         self._est_gen += 1
+        self._forget()
+        self.busy = self.est_busy = False
+
+    def _on_replaced(self, *_):
+        self._gen += 1                          # a run still going is for the old project (its job is dropped:
+        self._est_gen += 1                      # bound to that project in the job manager)
+        self._forget()
         self.result, self._for, self.busy, self.est_busy = None, None, False, False
         self.estimate, self._est_for, self.sel = None, None, None
         self._fsel, self._rsel = '', -1
@@ -1501,32 +1541,33 @@ class ExperimentsPage(QWidget):
             self.ctx.analysis.engine.share()
 
     def _start(self, kind, title, work, on_done, gen_attr):
+        """Start a job of the page (the run or the estimate), bound to the project open now: when another one is
+        opened it is told to stop and nothing of it comes back."""
         win = self.ctx.window
         gen = getattr(self, gen_attr)
+        page = self
+
+        def done(out):
+            page._jobs.pop(kind, None)
+            on_done(gen, out)
+
+        def failed(msg):
+            page._jobs.pop(kind, None)
+            page._failed(gen, msg)
+
+        def moved(frac, text=''):
+            if kind == JOB and gen == page._gen:
+                page.bar.setValue(int(frac * 1000))
         if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(kind, title, work, lambda out: on_done(gen, out), lambda m: self._failed(gen, m))
-            return ok
+            return win.run_job(kind, title, work, done, failed, on_progress=moved, bound=True, owner=self)
 
-        def thread():
-            try:
-                out = work(lambda f, *_: self.sig.progress.emit(self._gen, f), lambda: gen != getattr(self, gen_attr))
-                self.sig.done.emit(gen, (kind, out))
-            except RuntimeError:                # the page closed while computing
-                pass
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _thread_done(self, gen, payload):
-        kind, out = payload
-        if kind == JOB:
-            self._done(gen, out)
-        else:
-            self._est_done(gen, out)
+        def guarded(progress, cancel):
+            return work(progress, lambda: cancel() or gen != getattr(page, gen_attr))
+        job = self.jobs.start(title, guarded, done, failed, kind=kind, owner=self, on_progress=moved, bound=True,
+                              exclusive=True)
+        if job is not None:
+            self._jobs[kind] = job
+        return job is not None
 
     def estimate_cost(self, then_run=False) -> bool:
         """Time the design and its first points (a background job); then_run: start the run after it (asking first
@@ -1543,7 +1584,7 @@ class ExperimentsPage(QWidget):
         st = EX.settings_of(project)
         eng = self._engine()
         self._est_gen += 1
-        key = (p, self._spec_key(p))
+        key = self._est_key(p)
         self.est_busy = True
         self._then_run = then_run
         self.status_text = 'Estimating the run…'
@@ -1561,15 +1602,15 @@ class ExperimentsPage(QWidget):
             return
         self.est_busy = False
         key, est = out if out is not None else (None, None)
-        if est is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Estimate cancelled' if est is None else ''
+        if est is None:
+            self.status_text = 'Estimate cancelled'
             self.refresh()
             return
-        self.estimate, self._est_for = est, key[1]
+        self.estimate, self._est_for = est, key
         self.status_text = f'{est["points"]:,} points · about {_dur(est["total_s"])}'
         self._sync_problems()
         self.refresh()
-        if self._then_run and key[1] == self._spec_key():
+        if self._then_run and key == self._est_key():
             self._then_run = False
             if est['total_s'] > LONG_S:
                 q = QMessageBox.question(self, 'Run the experiment',
@@ -1608,7 +1649,7 @@ class ExperimentsPage(QWidget):
             self.status_text = other
             self.refresh()
             return False
-        if confirm and self._est_for != self._spec_key(p):
+        if confirm and self._est_for != self._est_key(p):
             return self.estimate_cost(then_run=True)
         if confirm and self.estimate is not None and self.estimate['total_s'] > LONG_S:
             q = QMessageBox.question(self, 'Run the experiment', f'The run takes about '
@@ -1619,7 +1660,7 @@ class ExperimentsPage(QWidget):
         st = EX.settings_of(project)
         eng = self._engine()
         self._gen += 1
-        key = (p, self._spec_key(p))
+        key = self._spec_key(p)
         self.busy = True
         self.status_text = 'Running…'
         self.bar.setValue(0)
@@ -1638,8 +1679,8 @@ class ExperimentsPage(QWidget):
             return
         self.busy = False
         key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled: the points done stay cached, Run resumes from them' if res is None else ''
+        if res is None:
+            self.status_text = 'Cancelled: the points done stay cached, Run resumes from them'
             self.refresh()
             return
         self.result, self._for = res, key
@@ -1670,6 +1711,7 @@ class ExperimentsPage(QWidget):
         if win is None or not hasattr(win, 'run_job'):
             self._gen += 1
             self._est_gen += 1
+            self._forget()
             self.busy = self.est_busy = False
             self.status_text = 'Cancelled: the points done stay cached, Run resumes from them'
             self.refresh()
@@ -1706,7 +1748,9 @@ class ExperimentsPage(QWidget):
             pj.active_uid = state['uid']
             if pin:
                 pj.analysis.experiments = dict(st.to_dict(), variant=res.variant_uid)
-        self.ctx.store.edit(['variants', 'analysis'] if pin else 'variants', fn, f'Experiments · new variant {v.name}')
+        # every section the step changes is named: the variants, and the study's own spec when it is pinned
+        self.ctx.store.edit([S.VARIANTS, study('experiments')] if pin else S.VARIANTS, fn,
+                            f'Experiments · new variant {v.name}')
         self.ctx.msg(f'Added {v.name}' + (' (the design changed since the run: the point\'s values are applied to the '
                                           'variant as it is now)' if stale else ''), 6000)
         return v.uid

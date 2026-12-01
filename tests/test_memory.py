@@ -138,6 +138,7 @@ def test_a_discarded_proposal_becomes_a_rejected_entry(sample):
     assert 'design_log' not in out
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('delta, hit', [(-4.0, True), (-3.0, True), (-6.0, True), (-1.0, False), (4.0, False)])
 def test_a_change_that_repeats_a_rejected_one_is_flagged(sample, delta, hit):
     p = samples.tigor_sample_project()
@@ -207,7 +208,10 @@ def test_the_model_only_proposes_entries(sample):
     p = samples.tigor_sample_project()
     M.add(p, M.new_entry('decision', 'F stays on the grille'))
     out = json.loads(T.run(_tc(sample, p), 'get_design_log', {})[0])
-    assert out['entries'][0]['text'] == 'F stays on the grille' and out['decision'] == 1 and out['count'] == 1
+    # (the entry's words are the project file's: fenced as data since round 18, assistant.agent.fence_untrusted)
+    assert out['entries'][0]['text'] == ('<<<UNTRUSTED design log entry>>>F stays on the grille'
+                                         '<<<END UNTRUSTED design log entry>>>')
+    assert out['decision'] == 1 and out['count'] == 1 and out['total'] == 1 and out['next_cursor'] is None
 
 
 def test_the_prompt_carries_the_log_capped():
@@ -310,6 +314,7 @@ def _idle(app, win, timeout=60):
     pump(app, 0.2)
 
 
+@pytest.mark.gui
 def test_accept_and_reject_in_the_conversation(app, win, groq):
     from vantage.ui.assistant import LogProposalCard, ProposalCard
     _ready(win)
@@ -366,6 +371,7 @@ def test_accept_and_reject_in_the_conversation(app, win, groq):
     assert len(ctl.log()) == 2 and cards[-1].state.text() == 'Discarded.'
 
 
+@pytest.mark.gui
 def test_the_design_log_view(app, win):
     from vantage.ui.assistant import DesignLogDialog
     win.show_assistant()
@@ -411,6 +417,7 @@ def test_the_design_log_view(app, win):
     d.close()
 
 
+@pytest.mark.gui
 def test_the_recommender_leaves_out_what_the_log_rejected(app, win, monkeypatch):
     win.show_assistant()
     rc = win.assistant_panel.recommender

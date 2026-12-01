@@ -172,6 +172,7 @@ def _send(app, win, text, agent=None):
     _idle(app, win)
 
 
+@pytest.mark.gui
 def test_without_claude_a_goal_falls_back_and_says_so_once(app, win, groq):
     _ready(win, {PR.GROQ: 'gsk_test'})
     win.show_assistant()
@@ -191,6 +192,7 @@ def test_without_claude_a_goal_falls_back_and_says_so_once(app, win, groq):
     assert 'look' not in [t['function']['name'] for t in groq.requests[0]['tools']]
 
 
+@pytest.mark.gui
 def test_consent_and_the_cap_apply_per_request(app, win, groq):
     from vantage.ui.assistant import ConsentCard
     _ready(win, {PR.GROQ: 'gsk_test'}, consent=())
@@ -213,6 +215,7 @@ def test_consent_and_the_cap_apply_per_request(app, win, groq):
     win.ctx.settings.setValue('assistant/daily_cap', 0)
 
 
+@pytest.mark.gui
 def test_preferences_automatic_setting(app, win):
     from vantage.ui.assistant import AssistantPrefs
     st = win.ctx.settings
@@ -254,6 +257,7 @@ def test_preferences_automatic_setting(app, win):
         K.delete(p)
 
 
+@pytest.mark.gui
 def test_auto_routes_each_request_and_hands_over(app, win, groq, claude):
     _ready(win, {PR.GROQ: 'gsk_test', PR.CLAUDE: 'sk-ant-test'})
     win.show_assistant()
@@ -304,6 +308,7 @@ def test_auto_routes_each_request_and_hands_over(app, win, groq, claude):
     assert t4.b_reask.text() == 'Re-ask with GPT-OSS 120B'
 
 
+@pytest.mark.gui
 def test_a_new_provider_needs_its_own_consent(app, win, groq, claude):
     from vantage.ui.assistant import ConsentCard
     _ready(win, {PR.GROQ: 'gsk_test', PR.CLAUDE: 'sk-ant-test'}, consent=(PR.GROQ,))
@@ -365,6 +370,7 @@ def test_an_add_change_adds_a_camera_to_a_copy():
     assert errors and 'up to 8 cameras' in errors[0]
 
 
+@pytest.mark.gui
 def test_accepting_an_add_proposal_adds_the_camera_and_undo_removes_it(app, win, groq):
     from vantage.assistant import memory as M
     from vantage.ui.assistant import ProposalCard

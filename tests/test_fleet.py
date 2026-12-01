@@ -430,6 +430,7 @@ def test_kalibr_is_placed_by_the_best_rigid_fit(tmp_path):
         FL.read_kalibr({'cam0': {}}, None)
 
 
+@pytest.mark.slow
 def test_installation_check_report_from_batch(tmp_path):
     """batch.install_check on synthetic captures of two cameras mounted with known errors: the report imports with
     their measured poses, RMS and status, the cameras without an image keep their status and are named."""
@@ -576,7 +577,8 @@ def test_save_load_and_undo(tmp_path):
     store.undo.cleanChanged.disconnect()        # no signal into a store Python has already let go of
 
 
-def test_outputs_and_issues(tmp_path):
+@pytest.mark.perf
+def test_outputs_and_issues(tmp_path, perf_factor):
     import cv2
     p = rig_project()
     p.fleet, _ = synth_fleet(p, extra=lambda v, t, j: [0, 0, 0, 0, 0, 4.0] if (v, t) == ('V5', 'R') else [0] * 6)
@@ -602,7 +604,7 @@ def test_outputs_and_issues(tmp_path):
     import time
     t = time.perf_counter()
     iss = FL.issues(p)
-    assert time.perf_counter() - t < 0.03
+    assert time.perf_counter() - t < 0.03 * perf_factor
     got = {(i.severity, i.objects) for i in iss}
     assert got == {('warning', 'V2 · F'), ('warning', 'V4 · ML'), ('serious', 'V5 · R')}
     assert all(i.uids == [p.variant.by_tag(i.objects.split(' · ')[1]).uid] for i in iss)
@@ -625,6 +627,7 @@ def test_outputs_and_issues(tmp_path):
         assert got == want and any(t == 'RD3' for _, t, _ in want)
 
 
+@pytest.mark.gui
 def test_page_analyses_a_big_fleet_on_a_worker(monkeypatch):
     """Over ASYNC_POSES poses the page copies the fleet and computes it on a thread; the result is the same, a newer
     refresh supersedes an older one, and a failure is reported on the page."""
@@ -649,13 +652,13 @@ def test_page_analyses_a_big_fleet_on_a_worker(monkeypatch):
     wait()
     assert FL.summary(pg.result) == FL.summary(FL.run(p)) and pg.matrix.res is pg.result
     first = pg.result
-    pg.refresh()
-    pg.refresh()                                                     # supersedes the one before
+    pg.run()
+    pg.run()                                                         # supersedes the one before
     assert pg.busy and pg._gen == 3
     wait()
     assert pg.result is not first and FL.summary(pg.result) == FL.summary(first)
     monkeypatch.setattr(FL, 'run', lambda *a, **k: 1 / 0)
-    pg.refresh()
+    pg.run()
     t = time.time()
     while pg.busy and time.time() - t < 10:
         QApplication.processEvents()
@@ -677,6 +680,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_add_import_matrix_edit_and_undo(app, win, tmp_path):
     from PyQt6.QtCore import QPoint, Qt
     from PyQt6.QtTest import QTest

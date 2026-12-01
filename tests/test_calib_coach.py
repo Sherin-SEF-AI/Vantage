@@ -344,6 +344,7 @@ def test_coached_needs_fewer_views_than_random(lens_coach):
     c.reset()
 
 
+@pytest.mark.slow
 def test_coached_beats_random_with_rendered_frames(rig, engine):
     """The same comparison through frames: each pose rendered through the camera's lens, the board detected, the view
     accepted only when sharp and new (lidar–camera mode: the lidar–camera calibration's board and detector)."""
@@ -355,6 +356,7 @@ def test_coached_beats_random_with_rendered_frames(rig, engine):
 
 
 # ----------------------------------------------------------------------------- the study
+@pytest.mark.slow
 def test_run_doc_files_and_determinism(rig, engine):
     st = CC.CoachSettings(camera='ML', random_runs=2, max_views=40)
     r1 = CC.run(rig, engine, st)
@@ -394,6 +396,7 @@ def test_no_unseeded_randomness():
 from test_gui import app, win, pump, _wait     # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.gui
 def test_live_rig_coach_mode_on_a_synthetic_source(app, win, tmp_path):
     from vantage.ui.live_calib_coach import TechnicianSource, LockBars
     from vantage.core import rig_health as rh
@@ -462,6 +465,8 @@ def test_live_rig_coach_mode_on_a_synthetic_source(app, win, tmp_path):
     assert not pg.running
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_live_rig_coach_lidar_finish(app, win, tmp_path):
     """Lidar–camera mode: the simulated technician's views (and its lidar's scans of the same poses) written as
     image + point-cloud pairs and handed to Calibrate ▸ Lidar–camera calibration, which calibrates from them."""

@@ -1,23 +1,32 @@
-"""B4 · Compare variants."""
+"""B4 · Compare variants.
+
+A page of several results (the coverage of every variant, and each one's worst single-camera error), so it is not a
+ui.pagebase.PageBase. It follows the base where that fits: every variant's work is a job of the window's JobManager,
+bound to the project and queued in one lane (they share the analysis engine), the page scrolls in a small window, and
+a result is reused only while its key holds. That key stays the page's own (_vkey, by content): the store's
+design_key tells the active variant's state, and this page needs every variant's.
+
+Two tabs: "All variants" (three maps, the difference of the first two and the table of every variant) and "Side by
+side" (ui.compare_pair.PairView: two variants with their difference map, every metric, the camera poses and the
+studies both have a result for), which shows the same results and computes nothing of its own."""
 from __future__ import annotations
 
-import threading
-
 import numpy as np
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPainter, QColor, QFont
 from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QComboBox, QTableWidget, QTableWidgetItem,
-                             QHeaderView, QAbstractItemView, QFileDialog)
+                             QHeaderView, QAbstractItemView, QFileDialog, QTabWidget)
 
+from ..compare_pair import PairView
+from ..jobs import JobManager
+from ..pagebase import scrolling
 from ..planview import PlanView
 from ..theme import THEME, mono, sans, STATUS, DIVERGING
 from .. import icons
 from ..widgets import label, button, ROW_H, StatusLine
 
 
-class _Sig(QObject):
-    ready = pyqtSignal(str, object)
-    worst = pyqtSignal(str, object)
+LANE = 'compare'                # the variants are worked out one at a time: they share the analysis engine
 
 
 class DivergingLegend(QWidget):
@@ -48,12 +57,21 @@ class ComparePage(QWidget):
         self.results = {}
         self.worsts = {}
         self._keys = {}
-        self.sig = _Sig()
-        self.sig.ready.connect(self._ready)
-        self.sig.worst.connect(self._worst)
-        lay = QVBoxLayout(self)
+        self.jobs = getattr(getattr(ctx, 'window', None), 'jobman', None) or JobManager(ctx.store, self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        body = QWidget()                        # everything in one widget that scrolls when the window is small
+        body.setObjectName('base')
+        lay = QVBoxLayout(body)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(2)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(scrolling(body), 'All variants')
+        self.pair = PairView(self)              # two variants side by side, from the same results
+        self.tabs.addTab(scrolling(self.pair), 'Side by side')
+        self.tabs.currentChanged.connect(self._tab_changed)
+        outer.addWidget(self.tabs)
         top = QSplitter(Qt.Orientation.Horizontal)
         top.setHandleWidth(2)
         self.cols = []
@@ -78,6 +96,7 @@ class ComparePage(QWidget):
             l.addWidget(head)
             pv = PlanView(ctx, 'compare', interactive=False)
             pv.legend = False
+            pv.setMinimumSize(max(pv.minimumWidth(), 220), max(pv.minimumHeight(), 200))
             l.addWidget(pv, 1)
             top.addWidget(w)
             col = {'combo': combo, 'tags': tags, 'status': status, 'plan': pv, 'uid': None}
@@ -107,6 +126,7 @@ class ComparePage(QWidget):
         self.delta.result_fn = lambda: self.results.get(self.cols[0]['uid']) if self.results.get(self.cols[1]['uid']) is not None else None
         self.delta.cameras_fn = lambda: (self.ctx.store.project.variant_by_uid(self.cols[1]['uid']).cameras
                                          if self.ctx.store.project.variant_by_uid(self.cols[1]['uid']) else [])
+        self.delta.setMinimumSize(max(self.delta.minimumWidth(), 240), max(self.delta.minimumHeight(), 160))
         dll.addWidget(self.delta, 1)
         dll.addWidget(DivergingLegend())
         bottom.addWidget(dl)
@@ -149,14 +169,29 @@ class ComparePage(QWidget):
         bl.addWidget(b1)
         bl.addWidget(self.b_active)
         tl.addLayout(bl)
-        bottom.addWidget(tw)
+        bottom.addWidget(scrolling(tw))         # the notes wrap to their full height; a short pane scrolls
         bottom.setSizes([660, 1340])
         lay.addWidget(bottom, 2)
         self.ref_uid = None
-        ctx.store.changed.connect(lambda *_: self.activate() if self.isVisible() else None)
+        ctx.store.changed.connect(self._store_changed)
         ctx.store.project_replaced.connect(self._project_replaced)
 
-    def _project_replaced(self):
+    def _tab_changed(self, index):
+        if index == 1:
+            self.pair.set_pair(self.pair.a_uid, self.pair.b_uid)      # its variants' results, if not held yet
+
+    def show_pair(self, a_uid=None, b_uid=None):
+        """The Side by side tab on two variants (default: the active one against the first other)."""
+        self.pair.a_uid, self.pair.b_uid = a_uid or self.pair.a_uid, b_uid or self.pair.b_uid
+        self.tabs.setCurrentIndex(1)
+        self.pair.set_pair(self.pair.a_uid, self.pair.b_uid)
+        return self.pair
+
+    def _store_changed(self, *_):
+        if self.isVisible():
+            self.activate()
+
+    def _project_replaced(self, *_):
         self.results.clear()
         self._keys.clear()
         self.worsts.clear()
@@ -180,6 +215,7 @@ class ComparePage(QWidget):
                 col['uid'] = default[i] if i < len(default) else vs[0].uid
             combo.setCurrentIndex(max(0, combo.findData(col['uid'])))
             combo.blockSignals(False)
+        self.pair.sync()
         for v in vs:
             self._compute(v.uid)
         self.refresh()
@@ -213,19 +249,25 @@ class ComparePage(QWidget):
         lock = self.ctx.analysis._lock
         eng = self.ctx.analysis.engine
 
-        def run():
-            from ...core.tolerance import worst_single_camera
+        def cover(progress, cancel):
             vv = snap.variant_by_uid(uid)
             with lock:
-                res = eng.analyse(snap, variant=vv)
-            self.sig.ready.emit(uid, (key, res))
-            if res is None:
-                return                     # no vehicle yet: nothing to perturb
+                return eng.analyse(snap, variant=vv)
+
+        def worst(progress, cancel):
+            from ...core.tolerance import worst_single_camera
             snap.active_uid = uid
             with lock:
-                w = worst_single_camera(eng, snap, snap.analysis.tol_deg, snap.analysis.tol_mm / 1000)
-            self.sig.worst.emit(uid, (key, w))
-        threading.Thread(target=run, daemon=True).start()
+                return worst_single_camera(eng, snap, snap.analysis.tol_deg, snap.analysis.tol_mm / 1000)
+
+        def covered(res):
+            self._ready(uid, (key, res))
+            if res is None or self._keys.get(uid) != key:
+                return                     # no vehicle yet: nothing to perturb (or the inputs have changed since)
+            self.jobs.start(f'Compare · {v.name} · worst single-camera error', worst,
+                            lambda w: self._worst(uid, (key, w)), owner=self, lane=LANE, bound=True, quiet=True)
+        # bound: a variant of a project replaced meanwhile is dropped (its key would not match either)
+        self.jobs.start(f'Compare · {v.name}', cover, covered, owner=self, lane=LANE, bound=True, quiet=True)
 
     def _ready(self, uid, out):
         key, res = out
@@ -238,11 +280,13 @@ class ComparePage(QWidget):
                 c['plan'].fit()
         self.delta._img_key = None
         self.delta.fit()
+        for pv in self.pair.plans:
+            pv._img_key = None
         self.refresh()
 
     def _worst(self, uid, out):
         key, w = out
-        if self._keys.get(uid) != key:
+        if w is None or self._keys.get(uid) != key:
             return
         self.worsts[uid] = w
         self.refresh()
@@ -281,7 +325,7 @@ class ComparePage(QWidget):
                     f'{m["blind_m2"]:.3f}' if m else '…',
                     ('—' if v.uid == self.ref_uid else f'{m["blind_m2"] - rres.metrics["blind_m2"]:+.3f}') if m and rres else '…',
                     f'{m["multi_pct"]:.1f}' if m else '…', f'{m["min_density"]:.1f}' if m else '…',
-                    f'{w[0]:.3f}' if w else '…', f'{ports} / {p.ecu.ports}']
+                    f'{w[0]:.3f}' if w else '…', f'{ports} / {p.ecu.total_ports()}']
             for j, val in enumerate(vals):
                 it = QTableWidgetItem(val.replace('-', '−') if j else val)
                 if j:
@@ -310,6 +354,8 @@ class ComparePage(QWidget):
             wv = max(worst_v)
             self.note2.setText(f'Largest single-camera tolerance case: {wv[1]}, {wv[0]:.3f} m² when one camera is '
                                f'{p.analysis.tol_deg:g}° or {p.analysis.tol_mm / 10:g} cm off.')
+        if self.tabs.currentIndex() == 1:
+            self.pair.refresh()
 
     def _row_ref(self, r, c):
         p = self.ctx.store.project

@@ -1,26 +1,48 @@
-"""B3 · Optimise placement."""
+"""B3 · Optimise placement.
+
+Two tools on one page, so it is not a ui.pagebase.PageBase: the evolutionary search (the window's 'optimiser' job,
+MainWindow.run_optimiser, whose candidates belong to the variant they were searched from: they are cleared when
+another variant becomes active and kept for the variants this page applies) and the gradient refinement (core.
+diff_optim, the window's 'diff_optim' job, bound to the project open now). Both Start buttons follow their job
+itself (window.jobman), not a callback: a run that fails, is cancelled or is dropped with its project leaves them
+ready. Stop cancels the page's own job, not every job of the window. The refinement's settings are its study's own
+section (store.edit_study). The panes scroll in a small window (honest_size)."""
 from __future__ import annotations
 
 import copy
 import time
 
 import numpy as np
-from PyQt6.QtCore import Qt, QTimer, QObject, QPointF, QRectF, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, QTimer, QObject, QPointF, QRectF, pyqtSignal
 from PyQt6.QtGui import QPainter, QPen, QPolygonF, QColor
 from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QSplitter, QRadioButton, QButtonGroup,
                              QCheckBox, QComboBox, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-                             QProgressBar, QTabWidget, QScrollArea, QFileDialog, QFrame)
+                             QProgressBar, QTabWidget, QScrollArea, QFileDialog, QFrame, QSizePolicy)
 
 from ...core import diff_optim as DO
 from ...core.optimiser import OptSettings, default_vars, FreeVar
 from ..charts import Scatter, ChartBase
+from ..pagebase import scrolling
 from ..planview import PlanView
+from ..store import Section as S, study
 from ..theme import THEME, mono, sans, STATUS
 from .. import icons
-from ..widgets import label, button, ScrubSpinBox, Chip, ROW_H, hline, StatusLine, SegmentedControl, fit_width
+from ..widgets import (label, button, ScrubSpinBox, Chip, ROW_H, hline, hscroll, StatusLine, SegmentedControl,
+                       fit_width)
+
+
+JOB = 'optimiser'               # the kind of the window's job (MainWindow.run_optimiser)
+REFINE_JOB = 'diff_optim'       # … and of the gradient refinement
+
+
+def _jobman(ctx):
+    """The window's JobManager (None for a page built without a window)."""
+    return getattr(getattr(ctx, 'window', None), 'jobman', None)
 
 
 class OptimiserPage(QWidget):
+    honest_size = True          # the main window leaves its size policy and minimum alone: the panes scroll
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -32,9 +54,10 @@ class OptimiserPage(QWidget):
         self.sel_cams = None
         self.t0 = None
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
+        split = self.split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(2)
         # ------------------------------------------------ left: settings
         left = QWidget()
@@ -131,7 +154,7 @@ class OptimiserPage(QWidget):
         self.perf_w.setToolTip('The learned detection model (Analysis ▸ Learned detection model) joins the search: '
                                'w × its predicted recall, less its std, is taken off each candidate\'s objective (m² '
                                'of blind area, cameras or px/cm per unit of recall); 0 = off')
-        self.perf_w.committed.connect(lambda *_: self._perf_mode())
+        self.perf_w.committed.connect(self._perf_mode)
         ph.addWidget(self.perf_w)
         ll.addLayout(ph)
         self.perf_note = label('', muted=True, small=True, wrap=True)
@@ -164,27 +187,36 @@ class OptimiserPage(QWidget):
         gg.addWidget(self.pop)
         ll.addLayout(gg)
         ll.addStretch(1)
-        bl = QHBoxLayout()
-        bl.addStretch(1)
-        self.b_run = button('Start', 'primary')
-        self.b_run.clicked.connect(self.toggle)
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        # a scroll area, as the other pages' side panels: the page can be squeezed below the panel's minimum height
-        # (set_page), and without one its rows were drawn over each other
+        # a scroll area, as the other pages' side panels: in a short window the settings scroll, and Start stays in
+        # view under them (it sat at the end of the scrolling settings, out of sight with the bottom panel open)
         left_sc = QScrollArea()
         left_sc.setWidgetResizable(True)
         left_sc.setFrameShape(QFrame.Shape.NoFrame)
         left_sc.setWidget(left)
         fit_width(left_sc)
-        split.addWidget(left_sc)
+        side = self.side = QWidget()
+        side.setObjectName('panel')
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        sl.addWidget(left_sc, 1)
+        bl = QHBoxLayout()
+        bl.setContentsMargins(8, 4, 8, 8)
+        bl.addStretch(1)
+        self.b_run = button('Start', 'primary')
+        self.b_run.clicked.connect(self.toggle)
+        bl.addWidget(self.b_run)
+        sl.addLayout(bl)
+        split.addWidget(side)
         # ------------------------------------------------ centre
         centre = QWidget()
         centre.setObjectName('panel')
         cl = QVBoxLayout(centre)
         cl.setContentsMargins(8, 6, 8, 6)
         cl.setSpacing(6)
-        stats = QHBoxLayout()
+        stats_w = QWidget()
+        stats = QHBoxLayout(stats_w)
+        stats.setContentsMargins(0, 0, 0, 0)
         stats.setSpacing(28)
         self.s = {}
         for k in ('Generation', 'Evaluations', 'Elapsed', 'Remaining ≈', 'Best worst-case blind'):
@@ -203,11 +235,13 @@ class OptimiserPage(QWidget):
         self.bar.setFixedWidth(200)
         stats.addStretch(1)
         stats.addWidget(self.bar)
-        cl.addLayout(stats)
+        cl.addWidget(hscroll(stats_w))              # the figures scroll sideways in a narrow pane, the chart does not
         cl.addWidget(hline())
         self.scatter = Scatter()
         self.scatter.title = 'Blind area vs minimum density · every evaluated layout'
         self.scatter.picked.connect(self.select)
+        # honest minimums: a smaller window scrolls the pane (below this width the chart's legend runs into its title)
+        self.scatter.setMinimumSize(520, 200)
         cl.addWidget(self.scatter, 3)
         cl.addWidget(label('Candidates · Pareto front'))
         self.table = QTableWidget(0, 8)
@@ -226,11 +260,13 @@ class OptimiserPage(QWidget):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
         self.table.setColumnHidden(6, True)
-        self.table.cellClicked.connect(lambda r, c: self.select(r))
+        self.table.cellClicked.connect(self._row_clicked)
+        self.table.setMinimumSize(320, ROW_H * 5)
         cl.addWidget(self.table, 2)
+        self.centre = centre
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
-        self.tabs.addTab(centre, 'Evolutionary search')
+        self.tabs.addTab(scrolling(centre), 'Evolutionary search')
         self.refiner = RefinePanel(ctx, self)
         self.tabs.addTab(self.refiner, 'Refine with gradients')
         split.addWidget(self.tabs)
@@ -244,19 +280,25 @@ class OptimiserPage(QWidget):
         self.plan.legend = False
         self.plan.result_fn = lambda: self.sel_result
         self.plan.cameras_fn = lambda: self.sel_cams or []
+        self.plan.setMinimumSize(240, 160)
         rl.addWidget(self.plan, 1)
         self.delta = PlanView(ctx, 'delta', interactive=False)
         self.delta.delta_fn = lambda: (self.base_result, self.sel_result)
         self.delta.result_fn = lambda: self.sel_result if self.base_result is not None else None
         self.delta.cameras_fn = lambda: self.sel_cams or []
         self.delta.show_tooltip = False
+        self.delta.setMinimumSize(240, 160)
         rl.addWidget(self.delta, 1)
         foot = QWidget()
         foot.setObjectName('panel')
-        fl = QHBoxLayout(foot)
-        fl.setContentsMargins(8, 6, 8, 6)
+        fo = QVBoxLayout(foot)
+        fo.setContentsMargins(8, 6, 8, 6)
+        fo.setSpacing(4)
         self.summary = label('', ink2=True, small=True, wrap=True)
-        fl.addWidget(self.summary, 1)
+        fo.addWidget(self.summary)                  # above the buttons: beside them it squeezed them out of the pane
+        fl = QHBoxLayout()
+        fl.addStretch(1)
+        fo.addLayout(fl)
         self.b_prev = button('Preview in 3D')
         self.b_prev.clicked.connect(self.preview3d)
         self.b_apply = button('Apply as new variant', 'primary')
@@ -264,14 +306,17 @@ class OptimiserPage(QWidget):
         self.b_three = button('Add the best three', None, None, 'Add the first three candidates of the Pareto front '
                                                                 'as variants, in one undo step (the active variant '
                                                                 'stays)')
-        self.b_three.clicked.connect(lambda: self.apply_best())
+        self.b_three.clicked.connect(self._three_clicked)
         self.b_three.setEnabled(False)
         fl.addWidget(self.b_prev)
         fl.addWidget(self.b_three)
         fl.addWidget(self.b_apply)
         rl.addWidget(foot)
-        split.addWidget(right)
-        split.setSizes([310, 1065, 625])
+        self.right = right
+        split.addWidget(scrolling(right))
+        for i in (1, 2):
+            split.setStretchFactor(i, 1)
+        split.setSizes([310, 960, 730])
         lay.addWidget(split)
         self.vars = []
         self._busy = False
@@ -281,15 +326,43 @@ class OptimiserPage(QWidget):
         ctx.store.project_replaced.connect(self._project_replaced)
         ctx.store.changed.connect(self._on_store)
         self._made = set()                       # variants this page created (Apply): switching to one keeps the run
+        # The Start button follows the job itself, not a callback: a search that fails, is cancelled or is dropped
+        # leaves it ready (it kept "Stop" and the clock ran on after a search that raised).
+        jm = _jobman(ctx)
+        if jm is not None:
+            jm.finished.connect(self._job_finished)
+
+    def sizeHint(self):
+        # modest, as ui.pagebase's: the window's layout must not follow the widest hidden page
+        return QSize(960, 600)
+
+    def _row_clicked(self, r, _c):
+        self.select(r)
+
+    def _three_clicked(self, *_):
+        self.apply_best()
+
+    def _job(self):
+        """The window's search while it is queued or running, else None."""
+        jm = _jobman(self.ctx)
+        return jm.by_kind(JOB) if jm is not None else None
+
+    def _job_finished(self, job):
+        if job.kind == JOB:                      # after its callbacks, however it ended
+            self._reset_run()
+
+    def _reset_run(self):
+        self.timer.stop()
+        self.b_run.setText('Start')
+        self.b_run.setIcon(icons.icon('play', 12))
 
     # ------------------------------------------------------------------ setup
     def _on_store(self, sections):
         """Another active variant: the settings (count, free variables, the 'from' label) are rebuilt for it, and the
         candidates of the variant before are cleared, unless a run is going or the variant is one this page applied."""
-        if 'variants' not in sections:
+        if S.VARIANTS not in {str(x) for x in sections or ()}:
             return
-        win = self.ctx.window
-        if win is not None and 'optimiser' in getattr(win, '_jobs', {}):
+        if self._job() is not None:
             return
         v = self.ctx.store.project.variant
         if self.opt is not None and (v.uid == self.opt.variant.uid or v.uid in self._made):
@@ -299,9 +372,9 @@ class OptimiserPage(QWidget):
 
     def _project_replaced(self):
         """File > New / Open: candidates of the old project must not be applied to the new one."""
-        job = self.ctx.window._jobs.get('optimiser') if self.ctx.window else None
-        if job:
-            job['cancel'].set()
+        job = self._job()
+        if job is not None:
+            job.cancel()
         self._clear()
         self.refiner.project_replaced()
         self.activate()
@@ -417,7 +490,7 @@ class OptimiserPage(QWidget):
                 fv.pitch = (nums[2], nums[3])
             elif len(nums) >= 2:
                 fv.pitch = (nums[0], nums[1])
-        except Exception:
+        except (AttributeError, TypeError, ValueError):   # a variable that takes no range: the table shows what it holds
             pass
         self._fill_vars()
 
@@ -433,8 +506,9 @@ class OptimiserPage(QWidget):
 
     # ------------------------------------------------------------------ run
     def toggle(self):
-        if 'optimiser' in self.ctx.window._jobs:
-            self.ctx.window.cancel_jobs()
+        job = self._job()
+        if job is not None:
+            _jobman(self.ctx).cancel(job)           # this search only: the window's other jobs go on
             self.b_run.setText('Stopping…')
             return
         st = self.settings()
@@ -507,9 +581,7 @@ class OptimiserPage(QWidget):
                 self.table.setItem(i, j, it)
 
     def finished(self, opt):
-        self.timer.stop()
-        self.b_run.setText('Start')
-        self.b_run.setIcon(icons.icon('play', 12))
+        self._reset_run()
         if opt is not self.opt:
             return                         # a run for a project that has since been replaced
         self.bar.setValue(1000)
@@ -622,8 +694,8 @@ def _chip_icon(slot):
 
 # ============================================================================ refine with gradients
 class _RefineSig(QObject):
+    """The refinement's iterations as they come, from the worker (the job's own progress carries only a fraction)."""
     live = pyqtSignal(object)           # (label, history, checks) copies from the worker
-    prog = pyqtSignal(float)
 
 
 def _lim(vals, pad=0.08):
@@ -778,6 +850,7 @@ class RefinePanel(QWidget):
     METRICS = (('blind_m2', 'Blind ground', 'm²', 3), ('low_m2', 'Below minimum density', 'm²', 3),
                ('unresolved', 'Unresolved critical targets', '', 2), ('seam_near', 'Objects on a seam', '', 2),
                ('min_density', 'Minimum density', 'px/cm', 2), ('objective', 'Objective', '', 4))
+    SETTINGS_SECTIONS = frozenset({str(S.ANALYSIS), study('diff_optim')})
 
     def __init__(self, ctx, page):
         super().__init__()
@@ -791,7 +864,6 @@ class RefinePanel(QWidget):
         self._last_emit = 0.0
         self.sig = _RefineSig()
         self.sig.live.connect(self._on_live)
-        self.sig.prog.connect(lambda f: self.bar.setValue(int(f * 1000)))
         self.setObjectName('panel')
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -897,6 +969,7 @@ class RefinePanel(QWidget):
         top.addWidget(self.bar)
         rl.addLayout(top)
         self.chart = IterChart()
+        self.chart.setMinimumSize(max(self.chart.minimumWidth(), 300), max(self.chart.minimumHeight(), 160))
         rl.addWidget(self.chart, 3)
         self.metrics = _small_table(['', 'Exact before', 'Exact after', 'Surrogate before', 'Surrogate after'])
         self.metrics.setRowCount(len(self.METRICS))
@@ -906,6 +979,7 @@ class RefinePanel(QWidget):
         self.cams.horizontalHeaderItem(5).setToolTip('Yaw change')
         self.cams.horizontalHeaderItem(6).setToolTip('Pitch change (positive = down)')
         self.cams.horizontalHeaderItem(7).setToolTip('Roll change')
+        self.cams.setMinimumSize(300, ROW_H * 4)
         rl.addWidget(self.cams, 2)
         self.find_box = QVBoxLayout()
         self.find_box.setSpacing(2)
@@ -924,8 +998,12 @@ class RefinePanel(QWidget):
         foot.addWidget(self.b_export)
         foot.addWidget(self.b_add)
         rl.addLayout(foot)
-        lay.addWidget(right, 1)
+        self.results = right
+        lay.addWidget(scrolling(right), 1)          # a small window scrolls the chart and the tables
         ctx.store.changed.connect(self._store_changed)
+        jm = _jobman(ctx)
+        if jm is not None:                          # the Refine button follows the job, however it ends
+            jm.finished.connect(self._job_finished)
         self.load()
 
     # ------------------------------------------------------------------ settings
@@ -963,12 +1041,14 @@ class RefinePanel(QWidget):
             p.analysis.diff_optim = d
         self._committing = True
         try:
-            self.ctx.store.edit('analysis', fn, 'Gradient refinement settings')
+            # the study's own section: the coverage analysis does not read it and does not run again
+            self.ctx.store.edit_study('diff_optim', fn, 'Gradient refinement settings')
         finally:
             self._committing = False
 
     def _store_changed(self, sections):
-        if 'analysis' in sections and not self._committing:
+        # its own section (this panel, undo) or the whole analysis section (the assistant, a script)
+        if self.SETTINGS_SECTIONS & {str(x) for x in sections or ()} and not self._committing:
             self.load()
 
     def _start_note(self):
@@ -995,10 +1075,24 @@ class RefinePanel(QWidget):
         return [pg.cands[r] for r in rows]
 
     # ------------------------------------------------------------------ run
+    def _job(self):
+        """The window's refinement while it is queued or running, else None."""
+        jm = _jobman(self.ctx)
+        return jm.by_kind(REFINE_JOB) if jm is not None else None
+
+    def _job_finished(self, job):
+        """The job is over, after its callbacks. One that was dropped with its project or cancelled before it began
+        calls neither: the button and the status line are put right here."""
+        if job.kind != REFINE_JOB:
+            return
+        self._reset_button()
+        if self.result is None and self.status.text() == 'Refining…':
+            self.status.setText('Stopped.')
+
     def toggle(self):
-        w = self.ctx.window
-        if w is not None and 'diff_optim' in w._jobs:
-            w._jobs['diff_optim']['cancel'].set()
+        job = self._job()
+        if job is not None:
+            job.cancel()
             self.b_run.setText('Stopping…')
             return
         self.start_run()
@@ -1030,6 +1124,7 @@ class RefinePanel(QWidget):
         self.result = None
         self.which.clear()
         self.b_add.setEnabled(False)
+        self.b_export.setEnabled(False)             # (the result it would write has just been dropped)
         sig = self.sig
 
         def live(label_, hist, checks):
@@ -1042,15 +1137,20 @@ class RefinePanel(QWidget):
         def fn(progress, cancel):
             def prog(f):
                 progress(f, f'{f * 100:.0f} %')
-                sig.prog.emit(f)
             return DO.run(snap, eng, st, variant, prog, cancel, starts, live)
-        ok = self.ctx.window.run_job('diff_optim', 'Gradient refinement', fn, self.finished, self.failed)
+        # bound to the project open now: opened another meanwhile, the refinement is cancelled and its result
+        # dropped (neither callback is called; _job_finished puts the button right)
+        ok = self.ctx.window.run_job(REFINE_JOB, 'Gradient refinement', fn, self.finished, self.failed,
+                                     on_progress=self._progress, bound=True)
         if ok:
             self.b_run.setText('Cancel')
             self.b_run.setIcon(icons.icon('stop', 12))
             self.bar.setValue(0)
             self.status.setText('Refining…')
         return ok
+
+    def _progress(self, frac, text=''):
+        self.bar.setValue(int(frac * 1000))
 
     def _on_live(self, payload):
         label_, hist, checks = payload
@@ -1197,10 +1297,9 @@ class RefinePanel(QWidget):
         return paths
 
     def project_replaced(self):
-        w = self.ctx.window
-        job = w._jobs.get('diff_optim') if w is not None else None
-        if job:
-            job['cancel'].set()
+        job = self._job()
+        if job is not None:
+            job.cancel()
         self.result = None
         self.base_variant_uid = ''
         self._live = {}

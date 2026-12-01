@@ -49,6 +49,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -1262,6 +1263,7 @@ def issues(project, vg=None) -> list:
             return []
         plan = firmware_plan(project, None, st)
     except Exception:                   # noqa: BLE001 - a project the plan cannot read is judged elsewhere
+        logging.getLogger(__name__).debug('trigger firmware: no plan for the Issues list', exc_info=True)
         return []
     return [Issue('warning', f'Trigger firmware: {p}', 'Trigger firmware', [], 'Open Embedded ▸ Trigger firmware')
             for p in plan.problems[:3]]

@@ -13,6 +13,8 @@ from PyQt6.QtWidgets import QApplication
 
 from test_gui import app, win, pump, vp_of, screen_of, _wait     # noqa: F401  (fixtures)
 
+pytestmark = pytest.mark.gui
+
 
 def _wheel(widget, pos, dy, dx=0):
     ev = QWheelEvent(QPointF(pos), QPointF(widget.mapToGlobal(pos)), QPoint(0, 0), QPoint(dx, dy),
@@ -60,6 +62,7 @@ def test_shadows_overlay_and_style(app, win):
     win.actions_by_id['ov_shadows'].trigger()
 
 
+@pytest.mark.slow
 def test_bowl_view_projects_the_parking_scene(app, win, tmp_path):
     win.set_page('camviews')
     pg = win._page_widgets['camviews']

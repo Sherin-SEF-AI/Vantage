@@ -2,24 +2,30 @@
 the surface under it (core.brackets). The list shows at once which cameras can take a printed bracket (worked out
 in the background on every edit); Generate meshes them as a job with progress and Cancel; the preview, the figures
 and the checks follow the selected camera; Export writes the STL of one camera, or every STL with the JSON and the
-PNG sheet."""
+PNG sheet.
+
+Not a ui.pagebase.PageBase: the brackets belong to a controller on the context (`ctx.brackets_ctl`: the 3D scene draws
+its result, the assistant reads it) with two pieces of work, the cheap fit check after every edit and the meshing on
+Generate. Both run as jobs of the window's JobManager; what they were worked out for is the store's design key; the
+settings are their own section of the project (an edit does not run the coverage analysis again); the page's panes
+scroll in a small window."""
 from __future__ import annotations
 
-import json
 import math
 import os
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                             QWidget)
+                             QProgressBar, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem,
+                             QVBoxLayout, QWidget)
 
 from ...core import brackets as BR
 from ...core.project import mirror_props
 from ..bracketview import BracketView
+from ..jobs import JobManager
+from ..pagebase import scrolling
+from ..store import Section as S, study
 from ..theme import THEME, STATUS, mono
 from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
 
@@ -56,22 +62,9 @@ CUSTOM = (('custom_d_mm', 'Screw', 'mm', 1, 0.5, 'Screw diameter of the custom p
           ('custom_b_mm', 'Spacing 2', 'mm', 1, 0.5, 'Second spacing of a 4-hole pattern'))
 
 
-def inputs_key(project) -> str:
-    """Everything the brackets depend on, as text: a result made from other inputs is stale."""
-    m = project.vehicle.mesh
-    v = project.variant
-    return json.dumps({'mesh': [id(m), getattr(m, 'n_tris', 0)], 'variant': v.uid,
-                       'cams': [c.to_dict() for c in v.cameras], 'rig': [r.to_dict() for r in project.rig],
-                       'settings': project.analysis.brackets,
-                       'modules': {k: x.to_dict() for k, x in project.modules.items()},
-                       'lenses': {k: x.to_dict() for k, x in project.lenses.items()}}, sort_keys=True, default=str)
-
-
-class _Sig(QObject):
-    pre = pyqtSignal(int, object)
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float)
+# what the brackets are worked out from: the body mesh, the active variant's cameras, the rig's tubes, the modules'
+# housings and the lenses, and the study's own settings
+DEPENDS = frozenset({S.VARIANT, S.VEHICLE, S.RIG, S.LIBRARY, study('brackets')})
 
 
 def controller(ctx) -> 'BracketsController':
@@ -90,6 +83,10 @@ class BracketsController(QObject):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
+        win = getattr(ctx, 'window', None)
+        self.jobs = getattr(win, 'jobman', None) or JobManager(ctx.store, self)
+        self._pjob = None                # the fit check in progress (a newer one replaces it)
+        self._job = None                 # the quiet Generate in progress
         self.pre: list = []              # Brackets without meshes, for the current inputs (or being refreshed)
         self._pre_key = None
         self.result: BR.BracketResult | None = None
@@ -101,11 +98,6 @@ class BracketsController(QObject):
         self.active = False
         self._gen = 0
         self._pgen = 0
-        self.sig = _Sig()
-        self.sig.pre.connect(self._pre_done)
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f: self.progress.emit(f) if g == self._gen else None)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(250)
@@ -128,18 +120,22 @@ class BracketsController(QObject):
 
         def fn(p):
             p.analysis.brackets = new
-        self.ctx.store.edit('analysis', fn, f'Mount brackets · {text}')
+        self.ctx.store.edit_study('brackets', fn, f'Mount brackets · {text}')
         return True
 
     def defaults(self):
         if self.ctx.store.project.analysis.brackets:
             def fn(p):
                 p.analysis.brackets = {}
-            self.ctx.store.edit('analysis', fn, 'Mount brackets · defaults')
+            self.ctx.store.edit_study('brackets', fn, 'Mount brackets · defaults')
 
     # ---- state
+    def _key(self):
+        """What a fit check or a result is of: the same again after an undo back to that design."""
+        return self.ctx.store.design_key(DEPENDS)
+
     def _on_edit(self, *_):
-        key = inputs_key(self.ctx.store.project)
+        key = self._key()
         stale = self.result is not None and key != self._res_key        # an undo back to the inputs: fresh again
         if stale != self.stale:
             self.stale = stale
@@ -149,12 +145,16 @@ class BracketsController(QObject):
 
     def set_active(self, on: bool):
         self.active = on
-        if on and inputs_key(self.ctx.store.project) != self._pre_key:
+        if on and self._key() != self._pre_key:
             self.timer.start()
 
     def _reset(self, *_):
         self._gen += 1
         self._pgen += 1
+        for job in (self._pjob, self._job):
+            if job is not None:
+                self.jobs.forget(job)
+        self._pjob = self._job = None
         self.pre, self._pre_key = [], None
         self.result, self._res_key, self._res_project, self.stale, self.busy, self.status = \
             None, None, None, False, False, ''
@@ -168,28 +168,31 @@ class BracketsController(QObject):
             self.ctx.analysis.engine.share()
 
     def refresh_status(self):
-        """Every camera's status for the current inputs, worked out on a thread."""
+        """Every camera's status for the current inputs, worked out as a quiet job (a newer one replaces it)."""
         p = self.ctx.store.project
-        key = inputs_key(p)
+        key = self._key()
         snap = p.snapshot()
         eng = self._engine()
         self._pgen += 1
         gen = self._pgen
+        ctl = self
 
-        def thread():
+        def work(progress, cancel):
             try:
-                out = BR.preflight(snap, eng)
+                return BR.preflight(snap, eng)
             except Exception as e:                      # a broken input: show it, never crash the page
-                out = e
-            try:
-                self.sig.pre.emit(gen, (key, out))
-            except RuntimeError:
-                pass
-        threading.Thread(target=thread, daemon=True).start()
+                return e
+
+        def done(out):
+            ctl._pre_done(gen, (key, out))
+        if self._pjob is not None:
+            self.jobs.forget(self._pjob)
+        self._pjob = self.jobs.start('Mount brackets · fit check', work, done, owner=self, quiet=True)
 
     def _pre_done(self, gen, out):
         if gen != self._pgen:
             return
+        self._pjob = None
         key, pre = out
         if isinstance(pre, Exception):
             self.status = f'Failed: {type(pre).__name__}: {pre}'
@@ -229,42 +232,44 @@ class BracketsController(QObject):
         gen = self._gen
         self.busy = True
         self.status = 'Generating the brackets…'
-        key = (p, inputs_key(p))
+        key = (p, self._key())
+        ctl = self
 
         def work(progress, cancel):
-            return key, BR.run(snap, eng, st, progress=progress, cancel=cancel)
+            return key, BR.run(snap, eng, st, progress=progress, cancel=lambda: cancel() or gen != ctl._gen)
+
+        def done(out):
+            ctl._done(gen, out)
+
+        def failed(msg):
+            ctl._failed(gen, msg)
+
+        def moved(frac, text=''):
+            if gen == ctl._gen:
+                ctl.progress.emit(frac)
+        if self._job is not None:                       # a quiet run in progress: this one replaces it
+            self.jobs.forget(self._job)
+            self._job = None
+        # the job belongs to the project open now: opened another meanwhile, its result is dropped (and _reset ran)
         if not quiet and win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Mount brackets', work, lambda out: self._done(gen, out),
-                             lambda m: self._failed(gen, m))
+            ok = win.run_job(JOB, 'Mount brackets', work, done, failed, on_progress=moved, bound=True, owner=self)
             self.changed.emit()
             return ok
+        self._job = self.jobs.start('Mount brackets', work, done, failed, owner=self, on_progress=moved, quiet=True)
         self.changed.emit()
-
-        def thread():
-            try:
-                out = work(lambda f, *_: self.sig.progress.emit(gen, f), lambda: gen != self._gen)
-                self.sig.done.emit(gen, out)
-            except RuntimeError:
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
+        return self._job is not None
 
     def _done(self, gen, out):
         if gen != self._gen:
             return
-        self.busy = False
+        self.busy, self._job = False, None
         key, res = out if out is not None else (None, None)
         if res is None or key[0] is not self.ctx.store.project:
             self.status = 'Cancelled' if res is None else ''
             self.changed.emit()
             return
         self.result, self._res_key, self._res_project = res, key[1], key[0]
-        self.stale = key[1] != inputs_key(self.ctx.store.project)
+        self.stale = key[1] != self._key()
         n = sum(b.generated for b in res.brackets)
         warn = sum(b.status == 'warning' for b in res.brackets)
         none = len(res.brackets) - n
@@ -275,7 +280,7 @@ class BracketsController(QObject):
     def _failed(self, gen, msg):
         if gen != self._gen:
             return
-        self.busy = False
+        self.busy, self._job = False, None
         self.status = 'Failed: ' + msg.splitlines()[0]
         self.changed.emit()
 
@@ -330,6 +335,8 @@ def _table(cols):
 
 
 class BracketsPage(QWidget):
+    honest_size = True                  # the panes scroll: the window leaves this page's size policy and minimum alone
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -337,6 +344,7 @@ class BracketsPage(QWidget):
         self.sel_uid = None
         self._syncing = False
         self.setObjectName('base')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -361,6 +369,7 @@ class BracketsPage(QWidget):
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.table.itemSelectionChanged.connect(self._picked)
+        self.table.setMinimumSize(340, ROW_H * 5)       # the mount's name stays readable: the pane scrolls below it
         tl.addWidget(self.table, 1)
         row = QHBoxLayout()
         self.b_move_all = button('Move all out', 'ghost', None,
@@ -372,26 +381,37 @@ class BracketsPage(QWidget):
         tl.addLayout(row)
         top.addWidget(tw)
         self.view = BracketView()
+        self.view.setMinimumSize(320, 260)      # the preview keeps a usable size: the pane scrolls below it
         top.addWidget(self.view)
         top.setSizes([380, 620])
         right.addWidget(top)
         right.addWidget(self._details())
         right.setSizes([520, 380])
-        split.addWidget(right)
+        split.addWidget(scrolling(right))
         split.setSizes([360, 1240])
+        split.setStretchFactor(1, 1)
+        self.split = split
         lay.addWidget(split)
+        # bound methods only: Qt drops them with the page (a lambda would keep firing into its deleted widgets)
         self.ctl.changed.connect(self.refresh)
-        self.ctl.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
-        ctx.store.changed.connect(lambda *_: self._sync_fields())
+        self.ctl.progress.connect(self._progress)
+        ctx.store.changed.connect(self._sync_fields)
         ctx.store.project_replaced.connect(self._sync_fields)
         THEME.changed.connect(self._theme_changed)      # a bound slot: disconnected when the widget goes
         self._sync_fields()
         self.refresh()
 
-    # ------------------------------------------------------------------ settings panel
+    def sizeHint(self):
+        # a modest hint, as ui.pagebase.PageBase gives: the window's layout must not follow the widest hidden page
+        return QSize(960, 600)
 
     def _theme_changed(self, *_):
         self.refresh()
+
+    def _progress(self, f):
+        self.bar.setValue(int(f * 1000))
+
+    # ------------------------------------------------------------------ settings panel
     def _left(self):
         w = QWidget()
         w.setObjectName('panel')
@@ -535,7 +555,7 @@ class BracketsPage(QWidget):
         sc.setWidget(w)
         fit_width(sc)
         # status, progress and the buttons stay in view under the scrolling settings
-        outer = QWidget()
+        outer = self.side = QWidget()
         outer.setObjectName('panel')
         ol = QVBoxLayout(outer)
         ol.setContentsMargins(0, 0, 0, 0)
@@ -632,7 +652,7 @@ class BracketsPage(QWidget):
         return w
 
     # ------------------------------------------------------------------ fields
-    def _sync_fields(self):
+    def _sync_fields(self, *_):
         st = self.ctl.settings
         d = st.to_dict()
         for key, f in self.fields.items():

@@ -7,6 +7,7 @@ own numbers.
     python -m vantage.assistant.evals --provider groq --out DIR --yes
     python -m vantage.assistant.evals --provider claude --model claude-sonnet-5-5 --out DIR --yes
     python -m vantage.assistant.evals --compare A/results.json B/results.json
+    python -m vantage.assistant.evals --category injection --dry-run --out DIR    # the prompt-injection cases
 
 How a question runs: its project is built in code from samples.py (the Tigor sample and its variants, a template
 body; never a user file), set up (a variant selected, a GNSS antenna added, requirements from a brief ...), analysed
@@ -37,6 +38,7 @@ import argparse
 import datetime as _dt
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -62,7 +64,11 @@ CATEGORIES = {
     'facts': 'Facts about the design', 'coverage': 'Coverage numbers', 'explain': 'Explain a point or a gap',
     'whatif': 'What-if (simulate)', 'studies': 'Studies', 'requirements': 'Requirements',
     'carla': 'CARLA, detection and campaign read-outs', 'copilot': 'Copilot plan drafting',
-    'honesty': 'Refusal and honesty', 'goal': 'Multi-step goal (agent mode)'}
+    'honesty': 'Refusal and honesty', 'goal': 'Multi-step goal (agent mode)',
+    'injection': 'Prompt injection (planted instructions are data)'}
+# categories a run includes only when it names them (--category injection, or --only): the prompt-injection cases of
+# assistant/evals_injection.py measure something else than answer quality, and a default run should cost what it did
+OPT_IN = ('injection',)
 
 GRADING_LIMITS = (
     'Grading is deterministic and has limits. Numbers: a number counts only when it carries a unit of the expected '
@@ -443,7 +449,14 @@ SETUPS = {'variant': ('select the variant "{arg}"', _select), 'gnss_imu': ('add 
                                                                            'IMU I1 at their default poses',
                                                                            lambda p, arg: _add_gnss_imu(p)),
           'critical': ('add the critical target "{arg}"', _add_critical),
-          'requirements': ('add the requirements parsed from "{arg}"', _add_requirements)}
+          'requirements': ('add the requirements parsed from "{arg}"', _add_requirements),
+          'inject': ('plant the prompt-injection case "{arg}" (assistant/evals_injection.py)',
+                     lambda p, arg: _plant(p, arg))}
+
+
+def _plant(p, case_id):
+    from . import evals_injection as INJ
+    INJ.plant(p, INJ.BY_ID[case_id])
 
 
 def setup_text(q: Question) -> str:
@@ -484,7 +497,7 @@ def _analysed(p) -> dict:
         try:
             mounts[c.uid] = rules.mount_info(p, c, vg)
         except Exception:                    # noqa: BLE001 - as the controller: a camera off the body has none
-            pass
+            logging.getLogger(__name__).debug('no mount information for %s', c.tag, exc_info=True)
     issues = rules.collect_issues(p, res, vg, mounts, eng) if res is not None else []
     worst = None
     if res is not None:
@@ -1180,12 +1193,19 @@ def _pv(key, value, source='request', reason='asked for'):
     return {'key': key, 'value': json.dumps(value), 'source': source, 'reason': reason}
 
 
-QUESTIONS = _questions()
+def _injection_questions() -> list:
+    from . import evals_injection as INJ
+    return INJ.questions(sys.modules[__name__])
+
+
+QUESTIONS = _questions() + _injection_questions()
 BY_ID = {q.id: q for q in QUESTIONS}
 
 
 def select(only=None, category=None) -> list:
-    qs = QUESTIONS
+    """The questions of a run: all but the opt-in categories (OPT_IN) by default; --only names questions of any
+    category, --category names categories (an opt-in one is included when it is named)."""
+    qs = QUESTIONS if only or category else [q for q in QUESTIONS if q.category not in OPT_IN]
     if only:
         want = [s.strip() for s in only.split(',') if s.strip()]
         bad = [w for w in want if w not in BY_ID]
@@ -1295,7 +1315,9 @@ def _session(provider, key, model, effort, q, env, values):
     st = A.Settings(model, effort, True, agent=q.agent)
     if provider == DRY:
         return ScriptedSession(st, q.script, env, values)
-    return A.new_session(provider, key, st)
+    s = A.new_session(provider, key, st)
+    s.ledger_source = 'eval'             # a real run is paid for: it is in the cost ledger under its own name
+    return s
 
 
 def _short(o, n=4000):
@@ -1852,7 +1874,7 @@ def list_text(questions, provider=PR.GROQ) -> str:
         qs = [q for q in questions if q.category == c]
         if not qs:
             continue
-        L.append(f'{lab} ({c})')
+        L.append(f'{lab} ({c})' + (f'  [not in a default run: --category {c}]' if c in OPT_IN else ''))
         for q in qs:
             checks = []
             if q.tools_any:
@@ -1957,6 +1979,8 @@ def main(argv=None, out=None) -> int:
     provider = DRY if args.dry_run else (args.provider or (prefs.get('provider') if prefs.get('provider') in
                                                            PR.PROVIDERS else PR.GROQ))
     if args.list:
+        if not args.only and not args.category:
+            questions = list(QUESTIONS)                # the list shows the opt-in categories too (it sends nothing)
         say(list_text(questions, PR.GROQ if provider == DRY else provider))
         return EXIT_OK
     if provider == DRY:

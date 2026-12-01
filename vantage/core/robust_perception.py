@@ -67,6 +67,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import time
@@ -383,8 +384,9 @@ def resolve_sources(project, st: RobustSettings, tags, variant=None, engine=None
         try:
             from . import thermo_vib as TV
             cgx = TV.half_car(project, TV.settings_of(project), v).x_cg if project is not None else 0.0
-        except Exception:                                        # noqa: BLE001
-            pass
+        except Exception:                                        # noqa: BLE001 — the pitch then turns about x = 0
+            logging.getLogger(__name__).warning('robust perception: the half-car model could not be built; the '
+                                                'body pitch is taken about the rear axle (x = 0)', exc_info=True)
         s.shared.update(body_deg=st.vib_body_deg, heave_mm=st.vib_heave_mm, cg_x=float(cgx), cg_z=0.5)
         for t in tags:
             s.per_cam[t] = {'flex_deg': st.vib_flex_deg, 'flex_mm': st.vib_flex_mm}
@@ -1609,7 +1611,9 @@ def _wilson(k, n):
         from .simcampaign import wilson
         w = wilson(int(k), int(n))
         return [round(w[0], 4), round(w[1], 4)] if w else None
-    except Exception:                                            # noqa: BLE001
+    except Exception:                                            # noqa: BLE001 — the rate then has no interval
+        logging.getLogger(__name__).warning('robust perception: Wilson\'s interval of %r in %r failed; the rate is '
+                                            'reported without an interval', k, n, exc_info=True)
         return None
 
 
@@ -1735,8 +1739,10 @@ def store_records(res: RobustResult) -> dict:
         try:
             add(r)
             n += 1
-        except Exception:                                        # noqa: BLE001
-            pass
+        except Exception:                                        # noqa: BLE001 — the others are still stored
+            logging.getLogger(__name__).warning('robust perception: record %s could not be stored; it is not in '
+                                                'the count', r.get('id', '?') if isinstance(r, dict) else '?',
+                                                exc_info=True)
     return {'stored': n, 'where': 'core.perf_model\'s store'}
 
 

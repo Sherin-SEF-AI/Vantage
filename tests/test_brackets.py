@@ -230,6 +230,7 @@ def _measure(p, b, face):
     return n_meas, depth(C, n_meas) / 1000.0, diam, nrm
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('angle', ANGLES)
 def test_back_face_brackets_hold_the_planned_pose(built, angle):
     p, _, res, _ = built
@@ -255,6 +256,7 @@ def test_back_face_brackets_hold_the_planned_pose(built, angle):
     assert Vv[:, 2].min() == pytest.approx(top_of(p)[1], abs=0.0005)   # the base sits on the enclosure
 
 
+@pytest.mark.slow
 def test_bottom_face_and_tube_clamp(built):
     p, _, _, res = built
     b = res.by_tag('BOT')
@@ -278,6 +280,7 @@ def test_bottom_face_and_tube_clamp(built):
     assert 'nuts' in ' '.join(cl.notes)
 
 
+@pytest.mark.slow
 def test_fov_intrusion_is_detected(built):
     p, _, res, _ = built
     b = res.by_tag('A30')
@@ -355,6 +358,7 @@ def test_cancel_and_progress(base):
     assert res is not None and seen[-1] == 1.0 and all(b.generated for b in res.brackets)
 
 
+@pytest.mark.slow
 def test_exports(built, tmp_path):
     p, _, res, _ = built
     out = BR.files(res, p)
@@ -405,6 +409,7 @@ def _type(app, f, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_brackets_page(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

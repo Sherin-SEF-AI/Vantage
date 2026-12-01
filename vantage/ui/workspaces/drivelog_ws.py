@@ -1,26 +1,25 @@
 """Calibrate ▸ Drive-log check: a recorded drive (a ROS 2 bag or a nuScenes folder) checked against the rig plan:
 stream health, data rate against the recording budget, the measured sync against the timing plan, each camera's
 rotation against the lidar from edge alignment, the GNSS and IMU; a new corrected variant from the confident
-rotations. The log is read in a background job; editing the mapping or the thresholds checks again without reading
-the log again."""
+rotations. The log is read in a background job (ui.pagebase.PageBase: the shell, the run, the out-of-date badge);
+editing the mapping or the thresholds and running again checks without reading the log again."""
 from __future__ import annotations
 
 import json
 import os
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QProgressBar, QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
+                             QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
                              QVBoxLayout, QWidget)
 
 from ...core import drivelog as DL
 from ..drivelogview import SEV_TONE, OverlayView, TimelineView, sev_color, timeline_rows
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, label
 from .recording_ws import Tile
 
 JOB = 'drivelog'
@@ -103,62 +102,41 @@ def _f(v, d=1, unit=''):
     return f'{round(v, d) + 0.0:,.{d}f}{unit}' if np.isfinite(v) else '—'
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
+class DriveLogPage(PageBase):
+    title = 'Drive-log check'
+    subtitle = 'the plan against a recording'
+    blurb = ('Load a recorded drive and check it against the rig plan: are the streams there at their rates, how much '
+             'data they made against the budget, are the cameras triggered in step with the lidar sweep, and do the '
+             'lidar points land on the right pixels (each camera\'s rotation relative to the lidar).')
+    # what _inputs_key (the page's key) reads: the checked variant, the library, the timing plan, the recording
+    # budget and the ECU, beside the check's own settings
+    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, S.ECU, study('timing'), study('recording')}
+    settings_key = 'drivelog'
+    auto = False                            # reading a log takes seconds to minutes: only from Run
+    job_kind = JOB
+    run_tip = 'Read the log and check it against the plan'
+    export_tip = ('The check as JSON, the streams as CSV, the timeline and each camera\'s overlay (plan and '
+                  'corrected) as PNG')
+    export_caption = 'Export the drive-log check into'
+    exported_text = 'Exported the drive-log check to {folder}'
+    stale_suffix = 'stale: the plan or the settings changed since'
+    side_min_width = 310
+    split_sizes = (332, 1034)
 
-
-class DriveLogPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: DL.DriveLogResult | None = None
+    def init_state(self):
         self._scan = None                  # the last scan: used again while the log's files are unchanged
         self._info = None                  # (path, LogInfo or error text) of the open log, for the mapping table
-        self._for = None                   # inputs key of the result
-        self._gen = 0
-        self.busy = False
-        self.status_text = ''
-        self._dirty = True
-        self._syncing = False
-        self._shown = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f, t: self._progress(f, t) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([390, 1210])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self._drawn = False                # the result the tables show (False: draw again whatever is held)
+        self.fields, self.tiles = {}, {}
+        self.findings: list[StatusLine] = []
 
     # ------------------------------------------------------------------ left: the log, the mapping, the settings
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 6)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Drive-log check'))
-        top.addStretch(1)
-        top.addWidget(label('the plan against a recording', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Load a recorded drive and check it against the rig plan: are the streams there at their '
-                           'rates, how much data they made against the budget, are the cameras triggered in step '
-                           'with the lidar sweep, and do the lidar points land on the right pixels (each camera\'s '
-                           'rotation relative to the lidar).', muted=True, small=True, wrap=True))
+        lay.addWidget(w, 100)                   # the topics table takes the height the panel has to spare
         ll.addSpacing(4)
         ll.addWidget(label('Log', bold=True))
         self.path_label = label('No log open', mono_=True, small=True)
@@ -232,7 +210,6 @@ class DriveLogPage(QWidget):
         self.lid_stamp.changed.connect(lambda k: self._set(f'lidar stamps {DL.LIDAR_STAMP_LABEL[k].lower()}',
                                                            lidar_stamp=k))
         g.addWidget(self.lid_stamp, 3, 0, 1, 3, Qt.AlignmentFlag.AlignLeft)
-        self.fields = {}
         for i, (key, text, unit, dec, step, tip) in enumerate(FIELDS, 4):
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=110)
             f.setToolTip(tip)
@@ -245,35 +222,14 @@ class DriveLogPage(QWidget):
             self.fields[key] = f
         ll.addLayout(g)
         ll.addWidget(label(DL.ASSUMPTIONS, muted=True, small=True, wrap=True))
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+
+    def build_footer(self, row):
         b_def = button('Defaults', 'ghost', None, 'Back to the default thresholds (the log and the mapping stay)')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The check as JSON, the streams as CSV, the timeline and '
-                                                          'each camera\'s overlay (plan and corrected) as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        self.b_run = button('Run', 'primary', None, 'Read the log and check it against the plan')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(340)
-        return sc
+        row.addWidget(b_def)
 
     # ------------------------------------------------------------------ right: tiles and the sections
-    def _right(self):
+    def build_main(self):
         w = QWidget()
         w.setObjectName('panel')
         rl = QVBoxLayout(w)
@@ -281,7 +237,6 @@ class DriveLogPage(QWidget):
         rl.setSpacing(8)
         tiles = QHBoxLayout()
         tiles.setSpacing(8)
-        self.tiles = {}
         for key, caption, tip in (
                 ('streams', 'Streams', 'Visible sensors whose stream passes every check, of all'),
                 ('drops', 'Dropped frames', 'Frames missing over all streams, and the worst stream; frozen frames '
@@ -374,7 +329,6 @@ class DriveLogPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
         fl.addWidget(sc, 1)
-        self.findings: list[StatusLine] = []
         self.tabs.addTab(fw, 'Findings')
         rl.addWidget(self.tabs, 1)
         return w
@@ -389,11 +343,7 @@ class DriveLogPage(QWidget):
         if new == self.settings.to_dict():
             self._sync_fields()                # a clamped value: show what is stored
             return False
-
-        def fn(p):
-            p.analysis.drivelog = new
-        self.ctx.store.edit('analysis', fn, f'Drive-log check · {text}')
-        return True
+        return self.edit_settings(new, f'Drive-log check · {text}')
 
     def _set(self, text, **kw):
         st = self.settings
@@ -472,7 +422,7 @@ class DriveLogPage(QWidget):
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for k, f in self.fields.items():
                 f.set_value(float(getattr(st, k)))
@@ -497,7 +447,13 @@ class DriveLogPage(QWidget):
                 self.path_label.setToolTip('')
             self.b_reset.setEnabled(bool(st.path) and DL.norm_path(st.path) in st.mappings)
         finally:
-            self._syncing = False
+            self._syncing = was
+
+    def sync_settings(self):
+        self._sync_fields()
+        if self.isVisible():                    # the log is opened for its topics only once the page shows
+            self._fill_topics()
+        self._sync_apply()
 
     def _fill_topics(self):
         """The topics of the open log and the sensor each is mapped to (a drop-down of the sensors its messages
@@ -565,141 +521,83 @@ class DriveLogPage(QWidget):
                            'timing': p.analysis.timing, 'rec': p.analysis.recording, 'ecu': p.ecu.to_dict()},
                           sort_keys=True, default=str)
 
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for != self._inputs_key()
+    def key(self):
+        return self._inputs_key()
 
-    def _on_change(self, *_):
-        if self.isVisible():
-            self._sync_fields()
+    def _shown(self):
+        self._fields_dirty = True               # the topics are listed only while the page shows: on every way in
+        super()._shown()
+
+    def _project_replaced(self, *_):
+        self._scan, self._info, self._drawn = None, None, False
+        super()._project_replaced(*_)
+
+    def _theme_changed(self, *_):
+        self._drawn = False
+        if not self._shut:
             self._fill_topics()
-            self.refresh()
-        else:
-            self._dirty = True
-
-    def _on_replaced(self, *_):
-        self._gen += 1                          # a run still going is for the old project
-        self.result, self._scan, self._info, self._for, self.busy = None, None, None, None, False
-        self.status_text = ''
-        self._shown = False                     # not None: the empty result is drawn again
-        self._sync_fields()
-        self._fill_topics()
-        self.refresh()
-
-    def _retheme(self, *_):
-        self._shown = False
-        self._fill_topics()
-        self.refresh()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.activate()
-
-    def activate(self):
-        self._dirty = False
-        self._sync_fields()
-        self._fill_topics()
-        self.refresh()
+        super()._theme_changed(*_)
 
     # ------------------------------------------------------------------ run
     def run(self, quiet=False) -> bool:
-        st = self.settings
-        if not st.path:
+        if not self.settings.path:
             self.ctx.msg('Open a ROS 2 bag or a nuScenes folder first.', 4000)
             return False
-        win = self.ctx.window
-        if self.busy and win is not None and JOB in getattr(win, '_jobs', {}):
+        if self.busy:
+            self.ctx.msg('A drive-log check is still running: cancel it first.', 4000)
             return False
-        p = self.ctx.store.project
-        project = p.snapshot()
-        eng = win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else \
-            self.ctx.analysis.engine.share()
-        scan = self._scan if self._scan is not None and self._scan.key[0] == DL.norm_path(st.path) else None
-        self._gen += 1
-        gen = self._gen
-        key = (p, self._inputs_key(p))
-        self.busy = True
-        self.status_text = 'Reading the log…' if scan is None else 'Checking…'
+        return super().run(quiet)
 
-        def work(progress, cancel):
-            return DL.run(project, st.path, DL.DriveLogSettings.from_dict(project.analysis.drivelog), progress,
-                          cancel, eng, None, scan)
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'Drive-log check', work, lambda out: self._done(gen, (key, out)),
-                             lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.status_text = ''
-                self.ctx.msg('A drive-log check is still running: cancel it first.', 4000)
-            self.refresh()
-            return ok
+    def _scan_for(self, path):
+        """The last scan when it is of this log (DL.run reads the log again when its files changed)."""
+        scan = self._scan
+        return scan if scan is not None and scan.key[0] == DL.norm_path(path) else None
 
-        def thread():
-            try:
-                out = work(lambda f, text='': self.sig.progress.emit(gen, f, text), lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, out))
-            except RuntimeError:                # the page closed while reading
-                pass
-            except Exception as e:
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        self.refresh()
-        return True
+    def running_text(self, snapshot):
+        path = DL.DriveLogSettings.from_dict(snapshot.analysis.drivelog).path
+        return 'Reading the log…' if self._scan_for(path) is None else 'Checking…'
 
-    def _progress(self, f, text):
-        self.bar.setValue(int(f * 1000))
-        if text:
+    def compute(self, snapshot, engine, progress, cancel):
+        st = DL.DriveLogSettings.from_dict(snapshot.analysis.drivelog)
+        return DL.run(snapshot, st.path, st, progress, cancel, engine, None, self._scan_for(st.path))
+
+    def describe(self, res):
+        m = res.metrics
+        return (f'{m["faults"]} fault{"s" * (m["faults"] != 1)}, {m["warnings"]} '
+                f'warning{"s" * (m["warnings"] != 1)} · {res.span["duration_s"]:.1f} s of drive, '
+                f'{res.span["messages"]:,} messages · read in {m["scan_seconds"]:.1f} s, checked in '
+                f'{m["seconds"] - (m["scan_seconds"] if res.scan is not None else 0):.1f} s')
+
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if text and gen == self._gen and not self._gone():
             self.status_text = f'{text[:1].upper()}{text[1:]}…'
             self.status.setText(self.status_text)
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._scan, self._for = res, res.scan, key[1]
-        m = res.metrics
-        self.status_text = (f'{m["faults"]} fault{"s" * (m["faults"] != 1)}, {m["warnings"]} '
-                            f'warning{"s" * (m["warnings"] != 1)} · {res.span["duration_s"]:.1f} s of drive, '
-                            f'{res.span["messages"]:,} messages · read in {m["scan_seconds"]:.1f} s, checked in '
-                            f'{m["seconds"] - (m["scan_seconds"] if res.scan is not None else 0):.1f} s')
-        self._fill_topics()
-        self.refresh()
-        self.ctx.msg(f'Drive-log check: {self.status_text}', 5000)
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
+    def _done(self, gen, key, variant, res):
+        live = gen == self._gen and not self._gone() and res is not None
+        if live:
+            self._scan = res.scan               # kept for the next run of this log
+        super()._done(gen, key, variant, res)
+        if live:
+            self._fill_topics()
+            self.ctx.msg(f'Drive-log check: {self.status_text}', 5000)
 
     # ------------------------------------------------------------------ show
-    def refresh(self):
+    def refresh_status(self):
+        super().refresh_status()
         st = self.settings
-        win = self.ctx.window
-        running = self.busy and (win is None or JOB in getattr(win, '_jobs', {JOB: 1}))
-        self.b_run.setEnabled(bool(st.path) and not running)
-        self.bar.setVisible(running and (win is None or not hasattr(win, 'run_job')))
-        res = self.result
-        self.b_export.setEnabled(res is not None)
-        if self._info is not None and isinstance(self._info[1], str) and res is None:
-            text = f'Cannot read the log: {self._info[1]}'
-        else:
-            text = self.status_text or (EMPTY if not st.path else 'Ready: Run reads the log and checks it.')
-        self.status.setText(text + (' · stale: the plan or the settings changed since' if self.stale else ''))
-        if res is self._shown:
+        self.b_run.setEnabled(bool(st.path) and not self.busy)
+        if self._info is not None and isinstance(self._info[1], str) and self.result is None:
+            self.status.setText(f'Cannot read the log: {self._info[1]}')
+        elif not self.status_text:
+            self.status.setText(EMPTY if not st.path else 'Ready: Run reads the log and checks it.')
+
+    def show_result(self, res):
+        if res is self._drawn:
             self._sync_apply()
             return
-        self._shown = res
+        self._drawn = res
         self._fill_tiles(res)
         self._fill_streams(res)
         self._fill_sync(res)
@@ -989,19 +887,10 @@ class DriveLogPage(QWidget):
             from ...core.project import Variant
             pj.variants.append(Variant.from_dict(state))
             pj.active_uid = state['uid']
-        self.ctx.store.edit('variants', fn, f'Drive-log check · new variant {v.name}')
+        self.ctx.store.edit(S.VARIANTS, fn, f'Drive-log check · new variant {v.name}')
         self.ctx.msg(f'Added {v.name}: {v.note}', 6000)
         return v.uid
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the drive-log check into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(DL.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the drive-log check to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(DL.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

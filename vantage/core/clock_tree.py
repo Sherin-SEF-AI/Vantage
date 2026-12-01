@@ -14,7 +14,8 @@ The tree (build_topology, every parameter editable per node in analysis.clock_tr
   disciplined to the PPS ('pps') or the host's receive time ('host': the compute's clock plus a jitter and a latency
   left uncorrected), from the library model's time_sync. A spinning lidar's head is phase-locked to its own clock (as
   core.timing assumes), so its clock error moves both its timestamps and its sweep.
-- GMSL2 deserializers (ports 1-4 on A, 5-8 on B, as core.timing): an FSYNC timer on its own crystal, either locked to
+- Camera deserializers (the boards and ports of the project's compute platform, core.platforms, as core.timing:
+  GMSL2 ports 1-4 on A and 5-8 on B by default): an FSYNC timer on its own crystal, either locked to
   the compute's clock (re-phased every rephase_s, counting a whole number of ticks per frame in between; 0 = every
   edge scheduled on the compute clock) or free-running. Each FSYNC edge falls on a timer tick.
 - Cameras on a trigger line fire on their deserializer's FSYNC edges at the sync plan's trigger times (core.timing);
@@ -66,12 +67,12 @@ import io
 import json
 import math
 import os
-import threading
 import time
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import sensors as SN
 from . import timing as TM
 from .analysis import camera_frames
@@ -558,14 +559,20 @@ def build_topology(project, variant=None, settings: ClockTreeSettings | None = N
     except Exception:                    # the sync plan is only for the trigger phases; without it they start at 0
         plan = None
     cams = [c for c in var.cameras if c.visible]
+    from . import platforms as PF
+    lay = PF.layout(project)                # the compute platform's deserializers and their ports
+    boards = {b.name: b for b in lay.boards}
+    first = lay.boards[0].name if lay.boards else 'A'
     by_d = {}
     for c in cams:
-        d = TM.deserializer_of(c.port) or 'A'
+        d = TM.deserializer_of(c.port, lay) or first
         by_d.setdefault(d, []).append(c)
-    for d in sorted(by_d):
+    desers = sorted(by_d, key=lambda d: (list(boards).index(d) if d in boards else len(boards), d))
+    for d in desers:
+        b = boards.get(d)
         add(f'deser:{d}', 'deser', f'Deserializer {d}', 'compute',
-            info={'ports': f'GMSL ports {"1–4" if d == "A" else "5–8"}'})
-    for d in sorted(by_d):
+            info={'ports': f'{PF.family(b.link)} ports {b.ports_text}' if b is not None else ''})
+    for d in desers:
         for c in by_d[d]:
             mod = project.module_for(c)
             line = TM._letter(c)
@@ -574,7 +581,7 @@ def build_topology(project, variant=None, settings: ClockTreeSettings | None = N
             tms = pc.get('trigger_ms') if pc is not None else None
             note = ''
             if not c.port:
-                note = f'{c.tag} has no GMSL port; counted on deserializer A.'
+                note = f'{c.tag} has no {lay.family} port; counted on deserializer {first}.'
             if not trig:
                 note = (note + ' ' if note else '') + (
                     f'{c.tag}: the module has no hardware trigger input; it free-runs and is stamped on arrival.'
@@ -1135,10 +1142,7 @@ def run(project, engine=None, settings: ClockTreeSettings | None = None, variant
     res.metrics = _metrics(res)
     res.findings = _findings(res, project)
     res.seconds = time.perf_counter() - t0
-    with _LOCK:
-        if len(_LAST) > 8:
-            _LAST.pop(next(iter(_LAST)))
-        _LAST[_key(project, var, st)] = [f for f in res.findings if f['kind'] == 'projection']
+    _LAST.put(_key(project, var, st), [f for f in res.findings if f['kind'] == 'projection'])
     prog(1.0)
     return res
 
@@ -1355,8 +1359,7 @@ def _needed_ppm(st) -> float:
     return st.time_budget_us / max(st.holdover_need_s, 1e-9) / 1.96
 
 
-_LOCK = threading.Lock()
-_LAST: dict = {}
+_LAST = ResultCache(8, 'clock tree last runs')
 
 
 def _key(project, var, st) -> str:
@@ -1386,8 +1389,7 @@ def issues(project, vg=None) -> list:
             uids = [u for c in topo.children(n.id) for u in c.uids]
             out.append(Issue('warning', f'{n.label}\'s FSYNC timer runs free ({n.p["ppm"]:g} ppm): its cameras drift '
                                         f'from the lidar.', f'{var.name} · clock tree', uids))
-    with _LOCK:
-        last = _LAST.get(_key(project, var, st))
+    last = _LAST.get(_key(project, var, st))
     for f in last or ():                 # only what most frames suffer: a single faulty frame is the scenario's
         if f['severity'] in ('critical', 'serious'):
             out.append(Issue(f['severity'], f['message'], f'{var.name} · clock tree', list(f['uids'])))

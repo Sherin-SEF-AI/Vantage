@@ -169,6 +169,7 @@ def test_resources_read_completion_and_structured_content(tmp_path, sample, monk
     assert st == json.loads(r['result']['content'][0]['text']) and 'blind_m2' in st
 
 
+@pytest.mark.slow
 def test_subscription_is_told_when_the_project_changes_and_logs_follow_the_level(tmp_path, sample, monkeypatch):
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'cfg'))
     monkeypatch.setattr('vantage.mcp.server.WATCH_S', 0.2)
@@ -223,6 +224,7 @@ def test_calls_keep_their_order_reads_together_writes_alone():
 
 
 # ======================================================================= jobs, progress and cancellation (stdio)
+@pytest.mark.subprocess
 def test_stdio_progress_cancellation_and_background_jobs(tmp_path, sample):
     path = str(tmp_path / 'p.vantage')
     sample.save(path)
@@ -292,6 +294,7 @@ def test_stdio_progress_cancellation_and_background_jobs(tmp_path, sample):
         p.wait(120)
 
 
+@pytest.mark.subprocess
 def test_a_batch_run_is_stopped_when_cancelled(tmp_path, sample):
     from vantage.mcp import batchrun as B
     ev = threading.Event()
@@ -391,6 +394,7 @@ def test_catalog_resolves_every_listed_resource_and_template():
 
 
 # ======================================================================= the window
+@pytest.mark.gui
 def test_view_render_and_turntable_in_the_window(app_win, tmp_path):
     app, w = app_win
     router = Router(mode='live')

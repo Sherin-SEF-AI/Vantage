@@ -177,6 +177,7 @@ def test_closeup_counts_the_cells_in_its_window(gappy):
         VI.render_map(p, res, centre=(80.0, 80.0), radius_m=1.0)
 
 
+@pytest.mark.slow
 def test_camera_view_is_the_synthetic_render(sample):
     import cv2
     from vantage.core import synth
@@ -196,6 +197,7 @@ def test_camera_view_is_the_synthetic_render(sample):
     del cv2
 
 
+@pytest.mark.slow
 def test_every_picture_fits_the_limits(sample, gappy):
     p, e, res, *_ = sample
     pics = [VI.render_map(p, res, 'density'), VI.render_map(p, res, 'redundancy'),
@@ -218,6 +220,7 @@ def _tc(sample, **kw):
     return T.ToolContext(p.snapshot(), res, e.share(), issues, mounts, **kw)
 
 
+@pytest.mark.slow
 def test_look_returns_the_picture_only_to_a_model_that_takes_images(sample):
     tc = _tc(sample, vision=True)
     text, ok, pics = T.run_full(tc, 'look', {'view': 'top'})
@@ -270,6 +273,7 @@ def test_groq_is_not_offered_look_and_never_gets_an_image(sample, monkeypatch):
         srv.stop()
 
 
+@pytest.mark.slow
 def test_claude_gets_the_picture_as_an_image_block_in_the_tool_result(sample, monkeypatch):
     pytest.importorskip('anthropic', reason='the anthropic SDK is not installed in this Python')
     from fake_anthropic import FakeAnthropic
@@ -334,6 +338,7 @@ def test_the_fake_server_refuses_a_bad_image():
 from test_gui import app, win, pump, _wait  # noqa: E402,F401  (fixtures)
 
 
+@pytest.mark.gui
 def test_the_transcript_shows_what_the_model_saw(app, win):
     from PyQt6.QtCore import QPoint, Qt
     from PyQt6.QtTest import QTest

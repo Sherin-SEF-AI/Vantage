@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 
 from PyQt6.QtCore import Qt, pyqtSignal, QSize, QRectF, QPointF, QEvent, QTimer, QObject
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QFontMetrics, QCursor, QBrush, QPainterPath
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QFontMetrics, QFontMetricsF, QCursor, QBrush, QPainterPath
 from PyQt6.QtWidgets import (QWidget, QLabel, QDoubleSpinBox, QAbstractSpinBox, QAbstractButton, QHBoxLayout,
                              QVBoxLayout, QPushButton, QButtonGroup, QToolButton, QSizePolicy, QFrame, QGridLayout,
                              QLineEdit, QComboBox, QApplication)
@@ -675,6 +675,36 @@ class StatusLine(QWidget):
         self.text.setText(text)
 
 
+def elided(p, text, width) -> str:
+    """text cut with an ellipsis to fit width in the painter's font."""
+    return QFontMetricsF(p.font()).elidedText(text, Qt.TextElideMode.ElideRight, max(width, 0.0))
+
+
+class Note(QLabel):
+    """A wrapped line of text that asks for the height its words need at the width it has. A plain wrapped QLabel
+    reports a minimum of a line or two, so a splitter pane or a scroll area gives it less than its text takes in a
+    small window and the text is written over its neighbour."""
+
+    def __init__(self, text='', **props):
+        super().__init__(text)
+        self.setWordWrap(True)
+        for k, on in props.items():              # the stylesheet's properties: small, ink2, muted
+            self.setProperty(k, on)
+        self._asked = -1
+
+    def minimumSizeHint(self):
+        m = super().minimumSizeHint()
+        w = self.width() if self.width() > 40 else 280
+        return QSize(min(m.width(), 120), max(self.heightForWidth(w), m.height() if not self.text() else 0))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        need = self.heightForWidth(self.width())
+        if need != self._asked:                  # only when the wrap changed: no layout loop
+            self._asked = need
+            self.updateGeometry()
+
+
 class DockTitle(QWidget):
     """Dock title bar: label left, muted context right, float/close on hover."""
 
@@ -767,3 +797,12 @@ class ImageCircleDiagram(QWidget):
             p.drawText(QRectF(cx, cy - cr * s - 2, cr * s, 16), Qt.AlignmentFlag.AlignLeft,
                        f'θ {mh:.0f}° · r {cr:.2f} mm')
         p.end()
+
+
+def __getattr__(name):
+    # LabelledChart is a chart and lives beside ChartBase (ui.charts imports this module, so it cannot be defined
+    # here); `from .widgets import LabelledChart` still finds it
+    if name == 'LabelledChart':
+        from .charts import LabelledChart
+        return LabelledChart
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

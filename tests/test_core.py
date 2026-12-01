@@ -126,6 +126,7 @@ def test_rules(sample):
     assert route_length(p, c) < 3.0
 
 
+@pytest.mark.slow
 def test_optimiser_small(sample):
     from vantage.core.optimiser import Optimiser, OptSettings
     p, e, r = sample
@@ -148,6 +149,7 @@ def test_project_roundtrip(tmp_path, sample):
     assert len(q.vehicle.mesh.zones) == len(p.vehicle.mesh.zones)
 
 
+@pytest.mark.slow
 def test_templates(qapp):
     for key in ('sedan', 'hatchback', 'suv', 'van', 'truck'):
         p = samples.template_project(key)

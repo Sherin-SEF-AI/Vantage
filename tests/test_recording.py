@@ -210,14 +210,15 @@ def test_the_sample_gains_no_critical_issue(p):
     assert not any(i.severity in ('critical', 'serious') for i in RB.issues(p))
 
 
-def test_issues_are_cheap(p):
+@pytest.mark.perf
+def test_issues_are_cheap(p, perf_factor):
     _add(p, 'lidar', 'ouster_os1_128', 'L1')
     _add(p, 'radar', 'conti_ars408_21', 'RD1')
     RB.issues(p)
     t0 = time.perf_counter()
     for _ in range(200):
         RB.issues(p)
-    assert (time.perf_counter() - t0) / 200 < 0.005                    # well under 5 ms (no geometry)
+    assert (time.perf_counter() - t0) / 200 < 0.005 * perf_factor      # well under 5 ms (no geometry)
 
 
 def test_a_variant_other_than_the_active_one(p):
@@ -298,6 +299,7 @@ def _type_into_field(app, f, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_page_edits_undoes_and_leaves(app, win, tmp_path):
     menus = {a.text().replace('&', ''): a.menu() for a in win.menuBar().actions()}
     act = win.actions_by_id['recording_budget']

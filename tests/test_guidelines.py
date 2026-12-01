@@ -186,6 +186,7 @@ def test_table_for_the_ecu(sample):
     assert lp[:, 0].mean() > intr.width / 2 > rp[:, 0].mean()        # the rear camera sees the car's left on its right
 
 
+@pytest.mark.slow
 def test_export_and_preview(sample, tmp_path):
     p0, e, _ = sample
     p = copy.deepcopy(p0)
@@ -210,6 +211,7 @@ def test_export_and_preview(sample, tmp_path):
 
 
 # ----------------------------------------------------------------------------- GUI
+@pytest.mark.gui
 def test_steering_bar_and_overlays(app, win):
     from PyQt6.QtCore import Qt, QPoint
     from PyQt6.QtTest import QTest

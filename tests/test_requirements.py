@@ -99,6 +99,7 @@ def _val(res, metric, **params):
 
 
 # ======================================================================= the registry against the studies
+@pytest.mark.slow
 def test_registry_ground_coverage_and_issues(done):
     p, eng, res = done
     cov = Engine().analyse(p)
@@ -116,6 +117,7 @@ def test_registry_ground_coverage_and_issues(done):
     assert res.issues is not None and len(res.issues) == len(iss)
 
 
+@pytest.mark.slow
 def test_registry_perception_range(done):
     p, eng, res = done
     pr = PR.analyse(p, Engine(), None)
@@ -131,6 +133,7 @@ def test_registry_perception_range(done):
     assert _val(res, 'perception.short') == short == pr.metrics['checks'] - pr.metrics['passed']
 
 
+@pytest.mark.slow
 def test_registry_lidar_and_radar_coverage(done):
     p, eng, res = done
     sc = SC.run(p, Engine())
@@ -159,6 +162,7 @@ def test_registry_lidar_and_radar_coverage(done):
         100 * min(o['share']['20'] for o in sc.overlap))
 
 
+@pytest.mark.slow
 def test_registry_timing_recording_power(done):
     p, eng, res = done
     tp = TM.plan(p)
@@ -190,6 +194,7 @@ def test_registry_timing_recording_power(done):
             max(r['drop_pct'] for r in pw.rows if r.get('drop_pct') is not None))
 
 
+@pytest.mark.slow
 def test_registry_volume_stitched_tolerance(done):
     p, eng, res = done
     e2 = Engine()
@@ -212,6 +217,7 @@ def test_registry_volume_stitched_tolerance(done):
     assert _val(res, 'tolerance.mc_blind_m2', stat='max') == pytest.approx(mc.blind.max())
 
 
+@pytest.mark.slow
 def test_registry_gnss(done):
     p, eng, res = done
     if not RQ.available('gnss'):
@@ -234,6 +240,7 @@ def test_registry_gnss(done):
     assert 'No visible GNSS antenna' in r.items[0].reason and 'two antenna inputs' in r.items[1].reason
 
 
+@pytest.mark.slow
 def test_registry_exposure(done):
     p, eng, res = done
     if not RQ.available('exposure'):
@@ -256,6 +263,7 @@ def test_registry_exposure(done):
     assert r.items[1].value == pytest.approx(b.dirt['score'])
 
 
+@pytest.mark.slow
 def test_registry_critical_targets_and_observability(done):
     """critical.unresolved and observability.* against the studies called directly (the scorecard runs them with the
     envelopes, the board suggestions, the lidar pairs and the fusion density left out: the figures are the same)."""
@@ -318,6 +326,7 @@ def test_registry_fleet():
     assert {'fleet.out_of_tolerance', 'fleet.remount'} <= plan
 
 
+@pytest.mark.slow
 def test_registry_brackets():
     if not RQ.available('brackets'):
         pytest.skip('the bracket generator is not part of this build')
@@ -342,6 +351,7 @@ def test_registry_brackets():
     assert 'brackets_full' in res.studies and res.studies['brackets_full']['ran']
 
 
+@pytest.mark.slow
 def test_registry_drivelog(tmp_path):
     if not RQ.available('drivelog'):
         pytest.skip('the drive-log check is not part of this build')
@@ -371,6 +381,7 @@ def test_registry_drivelog(tmp_path):
     assert res.items[0].evidence['study'] == 'drivelog' and res.items[0].evidence['figures']
 
 
+@pytest.mark.slow
 def test_registry_lidar_camera_calibration(tmp_path):
     if not RQ.available('lidar_plan'):
         pytest.skip('the lidar-camera calibration is not part of this build')
@@ -403,6 +414,7 @@ def test_registry_lidar_camera_calibration(tmp_path):
     assert [r.status for r in res.items[2:4]] == ['fail', 'fail']
 
 
+@pytest.mark.slow
 def test_every_metric_evaluates_and_studies_run_once(done):
     p, eng, res = done
     bad = [(r.item['metric'], r.reason) for r in res.items if r.status not in ('pass', 'fail')]
@@ -639,6 +651,7 @@ def _pdf_pages(data: bytes) -> int:
     return len(re.findall(rb'/Type\s*/Page[^s]', data))
 
 
+@pytest.mark.slow
 def test_review_pack_pdf(done, tmp_path):
     p, eng, res = done
     data, pages, sections = RQ.review_pack(res, p)
@@ -664,6 +677,7 @@ def test_review_pack_pdf(done, tmp_path):
         assert f'{len(res.items)}' in text
 
 
+@pytest.mark.slow
 def test_json_csv_files_and_export(done, tmp_path):
     p, eng, res = done
     doc = RQ.to_doc(res, p)
@@ -691,6 +705,7 @@ def test_json_csv_files_and_export(done, tmp_path):
 
 
 # ======================================================================= the CI gate and the Issues list
+@pytest.mark.slow
 def test_check_exit_codes(tmp_path):
     p = _rig()
     gbh = RB.budget(p).totals['gb_h']
@@ -730,7 +745,8 @@ def test_saved_with_the_project(tmp_path):
     assert doc['requirements'][0]['text'] == 'A full shift per disk set' and doc['requirements'][0]['note'] == 'CI'
 
 
-def test_issues_only_cheap_failing_musts():
+@pytest.mark.perf
+def test_issues_only_cheap_failing_musts(perf_factor):
     p = _rig()
     hours = RB.budget(p).totals['hours_per_set']
     _with(p, [_item('recording.hours_per_set', hours + 5),                    # cheap must, fails: an issue
@@ -744,7 +760,7 @@ def test_issues_only_cheap_failing_musts():
     t0 = time.perf_counter()
     for _ in range(10):
         RQ.issues(p)
-    assert (time.perf_counter() - t0) / 10 < 0.03
+    assert (time.perf_counter() - t0) / 10 < 0.03 * perf_factor
     p.analysis.requirements = {}
     assert RQ.issues(p) == []
 
@@ -802,6 +818,7 @@ def _open_page(win):
     return win._page_widgets['requirements']
 
 
+@pytest.mark.gui
 def test_page_add_run_undo_export(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -949,3 +966,19 @@ def test_brief_reads_an_object_seen_round_the_car_and_a_recording_day():
         assert o['item']['params'] == {'object': obj}, text
     for junk in ('Our children visit the plant on Fridays.', 'We drive 8 hours a day.'):
         assert RQ.parse_brief(junk, p) == [], junk
+
+
+def test_the_inputs_key_is_the_same_in_every_run():
+    """The key hashes contents, never a memory address or a creation time: two samples built apart in time, with
+    their meshes as distinct objects, give one key (it is written into requirements.json, which must reproduce)."""
+    import copy
+    import time
+    from vantage.core import samples
+    a = samples.tigor_sample_project()
+    time.sleep(0.01)
+    b = samples.tigor_sample_project()
+    b.vehicle.mesh = copy.deepcopy(b.vehicle.mesh)
+    assert [v.created for v in a.variants] != [v.created for v in b.variants]
+    assert RQ.inputs_key(a) == RQ.inputs_key(b)
+    b.variant.cameras[0].x += 0.01                           # …and still follows what the studies read
+    assert RQ.inputs_key(a) != RQ.inputs_key(b)

@@ -318,6 +318,7 @@ def fake_result(tmp_path_factory):
     return {'p': p, 'res': res, 'out': out, 'calls': calls}
 
 
+@pytest.mark.slow
 def test_comparison_against_the_fake_carla(fake_result, tmp_path):
     from vantage.core import critical_carla as CC
     res, p = fake_result['res'], fake_result['p']
@@ -387,6 +388,7 @@ def test_comparison_against_the_fake_carla(fake_result, tmp_path):
 
 
 
+@pytest.mark.slow
 def test_drives_found_at_any_depth_and_keyed_apart(fake_result, tmp_path):
     """Open drives… on a folder of per-seed subfolders whose drives share their names (seed1/scene1-sp3,
     seed2/scene1-sp3): every drive is found at any depth, keyed by its path under the folder so no two collide, and
@@ -432,6 +434,7 @@ def test_drives_found_at_any_depth_and_keyed_apart(fake_result, tmp_path):
                           for d in found])
     assert [d['key'] for d in res3.drives] == keys
 
+@pytest.mark.slow
 def test_a_camera_inside_carla_s_car_is_explained(tmp_path):
     """The rear camera inside a CARLA truck (its box reaches 1.4 m behind the rear axle, the camera is 0.8 m behind
     it): the study sees the child 1 m behind, CARLA's camera sees the inside of the truck; the disagreement says so."""
@@ -446,6 +449,7 @@ def test_a_camera_inside_carla_s_car_is_explained(tmp_path):
     assert any(f['kind'] == 'disagree' and f['severity'] == 'serious' for f in res.findings)
 
 
+@pytest.mark.slow
 def test_cancel_and_resume(tmp_path):
     from vantage.core import critical_carla as CC
     p = _project(['Child 2 m ahead', 'Pedestrian 10 m ahead'], cams=('F',))
@@ -488,6 +492,7 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.gui
 def test_page_runs_shows_crops_exports_and_undoes(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

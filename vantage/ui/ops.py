@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ..core.mathutil import yaw_pitch_from_dir, wrap180
-from ..core.project import Camera, Variant, MAX_CAMERAS, new_uid
+from ..core.project import Camera, Variant, new_uid
 from ..core.analysis import surface_frame
 
 TAG_SUGGEST = ['F', 'R', 'ML', 'MR', 'QL', 'QR', 'FL', 'FR', 'RL', 'RR', 'SL', 'SR']
@@ -88,8 +88,9 @@ def add_camera(ctx, pos, normal, module_id=None, lens_id=None, pair=False, stand
     p = store.project
     v = p.variant
     need = 2 if pair else 1
-    if len(v.cameras) + need > MAX_CAMERAS:
-        ctx.msg(f'Up to {MAX_CAMERAS} cameras: the Jetson AGX Orin has 8 GMSL2 ports.')
+    if len(v.cameras) + need > p.max_cameras():
+        from ..core import platforms
+        ctx.msg(platforms.limit_text(p))
         return []
     module_id = module_id or ctx.place_lens[0]
     lens_id = lens_id or ctx.place_lens[1]
@@ -101,12 +102,12 @@ def add_camera(ctx, pos, normal, module_id=None, lens_id=None, pair=False, stand
         var = project.variant
         c = Camera(tag=_free_tag(var, tag), name=name, location=loc, slot=var.free_slot(),
                    x=round(float(pos[0]), 3), y=round(float(pos[1]), 3), z=round(float(pos[2]), 3),
-                   yaw=yaw, pitch=pitch, module_id=module_id, lens_id=lens_id, port=_free_port(var),
-                   standoff_mm=standoff_mm)
+                   yaw=yaw, pitch=pitch, module_id=module_id, lens_id=lens_id,
+                   port=_free_port(var, project.ecu.total_ports()), standoff_mm=standoff_mm)
         var.cameras.append(c)
         made = [c]
         if pair:
-            m = mirrored_copy(var, c)
+            m = mirrored_copy(var, c, project.ecu.total_ports())
             var.cameras.append(m)
             made.append(m)
         return [x.uid for x in made]
@@ -116,7 +117,7 @@ def add_camera(ctx, pos, normal, module_id=None, lens_id=None, pair=False, stand
     return uids
 
 
-def mirrored_copy(var: Variant, c: Camera) -> Camera:
+def mirrored_copy(var: Variant, c: Camera, ports: int = 8) -> Camera:
     m = copy.deepcopy(c)
     m.uid = new_uid()
     m.y, m.yaw, m.roll = -c.y, -c.yaw, -c.roll
@@ -135,7 +136,7 @@ def mirrored_copy(var: Variant, c: Camera) -> Camera:
         if s not in used:
             m.slot = s
             break
-    m.port = _free_port(var)
+    m.port = _free_port(var, ports)
     if m.port == c.port:
         m.port = 0
     m.link_uid = c.uid
@@ -160,8 +161,8 @@ def delete_cameras(ctx, uids):
 
 def duplicate_cameras(ctx, uids):
     v = ctx.store.variant
-    if len(v.cameras) + len(uids) > MAX_CAMERAS:
-        ctx.msg(f'Up to {MAX_CAMERAS} cameras.')
+    if len(v.cameras) + len(uids) > ctx.store.project.max_cameras():
+        ctx.msg(f'Up to {ctx.store.project.max_cameras()} cameras.')
         return
 
     def fn(project):
@@ -175,7 +176,7 @@ def duplicate_cameras(ctx, uids):
             d.uid = new_uid()
             d.tag = _free_tag(var, c.tag)
             d.slot = var.free_slot()
-            d.port = _free_port(var)
+            d.port = _free_port(var, project.ecu.total_ports())
             d.link_uid = ''
             d.x += 0.05
             var.cameras.append(d)
@@ -199,8 +200,8 @@ def mirror_to_other_side(ctx, uids):
                 partner.yaw, partner.pitch, partner.roll = -c.yaw, c.pitch, -c.roll
                 partner.lens_id, partner.module_id = c.lens_id, c.module_id
                 out.append(partner.uid)
-            elif len(var.cameras) < MAX_CAMERAS:
-                m = mirrored_copy(var, c)
+            elif len(var.cameras) < project.max_cameras():
+                m = mirrored_copy(var, c, project.ecu.total_ports())
                 var.cameras.append(m)
                 out.append(m.uid)
         return out

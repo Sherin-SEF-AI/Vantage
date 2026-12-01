@@ -7,6 +7,8 @@ from PyQt6.QtGui import QImage, QPainter
 
 from test_gui import app, win, pump, settle, vp_of   # noqa: F401  (fixtures)
 
+pytestmark = pytest.mark.gui
+
 
 def test_view_bar_lists_the_view_shading_overlays_and_heat_map(app, win):
     vp = vp_of(win)

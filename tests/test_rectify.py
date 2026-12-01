@@ -109,6 +109,7 @@ def test_levelling_removes_roll_and_pitch(proj):
     assert np.allclose(R_roll @ R_roll.T, np.eye(3)) and np.allclose(RC.level_rotation(cam2, None), np.eye(3))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('mode', ['pinhole', 'cylindrical', 'canonical'])
 def test_files(proj, tmp_path, mode):
     cams = proj.variant.cameras[:2]

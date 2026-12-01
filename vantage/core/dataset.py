@@ -47,16 +47,17 @@ from __future__ import annotations
 import concurrent.futures as cf
 import datetime as _dt
 import json
+import logging
 import math
 import os
 import shutil
-import threading
 import time
 import zlib
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache
 from . import drivescene as DS
 from . import exporters as EX
 from . import timing as TM
@@ -270,22 +271,14 @@ def _ego_dims(project) -> tuple:
     return max(front - rear, 1.0), rear
 
 
-_CACHE = {}
-_CACHE_LOCK = threading.Lock()
+_SCENES = ResultCache(6, 'dataset scenes')
+_SIMS = ResultCache(16, 'dataset sensor simulators')
 
 
 def _cached(key, make, keep=6):
-    with _CACHE_LOCK:
-        if key in _CACHE:
-            v = _CACHE.pop(key)
-            _CACHE[key] = v
-            return v
-    v = make()
-    with _CACHE_LOCK:
-        _CACHE[key] = v
-        while len(_CACHE) > keep:
-            _CACHE.pop(next(iter(_CACHE)))
-    return v
+    """make() once per key, kept (scenes: the last 6; the camera and lidar simulators: the last 16). Two previews
+    asking for the same scene at once build it once."""
+    return (_SIMS if keep > 6 else _SCENES).get_or_compute(key, make)
 
 
 def scene_for(project, st: DatasetSettings) -> DS.Scene:
@@ -459,7 +452,8 @@ def _camera_setup(project, ctx_model, scale: float, undistort: bool):
                   [0.0, ctx_model.fy * sy, (ctx_model.cy + 0.5) * sy - 0.5], [0.0, 0.0, 1.0]])
     pin = EX._pinhole(ctx_model)
     if undistort or pin:
-        return w, h, K, 'plumb_bob', [0.0] * 5
+        # a rectilinear lens's own radial and tangential terms (zeros without them) unless the images are rectified
+        return w, h, K, 'plumb_bob', EX._radtan(ctx_model) if pin and not undistort else [0.0] * 5
     return w, h, K, 'equidistant', [float(k) for k in ctx_model.k]
 
 
@@ -490,6 +484,12 @@ def estimate(project, settings: DatasetSettings | None = None, variant=None) -> 
         elif c.kind == 'lidar':
             m = p.sensor_model_for(c.sensor)
             r = m.n_channels() * (m.columns() if m.spinning else len(DS.SN.scan_azimuths(m)))
+            # -- scan pattern (round 18): a rosette or raster lidar fires its pattern's points (drivescene.LidarSim)
+            from .lidar_patterns import counter as _pattern_counter
+            pc = _pattern_counter(m)
+            if pc is not None:
+                r = int(round(pc.per_frame / max(pc.window_s, 1e-9) / max(float(m.rate_hz), 1e-6)))
+            # -- end scan pattern
             rays += r * n
             nbytes += r * n * LIDAR_RETURNS * (20.0 * st.nuscenes + bag_pt * st.rosbag)
         elif c.kind == 'radar':
@@ -784,8 +784,9 @@ def _generate(p, v, engine, st, plan, scene, ctx, models, RB, out_dir, nus, bag_
                 vd = dict(row.get('vantage_distortion', {}))
                 vd['image_size'] = [w, h]
                 vd['image_scale'] = [EX._r(w / cm.intr.width, 9), EX._r(h / cm.intr.height, 9)]
-                if st.undistort and dmodel == 'plumb_bob' and vd.get('model') == 'kannala_brandt':
-                    vd['rectified_from'] = {'model': 'kannala_brandt', 'coefficients': vd.get('coefficients', [])}
+                # (plumb_bob: a rectilinear lens with radial and tangential terms, rectified like a fisheye)
+                if st.undistort and dmodel == 'plumb_bob' and vd.get('model') in ('kannala_brandt', 'plumb_bob'):
+                    vd['rectified_from'] = {'model': vd['model'], 'coefficients': vd.get('coefficients', [])}
                     vd['model'] = 'none (rectified pinhole images)'
                     vd['coefficients'] = []
                 row['vantage_distortion'] = vd
@@ -1029,8 +1030,8 @@ def _generate(p, v, engine, st, plan, scene, ctx, models, RB, out_dir, nus, bag_
         if bag is not None:
             try:
                 bag.close()
-            except Exception:
-                pass
+            except Exception:           # noqa: BLE001 — the error being raised is the one to report, not the bag's
+                logging.getLogger(__name__).debug('closing the bag after a failure', exc_info=True)
         raise
     finally:
         pool.shutdown(wait=True, cancel_futures=True)

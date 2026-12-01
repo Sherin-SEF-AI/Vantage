@@ -3,31 +3,38 @@
 (an existing CARLA recording, or a range sweep of objects stood at known distances in CARLA), beside the geometric
 pixels-on-target range. The model manager downloads and removes the models (licence and size shown; models whose
 licence does not allow commercial use only on an opt-in); the class list is the open-vocabulary queries. The download
-and the run are background jobs with Cancel; nothing runs by itself after an edit (the result is marked stale)."""
+and the run are background jobs with Cancel (ui.pagebase.PageBase: the shell, the run, the out-of-date badge); nothing
+runs by itself after an edit.
+
+Opening the page imports neither torch nor transformers (seconds the first time, and the window would freeze for
+them): whether they are installed is asked with importlib.util.find_spec, and they are loaded on the run's worker
+thread when a model is first needed."""
 from __future__ import annotations
 
 import copy
-import json
+import importlib.util
 import math
 import os
-import threading
-import traceback
 
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-                             QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QScrollArea,
+                             QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea,
                              QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core import detection as DT
 from ...core import foundation_models as FM
 from ...core import foundation_range as FR
+from ..pagebase import PageBase, Section as S
 from ..theme import STATUS, THEME, mono
-from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, fit_width, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, hline, label
 from .recording_ws import Tile
 
 JOB = 'foundation'
 JOB_DL = 'foundation_download'
+STALE = 'The settings or the design changed since the run: Run again.'
+PACKAGES = ('torch', 'transformers')
+DEVICE_TEXT = {'auto': 'GPU when it has memory free, else CPU', 'cuda': 'GPU', 'cpu': 'CPU (chosen)'}
 EMPTY = ('Download a detector (and a depth model), add a CARLA drive recorded with ground truth or choose the range '
          'sweep, then Run.')
 MODEL_COLS = (('Use', 'Run this model in the study'), ('Model', ''), ('Task', 'Detection or depth'),
@@ -114,6 +121,16 @@ def _pix(data: bytes) -> QPixmap:
     return QPixmap.fromImage(img)
 
 
+def packages_missing() -> str | None:
+    """Why the foundation models cannot run here (torch or transformers not installed), or None: asked without
+    importing either (core.foundation_models.torch_missing imports both, which takes seconds the first time and
+    belongs on the run's worker thread, never in the window's)."""
+    try:
+        ok = all(importlib.util.find_spec(m) is not None for m in PACKAGES)
+    except (ImportError, ValueError):               # a package half there (no spec): as good as missing
+        ok = False
+    return None if ok else FM.TORCH_MISSING
+
 
 def farthest_measured(fits):
     """The fit with the longest measured R50 over every camera, class and model (the 'all' subset), and the fits whose
@@ -134,64 +151,45 @@ def farthest_measured(fits):
             best = f
     return best, beyond
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
 
+class FoundationPage(PageBase):
+    title = 'Foundation models'
+    subtitle = 'detection range · depth'
+    blurb = ('How far a modern detector actually finds each class with each camera, and how far monocular depth '
+             'stays usable, measured on rendered frames with ground truth, beside the geometric pixels-on-target '
+             'range.')
+    # what core.foundation_range.run reads beside its own settings: the rig's cameras (the sweep renders through
+    # them; the geometric range and the regions of the records are theirs), their lenses, the body and the ROI
+    depends = {S.VARIANT, S.LIBRARY, S.VEHICLE, S.ROI}
+    study_id = 'foundation'
+    settings_key = 'foundation'
+    auto = False                            # the GPU, a download or CARLA: only from Run
+    job_kind = JOB
+    run_tip = 'Detect, fit the ranges and score the depth (a background job)'
+    export_tip = 'The study as JSON and CSV, the plots as PNG, the example frames and the perception records'
+    export_caption = 'Export the foundation-model study into'
+    exported_text = 'Exported the foundation-model study to {folder}'
+    stale_suffix = STALE
+    side_min_width = 400
+    split_sizes = (420, 980)
 
-class FoundationPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: FR.FoundationResult | None = None
+    def init_state(self):
         self.detectors = None                 # {model id: callable} (tests); None: the settings' models
         self.depth = None                     # a depth callable (tests)
         self.runner = None                    # the sweep's bridge (tests: the fake carla)
         self.sim_settings = None
-        self.busy = False
         self.dl_busy = False
-        self.status_text = ''
-        self._gen = 0
-        self._dl_gen = 0
-        self._for = None
-        self._dirty = True
-        self._syncing = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._thread_done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(self._progress)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([420, 980])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self._dl_job = None
+        self._listed = None                   # the result the camera, class and example pickers list
+        self.texts, self.fields, self.score_fields, self.tiles = {}, {}, {}, {}
 
     # ------------------------------------------------------------------ left
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 6)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('Foundation models'))
-        top.addStretch(1)
-        top.addWidget(label('detection range · depth', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('How far a modern detector actually finds each class with each camera, and how far '
-                           'monocular depth stays usable, measured on rendered frames with ground truth, beside the '
-                           'geometric pixels-on-target range.', muted=True, small=True, wrap=True))
+        lay.addWidget(w)
         # models
         ll.addWidget(label('Models', ink2=True))
         self.model_table = _table(MODEL_COLS, stretch=1)
@@ -276,7 +274,6 @@ class FoundationPage(QWidget):
         g = QGridLayout()
         g.setHorizontalSpacing(6)
         g.setVerticalSpacing(3)
-        self.texts = {}
         for i, (key, text, tip) in enumerate(SWEEP_TEXTS):
             e = QLineEdit()
             e.setToolTip(tip)
@@ -298,7 +295,6 @@ class FoundationPage(QWidget):
         g = QGridLayout()
         g.setHorizontalSpacing(6)
         g.setVerticalSpacing(3)
-        self.fields = {}
         for i, (key, text, unit, dec, step, tip) in enumerate(FIELDS):
             f = ScrubSpinBox('', 'plain', dec, unit, step=step, width=110)
             f.setToolTip(tip)
@@ -309,7 +305,6 @@ class FoundationPage(QWidget):
             g.addWidget(a, i, 0)
             g.addWidget(f, i, 1)
             self.fields[key] = f
-        self.score_fields = {}
         for j, (fam, text) in enumerate(SCORE_FIELDS, len(FIELDS)):
             f = ScrubSpinBox('', 'plain', 2, '', step=0.05, width=110)
             f.setToolTip(f'The operating point of {text.split(" score")[0]}: detections scoring at least this count')
@@ -326,45 +321,20 @@ class FoundationPage(QWidget):
         self.views.changed.connect(lambda k: self._set(f'images {k}', views=k))
         ll.addWidget(self.views, 0, Qt.AlignmentFlag.AlignLeft)
         ll.addWidget(label(FR.ASSUMPTIONS, muted=True, small=True, wrap=True))
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+
+    def build_footer(self, row):
+        self.b_cancel.setToolTip('Stop the run or the download')
         b_def = button('Defaults', 'ghost', None, 'Back to the default settings (the recordings stay)')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The study as JSON and CSV, the plots as PNG, the example '
-                                                          'frames and the perception records')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
+        row.addWidget(b_def)
         self.b_records = button('To rig model', 'ghost', 'send', 'Add this run\'s perception records (per region, '
                                                                'vantage.perception_record/1) to the learned rig '
                                                                'model\'s store (Analysis ▸ Rig model)')
         self.b_records.clicked.connect(lambda: self.send_records())
-        bl.addWidget(self.b_records)
-        self.b_cancel = button('Cancel', 'ghost', None, 'Stop the run or the download')
-        self.b_cancel.clicked.connect(lambda: self.cancel())
-        bl.addWidget(self.b_cancel)
-        self.b_run = button('Run', 'primary', 'play', 'Detect, fit the ranges and score the depth (a background '
-                                                      'job)')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        ll.addStretch(1)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(400)
-        return sc
+        row.addWidget(self.b_records)
 
     # ------------------------------------------------------------------ right
-    def _right(self):
+    def build_main(self):
         w = QWidget()
         w.setObjectName('panel')
         rl = QVBoxLayout(w)
@@ -372,7 +342,6 @@ class FoundationPage(QWidget):
         rl.setSpacing(8)
         tiles = QHBoxLayout()
         tiles.setSpacing(8)
-        self.tiles = {}
         for key, caption, tip in (
                 ('trials', 'Trials', 'Objects the cameras saw, one per frame, over every model and image kind'),
                 ('r50', 'Farthest R50', 'The longest 50 % detection range of any camera, class and model'),
@@ -454,11 +423,7 @@ class FoundationPage(QWidget):
         if new == self.settings.to_dict():
             self._sync_fields()
             return False
-
-        def fn(p):
-            p.analysis.foundation = new
-        self.ctx.store.edit('analysis', fn, f'Foundation models · {text}')
-        return True
+        return self.edit_settings(new, f'Foundation models · {text}')
 
     def _set(self, text, **kw):
         if self._syncing:
@@ -562,45 +527,12 @@ class FoundationPage(QWidget):
         p = st.recordings.pop(r)
         return self._store(st, f'remove {os.path.basename(p)}')
 
-    def _key(self, p=None):
-        p = p or self.ctx.store.project
-        return json.dumps(FR.settings_of(p).to_dict(), sort_keys=True)
-
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for[1] != self._key()
-
-    def _on_change(self, *_):
-        if not self.isVisible():
-            self._dirty = True
-            return
+    def sync_settings(self):
         self._sync_fields()
-        self.refresh()
-
-    def _on_replaced(self, *_):
-        self._gen += 1
-        self.result, self._for, self.busy = None, None, False
-        self.status_text = ''
-        self._sync_fields()
-        self._fill_pickers()
-        self.refresh()
-
-    def _retheme(self, *_):
-        self._show()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.activate()
-
-    def activate(self):
-        if self._dirty:
-            self._dirty = False
-            self._sync_fields()
-        self.refresh()
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             self.opt_in.setChecked(st.opt_in)
             cat = FM.catalogue(st.opt_in)
@@ -661,7 +593,7 @@ class FoundationPage(QWidget):
                 f.set_value(st.scores.get(k, FR.DEFAULT_SCORES[k]))
             self.views.set_value(st.views)
         finally:
-            self._syncing = False
+            self._syncing = was
         self._sync_model()
 
     def _sweep_text(self, st) -> str:
@@ -672,12 +604,16 @@ class FoundationPage(QWidget):
         bits = pl['notes'][-1:] + pl['notes'][:-1]
         return ' '.join(bits) + ' Needs a CARLA server (Simulate ▸ CARLA).'
 
+    def _not_ready(self, st) -> list:
+        """The chosen models that are not downloaded (sizes only: the run checks every SHA-256)."""
+        return [m for m in list(st.detectors) + ([st.depth_model] if st.depth_model else [])
+                if not (DT.status(m) if m in DT.MODELS else FM.status(m, verify=False))['verified']]
+
     def _sync_model(self):
         st = self.settings
-        why = FM.torch_missing()
+        why = packages_missing()                # find_spec: nothing is imported for the answer
         torch_need = any(m in FM.SPECS for m in st.detectors) or bool(st.depth_model)
-        missing = [FM.model_label(m) for m in list(st.detectors) + ([st.depth_model] if st.depth_model else [])
-                   if not (DT.status(m) if m in DT.MODELS else FM.status(m, verify=False))['verified']]
+        missing = [FM.model_label(m) for m in self._not_ready(st)]
         if why and torch_need and self.detectors is None:
             self.model_status.set('serious', why)
         elif missing and self.detectors is None:
@@ -685,36 +621,13 @@ class FoundationPage(QWidget):
                                              'Download.')
         else:
             self.model_status.set('good', 'The chosen models are ready.')
-        self.device_label.setText(FM.device_info(st.device, st.gpu_mem_gb)['text'] if not why else 'no torch')
+        # the device itself is asked on the run's worker (it needs torch and looks at the GPU): the "Ran on" tile
+        # says what a run used
+        self.device_label.setText('no torch' if why else DEVICE_TEXT.get(st.device, ''))
+        self.device_label.setToolTip('Where the models will run; the device a run used is on its "Ran on" tile')
         self.b_download.setEnabled(not self.dl_busy)
 
-    # ------------------------------------------------------------------ jobs
-    def _start(self, kind, title, work, gen_attr):
-        win = self.ctx.window
-        gen = getattr(self, gen_attr)
-        if win is not None and hasattr(win, 'run_job'):
-            return win.run_job(kind, title, work, lambda out: self._thread_done(gen, (kind, out)),
-                               lambda m: self._failed(gen, m))
-
-        def thread():
-            try:
-                out = work(lambda f, t='': self.sig.progress.emit(gen, f, t), lambda: gen != getattr(self, gen_attr))
-                self.sig.done.emit(gen, (kind, out))
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        return True
-
-    def _progress(self, gen, f, text):
-        if gen in (self._gen, self._dl_gen):
-            self.bar.show()
-            self.bar.setValue(int(f * 1000))
-            if text:
-                self.status.setText(text)
-
+    # ------------------------------------------------------------------ the model manager's job
     def selected_model(self) -> str | None:
         r = self.model_table.currentRow()
         it = self.model_table.item(r, 1) if r >= 0 else None
@@ -727,22 +640,51 @@ class FoundationPage(QWidget):
         st = self.settings
         if mid in FM.SPECS and not FM.allowed(mid, st.opt_in):
             self.status_text = f'{FM.SPECS[mid].name}: {FM.SPECS[mid].licence_note}'
-            self.refresh()
+            self.refresh_status()
             return False
-        self._dl_gen += 1
         self.dl_busy = True
         self.status_text = f'Downloading {FM.model_label(mid)}…'
+        self.progress_bar.setValue(0)
         opt = st.opt_in
 
         def work(progress, cancel):
             if mid in DT.MODELS:
                 return DT.download(mid, progress, cancel)
             return FM.download(mid, progress, cancel, opt_in=opt, fetch=fetch)
-        ok = self._start(JOB_DL, f'Download {FM.model_label(mid)}', work, '_dl_gen')
-        if not ok:
+        # not bound to the project: the files are the user's whichever project is open when they arrive
+        self._dl_job = self.jobs.start(f'Download {FM.model_label(mid)}', work, self._download_done,
+                                       self._download_failed, kind=JOB_DL, owner=self,
+                                       on_progress=self._download_progress, bound=False, exclusive=True)
+        if self._dl_job is None:
             self.dl_busy = False
-        self.refresh()
-        return ok
+            self.status_text = ''
+        self.refresh_status()
+        self._sync_model()
+        return self._dl_job is not None
+
+    def _download_progress(self, frac, text=''):
+        if self._gone() or not self.dl_busy:
+            return
+        self.progress_bar.setValue(int(frac * 1000))
+        if text:
+            self.status.setText(text)
+
+    def _download_done(self, out):
+        if self._gone():
+            return
+        self.dl_busy, self._dl_job = False, None
+        self.status_text = 'Download cancelled' if out is None else f'Downloaded {os.path.basename(out)}'
+        self.ctx.msg(self.status_text, 5000)
+        self._sync_fields()
+        self.refresh_status()
+
+    def _download_failed(self, msg):
+        if self._gone():
+            return
+        self.dl_busy, self._dl_job = False, None
+        self.status_text = 'Download failed: ' + (msg.splitlines()[0] if msg else 'unknown error')
+        self._sync_fields()
+        self.refresh_status()
 
     def remove_model(self, mid=None) -> bool:
         mid = mid or self.selected_model()
@@ -753,114 +695,77 @@ class FoundationPage(QWidget):
         self._sync_fields()
         return done
 
-    def _thread_done(self, gen, payload):
-        kind, out = payload
-        if kind == JOB_DL:
-            if gen != self._dl_gen:
-                return
-            self.dl_busy = False
-            self.status_text = 'Download cancelled' if out is None else f'Downloaded {os.path.basename(out)}'
-            self.ctx.msg(self.status_text, 5000)
-            self._sync_fields()
-            self.refresh()
-            return
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._for = res, key
-        self.status_text = f'{len(res.trials["hit"])} trials, {res.timing["images"]} frames in {res.seconds:.1f} s'
-        self.ctx.store.project.add_log('foundation', f'{res.source}: {len(res.fits)} range fits, '
-                                                     f'{len(res.records)} perception records')
-        self.ctx.msg(f'Foundation models · {self.status_text}', 5000)
-        self._fill_pickers()
-        self.refresh()
+    # ------------------------------------------------------------------ the run
+    def _why_not(self, st) -> str:
+        """Why a run cannot start, said before a job is made, and without importing torch for the answer."""
+        if st.source == 'recordings' and not st.recordings:
+            return 'Add a recording with ground truth first.'
+        if self.detectors is not None:
+            return ''
+        if any(m in FM.SPECS for m in st.detectors) or st.depth_model:
+            why = packages_missing()
+            if why:
+                return why
+        for m in self._not_ready(st):
+            s = DT.status(m) if m in DT.MODELS else FM.status(m, verify=False)
+            return s['text'] + ' Download it on Simulate ▸ Foundation models.'
+        return ''
 
-    def _failed(self, gen, msg):
-        if gen == self._dl_gen and self.dl_busy:
-            self.dl_busy = False
-            self.status_text = 'Download failed: ' + msg.splitlines()[0]
-            self._sync_fields()
-        elif gen == self._gen and self.busy:
-            self.busy = False
-            self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
-
-    def run(self) -> bool:
+    def run(self, quiet=False) -> bool:
         if self.busy:
             return False
-        st = self.settings
-        if st.source == 'recordings' and not st.recordings:
-            self.status_text = 'Add a recording with ground truth first.'
-            self.refresh()
+        why = self._why_not(self.settings)
+        if why:
+            self.status_text = why
+            self.refresh_status()
             return False
-        if self.detectors is None:
-            try:
-                FR._check_models(st, verify=False)       # sizes here; the run checks every SHA-256
-            except (ValueError, FileNotFoundError) as e:
-                self.status_text = str(e)
-                self.refresh()
-                return False
-        p = self.ctx.store.project
-        key = (p, self._key(p))
-        dets, dep, runner, sim = self.detectors, self.depth, self.runner, self.sim_settings
-        win = self.ctx.window
-        eng = win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else None
-        self._gen += 1
-        self.busy = True
-        self.status_text = 'Running…'
-        self.bar.setValue(0)
-        gen, sig = self._gen, self.sig
+        return super().run(quiet)
 
-        def work(progress, cancel):
-            def both(f, text=''):
-                progress(f, text)
-                try:
-                    sig.progress.emit(gen, f, text)
-                except RuntimeError:
-                    pass
-            return key, FR.run(p, eng, st, progress=both, cancel=cancel, detectors=dets, depth=dep,
-                               sim_settings=sim, runner=runner)
-        ok = self._start(JOB, 'Foundation models', work, '_gen')
-        if not ok:
-            self.busy = False
-            self.status_text = ''
-        self.refresh()
-        return ok
+    def running_text(self, snapshot):
+        return 'Running…'
 
-    def cancel(self):
-        win = self.ctx.window
-        for job in (JOB, JOB_DL):
-            j = getattr(win, '_jobs', {}).get(job) if win is not None else None
-            if j is not None:
-                j['cancel'].set()
-        if win is None or not hasattr(win, 'run_job'):
-            if self.busy:
-                self._gen += 1
-                self.busy = False
-                self.status_text = 'Cancelled'
-            if self.dl_busy:
-                self._dl_gen += 1
-                self.dl_busy = False
-                self.status_text = 'Download cancelled'
-            self.refresh()
+    def engine_for(self, snapshot):
+        win = getattr(self.ctx, 'window', None)
+        return win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else None
 
-    def export(self, folder=None) -> list:
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the foundation-model study into')
-            if not folder:
-                return []
+    def compute(self, snapshot, engine, progress, cancel):
+        # torch and transformers are imported in here, on the worker, when the first model loads
+        return FR.run(snapshot, engine, FR.settings_of(snapshot), progress=progress, cancel=cancel,
+                      detectors=self.detectors, depth=self.depth, sim_settings=self.sim_settings, runner=self.runner)
+
+    def describe(self, res):
+        return f'{len(res.trials["hit"])} trials, {res.timing["images"]} frames in {res.seconds:.1f} s'
+
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if text and gen == self._gen and not self._gone():
+            self.status.setText(text)
+
+    def _done(self, gen, key, variant, res):
+        live = gen == self._gen and not self._gone() and res is not None
+        super()._done(gen, key, variant, res)
+        if live:
+            self.ctx.store.project.add_log('foundation', f'{res.source}: {len(res.fits)} range fits, '
+                                                         f'{len(res.records)} perception records')
+            self.ctx.msg(f'Foundation models · {self.status_text}', 5000)
+
+    def cancel(self) -> bool:
+        """Stop the run and the download, whichever is going."""
+        did = super().cancel()
+        if self.dl_busy and self._dl_job is not None:
+            self.jobs.cancel(self._dl_job)          # its work sees it and ends: 'Download cancelled' follows
+            did = True
+        return did
+
+    def shutdown(self):
+        if self._dl_job is not None:
+            self.jobs.forget(self._dl_job)
+            self._dl_job = None
+        super().shutdown()
+
+    def write_export(self, res, folder):
         from ...core import provenance as PV
-        paths = PV.stamp_paths(FR.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the foundation-model study to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(FR.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
 
     def send_records(self, store=None) -> dict | None:
         """The result's perception records to core.perf_model's store (store: a path; None: the user's)."""
@@ -879,21 +784,21 @@ class FoundationPage(QWidget):
         return FR.summary(self.result) if self.result is not None else None
 
     # ------------------------------------------------------------------ showing the result
-    def refresh(self):
+    def refresh_status(self):
+        super().refresh_status()
         st = self.settings
-        busy = self.busy or self.dl_busy
         ready = st.source == 'sweep' or bool(st.recordings)
         self.b_run.setEnabled(not self.busy and ready)
-        self.b_cancel.setVisible(busy)
+        self.b_cancel.setVisible(self.busy or self.dl_busy)
         self.b_export.setEnabled(self.result is not None and not self.busy)
         self.b_records.setEnabled(self.result is not None and bool(self.result.records) and not self.busy)
-        self.bar.setVisible(busy)
-        txt = self.status_text
-        if self.stale and not self.busy:
-            txt = (txt + ' · ' if txt else '') + 'The settings changed since the run: Run again.'
-        if not ready and self.result is None and not txt:
-            txt = EMPTY
-        self.status.setText(txt)
+        if not ready and self.result is None and not self.status_text:
+            self.status.setText(EMPTY)
+
+    def show_result(self, res):
+        if res is not self._listed:                 # the pickers follow the result once, then keep the user's choice
+            self._listed = res
+            self._fill_pickers()
         self._show()
 
     def _fill_pickers(self):

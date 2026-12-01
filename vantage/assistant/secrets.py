@@ -80,7 +80,7 @@ def load(provider='groq') -> tuple[str | None, str | None]:
             k = clean(kr.get_password(SERVICE, account))
             if k:
                 return k, 'keyring'
-        except Exception:
+        except Exception:               # noqa: BLE001 — a keyring that refuses (locked, no backend): the file next
             pass
     try:
         with open(_path(provider), encoding='utf-8') as f:
@@ -102,8 +102,8 @@ def save(key: str, provider='groq') -> str:
             kr.set_password(SERVICE, account, key)
             _remove_file(provider)
             return 'keyring'
-        except Exception:
-            pass
+        except Exception:               # noqa: BLE001 — a keyring that refuses: the private file (the caller is told
+            pass                        # which of the two holds the key by the return value)
     os.makedirs(config_dir(), exist_ok=True)
     path = _path(provider)
     tmp = path + '.tmp'
@@ -124,7 +124,7 @@ def delete(provider='groq'):
     if kr is not None:
         try:
             kr.delete_password(SERVICE, account)
-        except Exception:
+        except Exception:               # noqa: BLE001 — nothing stored there, or it refuses: the file next
             pass
     _remove_file(provider)
 

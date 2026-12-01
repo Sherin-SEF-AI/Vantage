@@ -1,4 +1,9 @@
-"""Analysis ▸ Blind volume: where around the vehicle something can stand unseen by every camera, in 3D."""
+"""Analysis ▸ Blind volume: where around the vehicle something can stand unseen by every camera, in 3D.
+
+The study itself (its settings, the run as the window's 'volume' job, the result and its staleness) lives in the
+context's volume controller, which the 3D views and the assistant share; this page is its view, so it is not a
+ui.pagebase.PageBase. It follows the base where that fits: no lambda on the store or the controller, and the side
+panel and the charts scroll in a small window instead of being squeezed."""
 from __future__ import annotations
 
 import json
@@ -7,14 +12,15 @@ import os
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QSplitter, QTableWidget, QTableWidgetItem,
-                             QHeaderView, QAbstractItemView, QProgressBar, QSlider, QFileDialog)
+                             QHeaderView, QAbstractItemView, QProgressBar, QSlider, QFileDialog, QScrollArea, QFrame)
 
 from ...core import volume as vol
 from ..scene import MainScene
 from ..theme import THEME, STATUS, mono
 from ..viewport3d import make_viewport
 from ..volumeview import RoseChart, VolumeMap, SERIES
-from ..widgets import label, button, ScrubSpinBox, SegmentedControl, ROW_H, hline
+from ..pagebase import scrolling
+from ..widgets import label, button, ScrubSpinBox, SegmentedControl, ROW_H, fit_width, hline
 
 FIELDS = (('height', 'Height', 'm', 2, 0.1, 1.0, 'Top of the analysed space above the ground'),
           ('dz', 'Level step', 'cm', 0, 1.0, 100.0, 'Spacing of the analysed heights'),
@@ -53,6 +59,7 @@ class VolumePage(QWidget):
         rl = QVBoxLayout(rw)
         rl.setContentsMargins(8, 4, 8, 6)
         self.rose = RoseChart()
+        self.rose.setMinimumSize(max(self.rose.minimumWidth(), 240), max(self.rose.minimumHeight(), 200))
         rl.addWidget(self.rose, 1)
         right.addWidget(rw)
         mw = QWidget()
@@ -79,26 +86,45 @@ class VolumePage(QWidget):
         self.slider_row.setLayout(srow)
         ml.addWidget(self.slider_row)
         self.map = VolumeMap()
+        self.map.setMinimumSize(max(self.map.minimumWidth(), 240), max(self.map.minimumHeight(), 200))
         ml.addWidget(self.map, 1)
         right.addWidget(mw)
         right.setSizes([420, 480])
-        split.addWidget(right)
+        split.addWidget(scrolling(right))           # the rose and the plan keep a readable size: the pane scrolls
         split.setSizes([320, 900, 560])
         lay.addWidget(split)
         self.ctl.changed.connect(self.refresh)
-        ctx.store.changed.connect(lambda *_: self._sync_fields())
+        ctx.store.changed.connect(self._sync_fields)
         ctx.store.project_replaced.connect(self._sync_fields)
         self._shown = None
         self._framed = False
         self._picked = False                # the user has moved the height slider
-        self.slider.sliderMoved.connect(lambda *_: setattr(self, '_picked', True))
+        self.slider.sliderMoved.connect(self._slider_moved)
         self._sync_fields()
         self.refresh()
 
+    def _slider_moved(self, *_):
+        self._picked = True
+
+    def _progress(self, f):
+        self.bar.setValue(int(f * 1000))
+
+    def _run_clicked(self, *_):
+        self.ctl.run()
+
+    def _export_clicked(self, *_):
+        self.export()
+
     def _left(self):
+        """The settings and the figures in a scroll area (a short window scrolls them), the status and the buttons
+        under it, always in view."""
+        outer = QWidget()
+        outer.setObjectName('panel')
+        ol = QVBoxLayout(outer)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.setSpacing(0)
         w = QWidget()
         w.setObjectName('panel')
-        w.setMinimumWidth(300)
         ll = QVBoxLayout(w)
         ll.setContentsMargins(8, 6, 8, 8)
         ll.setSpacing(4)
@@ -163,24 +189,36 @@ class VolumePage(QWidget):
                               'Reach: the farthest such place from the body.')
         ll.addWidget(self.table)
         ll.addStretch(1)
-        self.status = label('', muted=True, small=True)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.Shape.NoFrame)
+        sc.setWidget(w)
+        fit_width(sc)
+        sc.setMinimumWidth(300)
+        ol.addWidget(sc, 1)
+        foot = QWidget()
+        ll = QVBoxLayout(foot)
+        ll.setContentsMargins(8, 4, 8, 8)
+        ll.setSpacing(4)
+        self.status = label('', muted=True, small=True, wrap=True)
         ll.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
         self.bar.hide()
-        self.ctl.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
+        self.ctl.progress.connect(self._progress)
         ll.addWidget(self.bar)
         bl = QHBoxLayout()
         bl.addStretch(1)
         self.b_export = button('Export…', None, 'export', 'The blind surface as OBJ and the figures as JSON')
-        self.b_export.clicked.connect(lambda: self.export())
+        self.b_export.clicked.connect(self._export_clicked)
         self.b_run = button('Run', 'primary')
-        self.b_run.clicked.connect(lambda: self.ctl.run())
+        self.b_run.clicked.connect(self._run_clicked)
         bl.addWidget(self.b_export)
         bl.addWidget(self.b_run)
         ll.addLayout(bl)
-        return w
+        ol.addWidget(foot)
+        return outer
 
     # ------------------------------------------------------------------ state
     def showEvent(self, e):
@@ -194,7 +232,7 @@ class VolumePage(QWidget):
     def activate(self):
         self.ctl.set_active(True)
 
-    def _sync_fields(self):
+    def _sync_fields(self, *_):
         st = self.ctl.settings.to_dict()
         for key, (f, scale) in self.fields.items():
             if not f.hasFocus():

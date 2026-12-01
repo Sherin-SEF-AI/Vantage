@@ -3,25 +3,25 @@ camera) against the plan. Per camera the outline of the vehicle in its frames (w
 against the simulated one, the image circle against the lens model, the pose correction that lays one onto the other
 (and the drive-log check's rotation against the lidar beside it), then the coverage of the rig as built against the
 plan's and a verdict; a new as-built variant from the confident corrections. The recording is read in a background
-job; editing the mapping or the thresholds checks again without reading it again."""
+job (ui.pagebase.PageBase: the shell, the run, the out-of-date badge); editing the mapping or the thresholds and
+running again checks without reading it again."""
 from __future__ import annotations
 
 import json
 import os
-import threading
-import traceback
 
 import numpy as np
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont, QImage, QPixmap
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                             QLabel, QProgressBar, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
+                             QLabel, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
                              QVBoxLayout, QWidget)
 
 from ...core import asbuilt as AB
 from ..asbuiltview import AsBuiltView
+from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono
-from ..widgets import fit_width, ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, hline, label
+from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, ToggleSwitch, button, label
 from .recording_ws import Tile
 
 JOB = 'asbuilt'
@@ -147,62 +147,43 @@ def verdict_color(v) -> QColor:
     return QColor(STATUS[VERDICT_TONE.get(v, 'warning')])
 
 
-class _Sig(QObject):
-    done = pyqtSignal(int, object)
-    failed = pyqtSignal(int, str)
-    progress = pyqtSignal(int, float, str)
+class AsBuiltPage(PageBase):
+    title = 'As-built check'
+    subtitle = 'the plan against the real rig'
+    blurb = ('Load a short drive recorded by the real rig: does each camera see the vehicle where the plan says it '
+             'does, how far is it off (the pose correction that lines the outlines up), and do the plan\'s coverage '
+             'figures still hold with the rig as built?')
+    # what _inputs_key (the page's key) reads: the checked variant, the library, the body and the rig parts, the
+    # ROI, the densities, the requirements and the drive-log check's settings, beside the check's own
+    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, S.VEHICLE, S.RIG, S.ROI, S.ANALYSIS, study('requirements'),
+               study('drivelog')}
+    study_id = 'asbuilt'
+    settings_key = 'asbuilt'
+    auto = False                            # reading a recording takes seconds to minutes: only from Run
+    job_kind = JOB
+    run_tip = 'Read the recording and check it against the plan'
+    export_tip = ('The check as JSON, the cameras as CSV, the coverage difference and each camera\'s overlay as '
+                  'PNG')
+    export_caption = 'Export the as-built check into'
+    exported_text = 'Exported the as-built check to {folder}'
+    stale_suffix = 'stale: the plan or the settings changed since'
+    side_min_width = 290
+    split_sizes = (340, 1026)
 
-
-class AsBuiltPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__()
-        self.ctx = ctx
-        self.result: AB.AsBuiltResult | None = None
+    def init_state(self):
         self._scan = None                  # the last scan: used again while the recording and frame settings stay
         self._info = None                  # (path, LogInfo or error text) of the open recording, for the mapping
-        self._for = None                   # inputs key of the result
-        self._gen = 0
-        self.busy = False
-        self.status_text = ''
-        self._dirty = True
-        self._syncing = False
-        self._shown = False
-        self.sig = _Sig()
-        self.sig.done.connect(self._done)
-        self.sig.failed.connect(self._failed)
-        self.sig.progress.connect(lambda g, f, t: self._progress(f, t) if g == self._gen else None)
-        self.setObjectName('base')
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(self._left())
-        split.addWidget(self._right())
-        split.setSizes([400, 1200])
-        lay.addWidget(split)
-        ctx.store.changed.connect(self._on_change)
-        ctx.store.project_replaced.connect(self._on_replaced)
-        THEME.changed.connect(self._retheme)
-        self._sync_fields()
-        self.refresh()
+        self._drawn = False                # the result the tables show (False: draw again whatever is held)
+        self.toggles, self.fields, self.tiles = {}, {}, {}
+        self.findings: list[StatusLine] = []
 
     # ------------------------------------------------------------------ left: the recording, the mapping, settings
-    def _left(self):
+    def build_side(self, lay):
         w = QWidget()
-        w.setObjectName('panel')
         ll = QVBoxLayout(w)
-        ll.setContentsMargins(8, 6, 8, 8)
+        ll.setContentsMargins(8, 0, 8, 6)
         ll.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(label('As-built check'))
-        top.addStretch(1)
-        top.addWidget(label('the plan against the real rig', muted=True, small=True))
-        ll.addLayout(top)
-        ll.addWidget(hline())
-        ll.addWidget(label('Load a short drive recorded by the real rig: does each camera see the vehicle where the plan '
-                           'says it does, how far is it off (the pose correction that lines the outlines up), and do '
-                           'the plan\'s coverage figures still hold with the rig as built?', muted=True, small=True,
-                           wrap=True))
+        lay.addWidget(w, 100)                   # the streams table takes the height the panel has to spare
         ll.addSpacing(4)
         ll.addWidget(label('Recording', bold=True))
         self.path_label = label('No recording open', mono_=True, small=True)
@@ -260,14 +241,12 @@ class AsBuiltPage(QWidget):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         self.topics.setMinimumHeight(ROW_H * 6)
         ll.addWidget(self.topics, 1)
-        self.toggles = {}
         for key, text, tip in TOGGLES:
             t = ToggleSwitch(text)
             t.setToolTip(tip)
             t.clicked.connect(lambda on, k=key, x=text: self._set(f'{x.lower()} {"on" if on else "off"}', **{k: on}))
             ll.addWidget(t)
             self.toggles[key] = t
-        self.fields = {}
         group = None
         g = None
         r = 0
@@ -294,35 +273,14 @@ class AsBuiltPage(QWidget):
             self.fields[key] = f
         ll.addSpacing(4)
         ll.addWidget(label(AB.ASSUMPTIONS, muted=True, small=True, wrap=True))
-        self.status = label('', muted=True, small=True, wrap=True)
-        ll.addWidget(self.status)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
-        self.bar.hide()
-        ll.addWidget(self.bar)
-        bl = QHBoxLayout()
+
+    def build_footer(self, row):
         b_def = button('Defaults', 'ghost', None, 'Back to the default thresholds (the recording and the mapping stay)')
         b_def.clicked.connect(self._defaults)
-        bl.addWidget(b_def)
-        bl.addStretch(1)
-        self.b_export = button('Export…', None, 'export', 'The check as JSON, the cameras as CSV, the coverage '
-                                                          'difference and each camera\'s overlay as PNG')
-        self.b_export.clicked.connect(lambda: self.export())
-        bl.addWidget(self.b_export)
-        self.b_run = button('Run', 'primary', None, 'Read the recording and check it against the plan')
-        self.b_run.clicked.connect(lambda: self.run())
-        bl.addWidget(self.b_run)
-        ll.addLayout(bl)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setWidget(w)
-        fit_width(sc)
-        sc.setMinimumWidth(340)
-        return sc
+        row.addWidget(b_def)
 
     # ------------------------------------------------------------------ right: tiles and the sections
-    def _right(self):
+    def build_main(self):
         w = QWidget()
         w.setObjectName('panel')
         rl = QVBoxLayout(w)
@@ -330,7 +288,6 @@ class AsBuiltPage(QWidget):
         rl.setSpacing(8)
         tiles = QHBoxLayout()
         tiles.setSpacing(8)
-        self.tiles = {}
         for key, caption, tip in (
                 ('verdict', 'The plan\'s coverage', 'Holds, holds with corrections (the rig is off but the coverage '
                                                     'figures stay within the tolerances), or does not hold'),
@@ -431,7 +388,6 @@ class AsBuiltPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setWidget(self.find_host)
         fl.addWidget(sc, 1)
-        self.findings: list[StatusLine] = []
         self.tabs.addTab(fw, 'Findings')
         rl.addWidget(self.tabs, 1)
         return w
@@ -446,11 +402,7 @@ class AsBuiltPage(QWidget):
         if new == self.settings.to_dict():
             self._sync_fields()                # a clamped value: show what is stored
             return False
-
-        def fn(p):
-            p.analysis.asbuilt = new
-        self.ctx.store.edit('analysis', fn, f'As-built check · {text}')
-        return True
+        return self.edit_settings(new, f'As-built check · {text}')
 
     def _set(self, text, **kw):
         st = self.settings
@@ -564,7 +516,7 @@ class AsBuiltPage(QWidget):
 
     def _sync_fields(self):
         st = self.settings
-        self._syncing = True
+        was, self._syncing = self._syncing, True
         try:
             for k, f in self.fields.items():
                 f.set_value(float(getattr(st, k)))
@@ -593,7 +545,13 @@ class AsBuiltPage(QWidget):
             self.b_reset.setEnabled(bool(st.path) and AB.norm_path(st.path) in st.mappings)
             self._fill_recent()
         finally:
-            self._syncing = False
+            self._syncing = was
+
+    def sync_settings(self):
+        self._sync_fields()
+        if self.isVisible():                    # the recording is opened for its streams only once the page shows
+            self._fill_topics()
+        self._sync_add()
 
     def _fill_topics(self):
         """The image streams of the open recording and the camera each is mapped to (a drop-down of the cameras)."""
@@ -663,153 +621,83 @@ class AsBuiltPage(QWidget):
                            'req': p.analysis.requirements, 'dl': p.analysis.drivelog},
                           sort_keys=True, default=str)
 
-    @property
-    def stale(self) -> bool:
-        return self.result is not None and self._for is not None and self._for != self._inputs_key()
+    def key(self):
+        return self._inputs_key()
 
-    def _on_change(self, *_):
-        if self.isVisible():
-            self._sync_fields()
+    def _shown(self):
+        self._fields_dirty = True               # the streams are listed only while the page shows: on every way in
+        super()._shown()
+
+    def _project_replaced(self, *_):
+        self._scan, self._info, self._drawn = None, None, False
+        super()._project_replaced(*_)
+
+    def _theme_changed(self, *_):
+        self._drawn = False
+        if not self._shut:
             self._fill_topics()
-            self.refresh()
-        else:
-            self._dirty = True
-
-    def _on_replaced(self, *_):
-        self._gen += 1                          # a run still going is for the old project
-        self.result, self._scan, self._info, self._for, self.busy = None, None, None, None, False
-        self.status_text = ''
-        self._shown = False
-        self._sync_fields()
-        self._fill_topics()
-        self.refresh()
-
-    def _retheme(self, *_):
-        self._shown = False
-        self._fill_topics()
-        self.refresh()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._dirty:
-            self.activate()
-
-    def activate(self):
-        self._dirty = False
-        self._sync_fields()
-        self._fill_topics()
-        self.refresh()
+        super()._theme_changed(*_)
 
     # ------------------------------------------------------------------ run
     def run(self, quiet=False) -> bool:
-        st = self.settings
-        if not st.path:
+        if not self.settings.path:
             self.ctx.msg('Open a recording first.', 4000)
             return False
-        win = self.ctx.window
-        if self.busy and win is not None and JOB in getattr(win, '_jobs', {}):
+        if self.busy:
+            self.ctx.msg('An as-built check is still running: cancel it first.', 4000)
             return False
-        p = self.ctx.store.project
-        project = p.snapshot()
-        eng = win._shared_engine() if win is not None and hasattr(win, '_shared_engine') else \
-            self.ctx.analysis.engine.share()
-        scan = self._scan if self._scan is not None and self._scan.key[0] == AB.norm_path(st.path) else None
-        self._gen += 1
-        gen = self._gen
-        key = (p, self._inputs_key(p))
-        self.busy = True
-        self.status_text = 'Reading the recording…' if scan is None else 'Checking…'
+        return super().run(quiet)
 
-        def work(progress, cancel):
-            return AB.run(project, eng, AB.settings_of(project), None, progress, cancel, st.path, scan)
-        if win is not None and hasattr(win, 'run_job'):
-            ok = win.run_job(JOB, 'As-built check', work, lambda out: self._done(gen, (key, out)),
-                             lambda m: self._failed(gen, m))
-            if not ok:
-                self.busy = False
-                self.status_text = ''
-                self.ctx.msg('An as-built check is still running: cancel it first.', 4000)
-            self.refresh()
-            return ok
+    def _scan_for(self, path):
+        """The last scan when it is of this recording (AB.run reads it again when its files or frames changed)."""
+        scan = self._scan
+        return scan if scan is not None and scan.key[0] == AB.norm_path(path) else None
 
-        def thread():
-            try:
-                out = work(lambda f, text='': self.sig.progress.emit(gen, f, text), lambda: gen != self._gen)
-                self.sig.done.emit(gen, (key, out))
-            except RuntimeError:                # the page closed while reading
-                pass
-            except Exception as e:              # noqa: BLE001
-                try:
-                    self.sig.failed.emit(gen, f'{type(e).__name__}: {e}\n{traceback.format_exc()}')
-                except RuntimeError:
-                    pass
-        threading.Thread(target=thread, daemon=True).start()
-        self.refresh()
-        return True
+    def running_text(self, snapshot):
+        return 'Reading the recording…' if self._scan_for(AB.settings_of(snapshot).path) is None else 'Checking…'
 
-    def cancel(self):
-        """Stop a run in progress (the job bar's Cancel does the same)."""
-        win = self.ctx.window
-        job = getattr(win, '_jobs', {}).get(JOB) if win is not None else None
-        if job is not None:
-            job['cancel'].set()
-        else:
-            self._gen += 1
-            self.busy = False
-            self.status_text = 'Cancelled'
-            self.refresh()
+    def compute(self, snapshot, engine, progress, cancel):
+        st = AB.settings_of(snapshot)
+        return AB.run(snapshot, engine, st, None, progress, cancel, st.path, self._scan_for(st.path))
 
-    def _progress(self, f, text):
-        self.bar.setValue(int(f * 1000))
-        if text:
+    def describe(self, res):
+        m = res.metrics
+        return (f'{AB.VERDICT_TEXT[res.verdict]} · {m["checked"]} of {m["cameras"]} cameras checked, '
+                f'{len(m["corrected"])} corrected · {res.recording["frames"]} frames of '
+                f'{res.recording["duration_s"]:.1f} s (motion from {res.recording["motion"]}) · '
+                f'{m["seconds"]:.1f} s')
+
+    def _progress(self, gen, frac, text=''):
+        super()._progress(gen, frac, text)
+        if text and gen == self._gen and not self._gone():
             self.status_text = f'{text[:1].upper()}{text[1:]}…'
             self.status.setText(self.status_text)
 
-    def _done(self, gen, out):
-        if gen != self._gen:
-            return
-        self.busy = False
-        key, res = out if out is not None else (None, None)
-        if res is None or key[0] is not self.ctx.store.project:
-            self.status_text = 'Cancelled' if res is None else ''
-            self.refresh()
-            return
-        self.result, self._scan, self._for = res, res.scan, key[1]
-        AB.remember(self.ctx.store.project, res)
-        m = res.metrics
-        self.status_text = (f'{AB.VERDICT_TEXT[res.verdict]} · {m["checked"]} of {m["cameras"]} cameras checked, '
-                            f'{len(m["corrected"])} corrected · {res.recording["frames"]} frames of '
-                            f'{res.recording["duration_s"]:.1f} s (motion from {res.recording["motion"]}) · '
-                            f'{m["seconds"]:.1f} s')
-        self._fill_topics()
-        self.refresh()
-        self.ctx.msg(f'As-built check: {self.status_text}', 5000)
-
-    def _failed(self, gen, msg):
-        if gen != self._gen:
-            return
-        self.busy = False
-        self.status_text = 'Failed: ' + msg.splitlines()[0]
-        self.refresh()
+    def _done(self, gen, key, variant, res):
+        live = gen == self._gen and not self._gone() and res is not None
+        if live:
+            self._scan = res.scan               # kept for the next run of this recording
+            AB.remember(self.ctx.store.project, res)
+        super()._done(gen, key, variant, res)
+        if live:
+            self._fill_topics()
+            self.ctx.msg(f'As-built check: {self.status_text}', 5000)
 
     # ------------------------------------------------------------------ show
-    def refresh(self):
+    def refresh_status(self):
+        super().refresh_status()
         st = self.settings
-        win = self.ctx.window
-        running = self.busy and (win is None or JOB in getattr(win, '_jobs', {JOB: 1}))
-        self.b_run.setEnabled(bool(st.path) and not running)
-        self.bar.setVisible(running and (win is None or not hasattr(win, 'run_job')))
-        res = self.result
-        self.b_export.setEnabled(res is not None)
-        if self._info is not None and isinstance(self._info[1], str) and res is None:
-            text = f'Cannot read the recording: {self._info[1]}'
-        else:
-            text = self.status_text or (EMPTY if not st.path else 'Ready: Run reads the recording and checks it.')
-        self.status.setText(text + (' · stale: the plan or the settings changed since' if self.stale else ''))
-        if res is self._shown:
+        self.b_run.setEnabled(bool(st.path) and not self.busy)
+        if self._info is not None and isinstance(self._info[1], str) and self.result is None:
+            self.status.setText(f'Cannot read the recording: {self._info[1]}')
+        elif not self.status_text:
+            self.status.setText(EMPTY if not st.path else 'Ready: Run reads the recording and checks it.')
+
+    def show_result(self, res):
+        if res is self._drawn:
             self._sync_add()
             return
-        self._shown = res
+        self._drawn = res
         self._fill_tiles(res)
         self._fill_cameras(res)
         self._fill_coverage(res)
@@ -1086,19 +974,10 @@ class AsBuiltPage(QWidget):
             from ...core.project import Variant
             pj.variants.append(Variant.from_dict(state))
             pj.active_uid = state['uid']
-        self.ctx.store.edit('variants', fn, f'As-built check · new variant {v.name}')
+        self.ctx.store.edit(S.VARIANTS, fn, f'As-built check · new variant {v.name}')
         self.ctx.msg(f'Added {v.name}: {v.note}', 6000)
         return v.uid
 
-    def export(self, folder=None):
-        res = self.result
-        if res is None:
-            return []
-        if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, 'Export the as-built check into')
-            if not folder:
-                return []
+    def write_export(self, res, folder):
         from ...core import provenance as PV          # where the JSON came from
-        paths = PV.stamp_paths(AB.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)
-        self.ctx.msg(f'Exported the as-built check to {folder}', 5000)
-        return paths
+        return PV.stamp_paths(AB.export(res, self.ctx.store.project, folder), self.ctx.store.project, folder)

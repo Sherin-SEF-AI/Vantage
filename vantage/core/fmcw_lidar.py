@@ -79,6 +79,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import math
 import os
 import struct
@@ -452,10 +453,27 @@ def scene_actors(scene: str) -> list:
     return out
 
 
+PATTERN_BANDS = 48                 # elevation bands a rosette's or raster's rays are grouped in (scan_dirs)
+
+
 def scan_dirs(sensor, model, max_rays: int) -> tuple[np.ndarray, np.ndarray, int, int]:
     """(D (n, 3) vehicle-frame unit rays, elevation (n,) deg, channels used, columns used): the scan, thinned to at
     most about max_rays rays with about the same angular step across and along the channels."""
     from . import sensors as S
+    # -- scan pattern (core.lidar_patterns, round 18): a rosette or raster lidar's own points of one frame, thinned
+    # evenly through their firing order. Their "channel" is an elevation band (the sun study takes a ray's
+    # neighbours from the rays of its band). None for the default rings: the grid below, as before
+    from . import lidar_patterns as LP
+    if LP.counter(model) is not None:
+        Dp, _ = LP.pattern_directions(model, 0.0, LP.pattern_of(model).integration_s)
+        if len(Dp) > max_rays:
+            Dp = Dp[np.linspace(0, len(Dp) - 1, int(max_rays)).round().astype(int)]
+        elp = np.degrees(np.arcsin(np.clip(Dp[:, 2], -1.0, 1.0)))
+        lo, hi = model.v_fov()
+        band = max((hi - lo) / PATTERN_BANDS, 0.1)
+        elq = (np.floor(elp / band) + 0.5) * band
+        return Dp @ S.rotation(sensor).T, elq, len(np.unique(elq)), len(Dp)
+    # -- end scan pattern
     E = model.elevations()
     C = len(E)
     half = model.az_half()
@@ -514,8 +532,10 @@ def cast_scene(project, sensor, model, actors, walls_m=0.0, engine=None, vg=None
                 blocked = int(body.sum())
                 t[body] = np.inf
                 hit[body] = HIT_NONE
-        except Exception:                                        # noqa: BLE001 — no body: the scene alone
-            pass
+        except Exception:                                        # noqa: BLE001 — the scene alone
+            # (a project without a body never gets here: vg is None above. This is a failure of the lookup.)
+            logging.getLogger(__name__).warning('FMCW lidar: the body could not be traced; no ray is counted as '
+                                                'blocked by the vehicle', exc_info=True)
     lim = float(model.range_m)
     ok = (hit != HIT_NONE) & (t >= model.range_min_m) & (t <= lim)
     return pos + D[ok] * t[ok, None], hit[ok], D[ok], n, blocked
@@ -1150,6 +1170,13 @@ def blinded_points_per_frame(sensor, model, s, half_rad) -> int:
     reach = math.degrees(SUN_HALF_RAD + half_rad)
     if model.az_half() < 180.0 and abs(az_s) > model.az_half() + reach:
         return 0
+    # -- scan pattern (round 18): a rosette or raster lidar's long-run points inside the disc (its density towards
+    # the sun × the disc's solid angle); None for the default rings, counted on the datasheet grid below
+    from .lidar_patterns import counter as _pattern_counter
+    pattern = _pattern_counter(model)
+    if pattern is not None:
+        return int(round(float(pattern.per_steradian(az_s, el_s)) * math.pi * math.radians(reach) ** 2))
+    # -- end scan pattern
     n = 0
     for e in model.elevations():
         de = abs(e - el_s)
@@ -1437,7 +1464,7 @@ def settings_of(project) -> FmcwSettings:
 def cache_key(project, settings=None, variant=None) -> str:
     """sha256 of everything the result depends on: the settings, the visible lidars (pose, model figures), the
     obstacles, the body and the rig."""
-    import hashlib
+    from .cache import digest
     from .experiments import _mesh_key
     from .rig import rig_key
     st = settings or settings_of(project)
@@ -1453,7 +1480,7 @@ def cache_key(project, settings=None, variant=None) -> str:
            'obstacles': [[o.x, o.y, o.radius, o.height] for o in getattr(project, 'obstacles', ()) or ()],
            'mesh': _mesh_key(getattr(project.vehicle, 'mesh', None)),
            'rig': rig_key([r for r in getattr(project, 'rig', ()) if r.visible])}
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode('utf-8')).hexdigest()
+    return digest(doc)
 
 
 # ======================================================================= the study

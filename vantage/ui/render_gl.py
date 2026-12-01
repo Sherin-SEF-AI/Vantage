@@ -537,9 +537,11 @@ varying vec3 vPos;
 varying vec3 vNrm;
 varying vec4 vCol;
 uniform float uSmooth;
-uniform float uLit;          // 1: lit like the body (linear, shadows, sky occlusion); 0: the plain see-through shading
+uniform float uLit;          // 1: lit like the body (linear, shadows, sky occlusion); 0: the plain see-through shading;
+                             // 2: not shaded at all (TriDraw.plain: the colour is data, as on the ground textures)
 ''' + _COLOR + _COMMON + '''
 void main() {
+    if (uLit > 1.5) { gl_FragColor = vCol; return; }
     vec3 N = uSmooth > 0.5 ? normalize(vNrm) : normalize(cross(dFdx(vPos), dFdy(vPos)));
     vec3 V = view_dir(vPos);
     if (dot(N, V) < 0.0) N = -N;
@@ -636,7 +638,8 @@ attribute vec4 aCol;
 uniform mat4 uVP;
 uniform float uSize;
 varying vec4 vCol;
-void main() { vCol = aCol; gl_Position = uVP * vec4(aPos, 1.0); gl_PointSize = uSize; }
+// the sprite is one pixel larger than the disc: room for the soft rim outside it
+void main() { vCol = aCol; gl_Position = uVP * vec4(aPos, 1.0); gl_PointSize = uSize + 1.0; }
 '''
 
 POINT_FS = '''
@@ -644,9 +647,12 @@ POINT_FS = '''
 varying vec4 vCol;
 uniform float uSize;
 void main() {
-    float r = length(gl_PointCoord * 2.0 - 1.0);
-    float px = 2.0 / max(uSize, 1.0);                  // one pixel in disc radii
-    float a = 1.0 - smoothstep(1.0 - px, 1.0 + px * 0.5, r);
+    float s = max(uSize, 1.0);
+    float r = length(gl_PointCoord * 2.0 - 1.0) * (s + 1.0) / s;      // in disc radii
+    float px = 2.0 / s;                                // one pixel in disc radii
+    // the rim fades over one pixel centred on the disc's edge, so the disc keeps its size and its full colour inside:
+    // fading over the pixel inside the edge left a 2.5 px lidar point a faint dot of about one pixel
+    float a = 1.0 - smoothstep(1.0 - px * 0.5, 1.0 + px * 0.5, r);
     if (a <= 0.003) discard;
     gl_FragColor = vec4(vCol.rgb, vCol.a * a);
 }
@@ -1619,7 +1625,7 @@ class GLRenderer:
         GL.glUseProgram(p['id'])
         self._set(p, 'uVP', VP)
         translucent = _translucent(td)
-        self._set(p, 'uLit', 0.0 if translucent else 1.0)
+        self._set(p, 'uLit', 2.0 if getattr(td, 'plain', False) else 0.0 if translucent else 1.0)
         self._common(p, f)
         c = np.ascontiguousarray(np.repeat(np.asarray(td.colors, np.float32), 3, axis=0))
         nrm = getattr(td, 'normals', None)
@@ -1943,7 +1949,7 @@ class GLRenderer:
                 GL.glDeleteTextures([rt[2]])
             for p in self.prog.values():
                 GL.glDeleteProgram(p['id'])
-        except Exception:
+        except Exception:               # noqa: BLE001 — freeing GL objects while the context goes: best effort
             pass
         self.prog = {}
         self._mesh = self._bowl = self._ground_tex = self._cube = self._shadow = self._ao = self._sky = None

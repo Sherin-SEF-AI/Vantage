@@ -209,6 +209,7 @@ def _simulate(r50, slope, ranges, n, seed=0):
     return r, rng.random(len(r)) < p
 
 
+@pytest.mark.slow
 def test_logistic_fit_recovers_a_known_r50_and_r90():
     from vantage.core import foundation_range as FR
     ranges = np.geomspace(5, 120, 14)
@@ -244,6 +245,7 @@ def test_logistic_fit_recovers_a_known_r50_and_r90():
     assert f['x'][0] == pytest.approx(30, rel=0.12)
 
 
+@pytest.mark.slow
 def test_cluster_bootstrap_widens_for_repeated_frames():
     """The same objects seen in ten frames each are not ten times the information: resampling the objects gives a
     wider interval than treating every frame as its own trial."""
@@ -440,6 +442,7 @@ class GTDetector:
                 'labels': np.r_[g['scls'][keep], 0].astype(int)}
 
 
+@pytest.mark.slow
 def test_the_fake_carla_puts_them_there(sweep):
     from vantage.core import detection_eval as DE
     p, st, drives, plan, calls = sweep
@@ -473,6 +476,7 @@ def test_the_fake_carla_puts_them_there(sweep):
     assert again == []
 
 
+@pytest.mark.slow
 def test_study_on_the_sweep_with_detectors_that_know_the_truth(sweep):
     from vantage.core import foundation_range as FR
     p, st, drives, plan, calls = sweep
@@ -514,6 +518,7 @@ def test_study_on_the_sweep_with_detectors_that_know_the_truth(sweep):
     assert FR.to_csv(res).splitlines()[0].split(',')[:3] == ['model', 'mode', 'camera']
 
 
+@pytest.mark.slow
 def test_study_on_a_recording_and_the_perception_records(sweep, tmp_path):
     """source 'recordings' on a fake-carla drive: every labelled object of a class is a trial; the height detector's
     H50 is its threshold; records are per detector and image kind, rig-level (an object once), in the grid's
@@ -591,6 +596,7 @@ def test_old_drives_read_as_manual_exposure(tmp_path):
     assert 'unknown' in FR.exposure_note([None])
 
 
+@pytest.mark.slow
 def test_cancel_returns_none(sweep):
     from vantage.core import foundation_range as FR
     p, st, drives, plan, calls = sweep
@@ -617,6 +623,8 @@ def _open(win, name, cls):
     return win._page_widgets[name]
 
 
+@pytest.mark.slow
+@pytest.mark.gui
 def test_page_manages_models_edits_classes_runs_and_exports(app, win, tmp_path, monkeypatch, sweep):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

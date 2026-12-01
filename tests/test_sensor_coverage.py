@@ -388,6 +388,7 @@ def _type_into_cell(app, table, row, col, text):
     pump(app, 0.1)
 
 
+@pytest.mark.gui
 def test_page_runs_edits_undoes_and_stops_when_left(app, win, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -454,6 +455,7 @@ def test_page_runs_edits_undoes_and_stops_when_left(app, win, tmp_path):
     assert ctl.stale and ctl.result is shown
 
 
+@pytest.mark.gui
 def test_page_without_sensors_says_how_to_add_one(app, win):
     from vantage.ui.coverageview import EMPTY
     assert not win.store.variant.sensors
