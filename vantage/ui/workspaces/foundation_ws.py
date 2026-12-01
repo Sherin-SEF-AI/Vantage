@@ -93,11 +93,11 @@ def _table(cols, stretch=None, editable=False):
     t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     hh = t.horizontalHeader()
+    # every column to its contents, the last one taking the room left (stretch is kept for the callers): a stretched
+    # column was squeezed to "…" when the others needed the narrow side panel's width (the models' names went)
     for c in range(len(cols)):
-        hh.setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch if c == stretch else
-                                QHeaderView.ResizeMode.ResizeToContents)
-    if stretch is None:
-        hh.setStretchLastSection(True)
+        hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+    hh.setStretchLastSection(True)
     return t
 
 

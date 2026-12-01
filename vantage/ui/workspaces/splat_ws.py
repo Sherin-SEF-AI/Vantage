@@ -463,7 +463,8 @@ class SplatPage(QWidget):
         b.clicked.connect(lambda: self._rd_pick_paired())
         row.addWidget(b)
         row.addWidget(self.rd_paired_label, 1)
-        self.b_rd_run = button('Calibrate & report', 'primary', 'play', 'Calibrate the confidence and report what '
+        # ('&&': a plain '&' on the button, not a shortcut letter that shows as an underlined space)
+        self.b_rd_run = button('Calibrate && report', 'primary', 'play', 'Calibrate the confidence and report what '
                                                                        'of the drive the proposed rig can reuse (a '
                                                                        'background job)')
         self.b_rd_run.clicked.connect(lambda: self.redrive())

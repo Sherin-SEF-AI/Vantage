@@ -126,6 +126,10 @@ def _check_campaign(project, s, errors, warnings, notes, est):
         (warnings if 'only the first' in m else errors).append(m)
     if not any(d['role'] == 'drive' for d in pl.drives):
         errors.append('The campaign has nothing to drive as designed.')
+    for uid in dict.fromkeys(d['variant_uid'] for d in pl.drives):     # as a CARLA drive's check: a rig to drive
+        var = project.variant_by_uid(uid)
+        if var is not None and not any(k in ('camera', 'lidar', 'radar') for k in SC.sensor_kinds(var).values()):
+            errors.append(f'Nothing to simulate: {var.name} has no visible camera, lidar or radar.')
     if 'detection' in st.evaluators:
         model = DE.DetectionSettings.from_dict(dict(DE.settings_of(project).to_dict(), **(st.detection or {}))).model
         ds = DT.status(model)

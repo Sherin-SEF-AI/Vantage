@@ -223,7 +223,7 @@ def clean_device(d, i=0) -> dict | None:
     {figure: value given by the user}}; None when it is not usable."""
     if not isinstance(d, dict):
         return None
-    prod = d.get('product') if d.get('product') in PRODUCTS else None
+    prod = d.get('product') if isinstance(d.get('product'), str) and d['product'] in PRODUCTS else None
     kind = d.get('kind') if d.get('kind') in KINDS else (PRODUCTS[prod]['kind'] if prod else None)
     if kind is None:
         return None
@@ -300,9 +300,9 @@ class CleaningSettings:
             ids.add(dv['id'])
             devs.append(dv)
         s.devices = devs
-        if d.get('pump') in PUMPS:
+        if isinstance(d.get('pump'), str) and d['pump'] in PUMPS:     # a list or dict would not hash
             s.pump = d['pump']
-        if d.get('dirt') in DIRT:
+        if isinstance(d.get('dirt'), str) and d['dirt'] in DIRT:
             s.dirt = d['dirt']
         if d.get('regime') in REGIMES:
             s.regime = d['regime']
@@ -671,14 +671,12 @@ def _project_for(project, variant):
 def dirt_scores(project, engine=None) -> dict:
     """{camera or lidar uid: core.exposure's dirt and spray score} of the visible ones (0 when exposure fails)."""
     from . import exposure as EXP
-    try:
-        ex = EXP.run(project, engine)
+    try:                    # the dirt alone: the whole exposure study (the sun's campaign) took 0.4-10 s for these
+        return EXP.dirt_scores(project, engine)
     except Exception:                                            # noqa: BLE001 — every score is then 0
         logging.getLogger(__name__).warning('cleaning: the sun and dirt exposure failed; every dirt score is 0',
                                             exc_info=True)
         return {}
-    return {it.uid: float(it.dirt.get('score', 0.0)) for it in (ex.items if ex else []) if it.kind in
-            ('camera', 'lidar')}
 
 
 def _reservoir(project, st):
@@ -1056,11 +1054,15 @@ _CACHE = ResultCache(8, 'cleaning')
 def cache_key(project, settings: CleaningSettings | None = None, variant=None) -> str:
     st = settings or settings_of(project)
     v = variant or project.variant
+    from .cache import design_doc
     doc = {'schema': SCHEMA, 'st': st.to_dict(), 'v': v.to_dict(),
            'mods': [project.module_for(c).to_dict() for c in v.cameras],
            'sens': [project.sensor_model_for(s).to_dict() for s in v.sensors], 'ecu': project.ecu.__dict__,
            'exposure': getattr(project.analysis, 'exposure', None), 'harness': getattr(project.analysis, 'harness',
-                                                                                         None)}
+                                                                                         None),
+           # the dirt scores (core.exposure) read the body, the rig parts and the housings, and the findings the
+           # wipers (core.materials): without them a new body or a mast kept the old result as current
+           'design': design_doc(project, v), 'materials': getattr(project.analysis, 'materials', None)}
     return digest(doc)
 
 

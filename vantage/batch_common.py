@@ -70,14 +70,30 @@ def _r(v, dp=3):
 
 
 def load_project(args):
+    """The project a batch run works on. A file that cannot be read, or a template that does not exist, ends the run
+    with a SystemExit that says so (exit 1, as a wrong --variant), never a traceback."""
+    import zipfile
     from .core import samples
     from .core.project import Project
     if args.sample:
         return samples.tigor_sample_project()
     if args.template:
-        return samples.template_project(args.template)
+        try:
+            return samples.template_project(args.template)
+        except (KeyError, ValueError) as e:
+            from .core import vehicles as VH
+            names = sorted(VH.ALIASES) + ['tigor'] + sorted(VH.by_id())
+            raise SystemExit(f'No template {args.template!r} ({e}). Templates: {", ".join(names)}; or ref:<rig> for '
+                             'a published AV rig.') from None
     if args.path and (args.path.lower().endswith('.vantage') or os.path.isdir(args.path)):
-        return Project.load(args.path)              # a .vantage file or a project folder (core.project_dir)
+        try:
+            return Project.load(args.path)          # a .vantage file or a project folder (core.project_dir)
+        except FileNotFoundError:
+            raise SystemExit(f'Cannot open {args.path}: no such file.') from None
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+            why = 'not a Vantage project (not a zip file)' if isinstance(e, zipfile.BadZipFile) else \
+                (getattr(e, 'strerror', None) or str(e))
+            raise SystemExit(f'Cannot open {args.path}: {why}') from None
     if args.path:
         raise SystemExit('Batch mode needs a .vantage project or a project folder (import vehicle models in the app).')
     raise SystemExit('Give a .vantage project, --sample or --template.')

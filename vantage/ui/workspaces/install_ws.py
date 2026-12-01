@@ -212,9 +212,15 @@ class CaptureTile(QWidget):
                 info += ' · ' + ls.error
             elif ls is not None and self.uid not in self.page.images:
                 info += ' · live'
-        p.drawText(QRectF(60, 0, self.width() - 150, 22), Qt.AlignmentFlag.AlignVCenter, info)
-        if r is not None and r.status != 'none':
-            txt = {'good': 'OK', 'warning': 'Adjust', 'serious': 'Re-mount'}.get(r.status, r.status)
+        badge = r is not None and r.status != 'none'
+        txt = {'good': 'OK', 'warning': 'Adjust', 'serious': 'Re-mount'}.get(r.status, r.status) if badge else ''
+        # the source line takes what the badge leaves, cut with an ellipsis (a narrow tile showed "Synthet" and a
+        # stream's error was cut off without a sign)
+        free = self.width() - 60 - ((p.fontMetrics().horizontalAdvance(txt) + 26) if badge else 8)
+        if free > 12:
+            p.drawText(QRectF(60, 0, free, 22), Qt.AlignmentFlag.AlignVCenter,
+                       p.fontMetrics().elidedText(info, Qt.TextElideMode.ElideRight, int(free)))
+        if badge:
             fm = p.fontMetrics()
             w = fm.horizontalAdvance(txt) + 14
             box = QRectF(self.width() - w - 6, 4, w, 15)
@@ -996,7 +1002,10 @@ class InstallPage(QWidget):
             return
         ls = self.live.get(uid)
         if ls is None:
-            ls = cap.LiveSource(self.sources[uid]['spec'])
+            cam = self.ctx.store.cam(uid)
+            m = self.ctx.store.project.module_for(cam) if cam is not None else None
+            # a V4L2 device is asked for the camera's frame size (capture._open), not OpenCV's 640 × 480
+            ls = cap.LiveSource(self.sources[uid]['spec'], size=(m.width_px, m.height_px) if m is not None else None)
             self.live[uid] = ls
         ls.start()
         if not self.live_timer.isActive():

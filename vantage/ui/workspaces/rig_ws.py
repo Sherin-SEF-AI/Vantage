@@ -1,7 +1,9 @@
 """Calibrate ▸ Live rig: every camera's stream at once, with its health (frame rate, drops, exposure, sharpness, sync)
 and a check that each camera still looks where the plan says it does; and the calibration coach (ui.live_calib_coach,
 core.calib_coach): while a board is held in front of one camera, how firmly the views so far pin its lens (or its
-lidar), where to hold the board next (a ghost board over the live image) and when to stop.
+lidar), where to hold the board next (a ghost board over the live image) and when to stop; and the streams stitched
+live into the 360 panorama, a view of the 3D bowl or the bird's-eye view (ui.stitchview), to see that the seams line
+up.
 
 A live tool, not a study: it is not a ui.pagebase.PageBase. It takes from the page base what fits: its one worker
 (a camera's planned view and its alignment with the newest frame) is a quiet job of the window's job manager, and
@@ -26,10 +28,12 @@ from ..pagebase import Section as S, scrolling
 from ..theme import THEME, STATUS, mono, sans
 from ..widgets import label, button, tool_button, Chip, SegmentedControl
 from ..live_calib_coach import CoachPanel
+from .. import stitchview_sources as SRC
+from ..stitchview import StitchViewWidget
 from .install_ws import to_qimage
 
 KINDS = [('none', 'Not set'), ('synthetic', 'Synthetic'), ('stream', 'Stream')]
-MODES = [('health', 'Health'), ('coach', 'Calibration coach')]
+MODES = [('health', 'Health'), ('coach', 'Calibration coach'), ('stitched', 'Stitched')]
 DOT = {'ok': STATUS['good'], 'warning': STATUS['warning'], 'fault': STATUS['critical']}
 VIDEO_FILTER = 'Video (*.mp4 *.mkv *.avi *.mov *.webm *.h264 *.h265 *.mjpeg);;All files (*)'
 
@@ -37,6 +41,22 @@ VIDEO_FILTER = 'Video (*.mp4 *.mkv *.avi *.mov *.webm *.h264 *.h265 *.mjpeg);;Al
 def _kind(spec):
     k = rh.describe(spec)
     return 'none' if not k else 'synthetic' if k == 'synthetic' else 'stream'
+
+
+def _last_rites(held):
+    """The page's destroyed slot: every stream reader told to stop and the coach's worker pool shut down. It used to
+    be the coach panel's own shutdown, a method of a child widget already deleted when the page announces it."""
+    def end(*_):
+        m = held.get('monitor')
+        if m is not None:
+            m.stop(wait=False)
+        pool = held.get('pool')
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        worker = held.get('stitch')                 # the stitched view's worker thread (it holds no widget)
+        if worker is not None:
+            worker.stop()
+    return end
 
 
 # ---------------------------------------------------------------------- tiles
@@ -55,6 +75,7 @@ class RigTile(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._pix = None
         self._pix_key = None
+        self._pix_img = None              # the preview the pixmap was made from: held, so its id is not reused
 
     def _fit(self, w, h):
         top, bot = self.HEAD, self.FOOT
@@ -105,12 +126,15 @@ class RigTile(QWidget):
         else:
             h, w = img.shape[:2]
             rect = self._fit(w, h)
+            # a new preview is a new array; the one the pixmap shows is held, so a new one can never reuse its id
+            # (that froze a tile on an old frame whenever the allocator handed the same address back)
             key = (id(img), int(rect.width()), int(rect.height()))
-            if self._pix_key != key:
+            if self._pix_key != key or self._pix_img is not img:
                 self._pix = QPixmap.fromImage(to_qimage(img)).scaled(
                     int(rect.width()), int(rect.height()), Qt.AspectRatioMode.IgnoreAspectRatio,
                     Qt.TransformationMode.SmoothTransformation)
                 self._pix_key = key
+                self._pix_img = img
             p.drawPixmap(rect.topLeft(), self._pix)
             self._overlay(p, cam, rect)
         self._footer(p, st)
@@ -227,7 +251,11 @@ class RigPage(QWidget):
         ctx.store.changed.connect(self._on_store_changed)
         ctx.store.project_replaced.connect(self._on_project_replaced)
         self._rebuild()
-        self.destroyed.connect(self.coach.shutdown)
+        self._sync_buttons()
+        # the destroyed slot holds the readers and the coach's worker pool, never the page or its widgets (gone by the
+        # time destroyed is announced), as mainwindow._teardown_of and sim_live._last_rites do
+        self._held = {'monitor': self.monitor, 'pool': self.coach.pool, 'stitch': self.stitch.worker}
+        self.destroyed.connect(_last_rites(self._held))
 
     def sizeHint(self):
         # a modest hint, as ui.pagebase: the window's layout must not follow the widest hidden page
@@ -248,7 +276,8 @@ class RigPage(QWidget):
         self.mode_seg = SegmentedControl(MODES, 'health')
         self.mode_seg.changed.connect(self.set_mode)
         self.mode_seg.setToolTip('Health: every stream\'s statistics. Calibration coach: guide a board held in front '
-                                 'of one camera until its calibration is pinned')
+                                 'of one camera until its calibration is pinned. Stitched: the streams stitched into '
+                                 'the 360 panorama, a bowl view or the bird\'s-eye view')
         ll.addWidget(self.mode_seg)
         ll.addSpacing(4)
         ll.addWidget(label('Streams', bold=True))
@@ -286,6 +315,18 @@ class RigPage(QWidget):
         self.coach = CoachPanel(self)
         self.coach.setVisible(False)
         ll.addWidget(self.coach)
+        self.stitch_box = QWidget()
+        sl_ = QVBoxLayout(self.stitch_box)
+        sl_.setContentsMargins(0, 0, 0, 0)
+        sl_.setSpacing(4)
+        sl_.addWidget(label('Stitched', bold=True))
+        sl_.addWidget(label('The streams\' previews stitched with the live stitcher\'s tables, as the car would: '
+                            'check that the seams line up after a calibration. At most 10 frames a second, fewer when '
+                            'a stitch takes longer; a stream that drops or stalls is greyed and named. The tables are '
+                            'built again when the design or a calibration changes.', muted=True, small=True,
+                            wrap=True))
+        self.stitch_box.setVisible(False)
+        ll.addWidget(self.stitch_box)
         ll.addStretch(1)
         # the status and the buttons stay in view under the scrolling settings (as on a ui.pagebase page)
         foot = QWidget()
@@ -342,7 +383,15 @@ class RigPage(QWidget):
         self.tile_grid.setContentsMargins(0, 0, 0, 0)
         self.tile_grid.setSpacing(6)
         cl.addWidget(self.tile_host, 1)
+        # the Stitched mode: the frames the tiles show, stitched on the view's own worker (ui.stitchview)
+        self.stitch = StitchViewWidget(self.ctx, sources=[SRC.LIVE_SOURCE], live_frames=self._stitch_frames)
+        self.stitch.setVisible(False)
+        cl.addWidget(self.stitch, 1)
         return w
+
+    def _stitch_frames(self):
+        """({uid: preview}, [stalled tags]) of the streams the page reads, for the stitched view."""
+        return SRC.monitor_frames(self.monitor, self._cams())
 
     def _save_clicked(self, *_):
         self.save_frames()
@@ -393,11 +442,13 @@ class RigPage(QWidget):
         self._resume = False
         self.coach.remove_technician()
         self.monitor = rh.RigMonitor()
+        self._held['monitor'] = self.monitor
         self.snap = None
         self.views, self.view_fail = {}, {}
         self._drift_gen += 1              # a view still being worked out is of the old project (its job is dropped)
         self._drift_busy = False
         self._rebuild()
+        self._sync_buttons()
         self.coach.sync_fields()
         if self.mode == 'coach':
             self.coach.rebuild()
@@ -580,6 +631,7 @@ class RigPage(QWidget):
 
     def start(self):
         cams = self._cams()
+        SRC.release_live_feed(self.ctx)       # another page's stitched live view: its devices are this page's now
         self.monitor.configure(self.ctx.store.project, cams, self._engine, planned=self._planned())
         if not self.monitor.streams:
             self.ctx.msg('No camera has a stream yet: set one per camera (Synthetic, a URL, a device or a video file)',
@@ -644,9 +696,10 @@ class RigPage(QWidget):
         self.snap = self.monitor.snapshot()
         self._repaint()
         self._summary()
+        self._sync_buttons()
         if self.mode == 'coach':
             self.coach.tick()
-        else:
+        elif self.mode == 'health':           # (the stitched view pulls its frames itself)
             self._drift_step()
 
     def _repaint(self):
@@ -658,6 +711,12 @@ class RigPage(QWidget):
         self.b_start.setText('Stop' if on else 'Start')
         from .. import icons
         self.b_start.setIcon(icons.icon('stop' if on else 'play', 12))
+        # Save frames and Check installation need a frame: off until a stream has delivered one (they stay on after
+        # Stop, for the last frames)
+        have = any(getattr(s.source, 'frames', 0) for s in self.monitor.streams.values())
+        for b in (self.b_save, self.b_check):
+            if b.isEnabled() != have:
+                b.setEnabled(have)
 
     def _summary(self):
         cams = self._cams()
@@ -786,19 +845,23 @@ class RigPage(QWidget):
 
     # ------------------------------------------------------------------ calibration coach
     def set_mode(self, mode):
-        """'health' (every stream) or 'coach' (the calibration coach on one camera)."""
+        """'health' (every stream), 'coach' (the calibration coach on one camera) or 'stitched' (the streams stitched
+        into one view)."""
         if mode not in dict(MODES) or mode == self.mode:
             self.mode_seg.set_value(self.mode)
             return
         self.mode = mode
         self.mode_seg.set_value(mode)
-        coach = mode == 'coach'
-        self.health_box.setVisible(not coach)
+        coach, stitched = mode == 'coach', mode == 'stitched'
+        self.health_box.setVisible(mode == 'health')
         self.coach.setVisible(coach)
+        self.stitch_box.setVisible(stitched)
         if coach:
             self.coach.activate()
         else:
             self.coach.deactivate()
+        self.tile_host.setVisible(not stitched)
+        self.stitch.setVisible(stitched)
         self._layout_tiles()
         self._repaint()
 
@@ -885,6 +948,10 @@ class RigPage(QWidget):
         return True
 
     # ------------------------------------------------------------------ visibility
+    def shutdown(self):
+        """The window is going: the stitched view's timers, worker and jobs stop (the readers stop on destroyed)."""
+        self.stitch.shutdown()
+
     def activate(self):
         self._drift_step()
 

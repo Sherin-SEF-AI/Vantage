@@ -205,9 +205,11 @@ def run_session(project, seconds: float, python: str, out_dir: str, settings=Non
                        scope=scope,
                        extra_path=extra_path)
     log = open(os.path.join(out_dir, 'live.log'), 'w', encoding='utf-8')
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL, text=True,
-                            cwd=out_dir)
-    log.close()
+    try:
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL,
+                                text=True, cwd=out_dir)
+    finally:
+        log.close()                                     # (also when the launch itself fails)
     client, mon, injected = None, None, []
     try:
         ev = LV.parse_event(proc.stdout.readline() or '{}')

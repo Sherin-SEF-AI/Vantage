@@ -18,11 +18,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 STATE_COLOUR = {'ok': '#199e70', 'warning': '#c98500', 'fault': '#d0433a', 'starting': '#888', 'off': '#888'}
 
 
+def _label(v) -> str:
+    """A Prometheus label value: backslash, double quote and newline escaped (a rig named with a quote would
+    otherwise break the whole exposition)."""
+    return str(v).replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+
+
 def metrics(st: dict) -> str:
     out = ['# HELP vantage_edge_fps Measured frame rate per camera', '# TYPE vantage_edge_fps gauge']
     lines = {'fps': [], 'dropped_share': [], 'age_s': [], 'frozen_frames': [], 'mean': [], 'knock': [], 'ok': []}
     for tag, c in (st.get('cameras') or {}).items():
-        lab = f'{{rig="{st.get("rig", "")}",camera="{tag}"}}'
+        lab = f'{{rig="{_label(st.get("rig", ""))}",camera="{_label(tag)}"}}'
         for k in ('fps', 'dropped_share', 'age_s', 'frozen_frames', 'mean'):
             v = c.get(k)
             if isinstance(v, (int, float)) and v is not None:

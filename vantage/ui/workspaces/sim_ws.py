@@ -159,6 +159,16 @@ def parse_fault(tag: str, kind: str, text: str) -> dict:
     return good[0]
 
 
+def first_line(msg) -> str:
+    """A job's error as the page shows it: its first line, without the class name of the errors that carry a message
+    written for the user (ValueError, RuntimeError: 'Nothing to simulate: …', not 'ValueError: Nothing …')."""
+    first = msg.splitlines()[0] if msg else 'unknown error'
+    for k in ('ValueError: ', 'RuntimeError: '):
+        if first.startswith(k) and len(first) > len(k):
+            return first[len(k):]
+    return first
+
+
 def short_path(path, n=60) -> str:
     home = os.path.expanduser('~')
     if path == home or path.startswith(home + os.sep):
@@ -1004,7 +1014,7 @@ class SimPage(QWidget):
         try:
             with open(path, encoding='utf-8') as fh:
                 items = json.load(fh)
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:     # (RecursionError: JSON nested past the stack)
             self.ctx.msg(f'{short_path(path)} does not read: {e}', 6000)
             return False
         actors, bad = CB.clean_actors(items)
@@ -1170,7 +1180,7 @@ class SimPage(QWidget):
             page._plan_done(gen, rig)
 
         def failed(msg):
-            page._plan_failed(gen, msg.splitlines()[0] if msg else 'unknown error')
+            page._plan_failed(gen, first_line(msg))
         if self._plan_job is not None:
             self.jobs.forget(self._plan_job)                # an older plan: its answer is not wanted any more
         # bound: the plan is of the project open now
@@ -1746,7 +1756,7 @@ class SimPage(QWidget):
         mine = self._mine(run)
         self.busy, self._run, self._orphan = False, None, False
         self.bar.setValue(0)
-        first = msg.splitlines()[0] if msg else 'unknown error'
+        first = first_line(msg)
         self.g_status.setText(('Failed: ' if mine else
                                'The drive started for the project that was open before failed: ') + first)
         self._update_buttons()

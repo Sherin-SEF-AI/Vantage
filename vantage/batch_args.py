@@ -72,6 +72,17 @@ def _given(v) -> bool:
     return v is not None and v is not False and v != []          # (0 is given: --carla-walkers 0)
 
 
+def _numbers(args):
+    """A number option given as nan or inf (argparse's float() takes both) is a mistake: said, not run with it, as is
+    a negative count of Monte Carlo trials."""
+    import math
+    for k, v in sorted(vars(args).items()):
+        if isinstance(v, float) and not math.isfinite(v):
+            raise SystemExit(f'--{k.replace("_", "-")} needs a finite number, not {v}.')
+    if isinstance(getattr(args, 'verify', 0), int) and getattr(args, 'verify', 0) < 0:
+        raise SystemExit(f'--verify needs a number of trials, 1 or more, not {args.verify}.')
+
+
 def _modifiers(args):
     """A modifier given without the option it modifies is a mistake: said, not ignored."""
     for mods, mains in _GOES_WITH.items():
@@ -81,7 +92,15 @@ def _modifiers(args):
                              + ' or '.join('--' + m.replace('_', '-') for m in mains) + '.')
 
 
+MODES_EPILOG = ('Other modes, each with its own --help: --mcp (Claude over MCP, the server on stdin and stdout), '
+                '--coach-server (the calibration coach for a phone beside the car), --lab-server (the team\'s lab '
+                'server), --edge (the in-car watchdog), and vantage diff A B, vantage convert SRC DST and vantage '
+                'merge-file (project folders). docs/command-line.md lists every option with its exit codes.')
+
+
 def add_arguments(ap):
+    if ap.epilog is None:               # the app's --help: the modes app.main dispatches before this parser runs
+        ap.epilog = MODES_EPILOG
     g = ap.add_argument_group('batch mode (no window)')
     g.add_argument('--analyse', nargs='?', const='-', metavar='OUT.json', help='write the analysis summary as JSON (- = stdout)')
     g.add_argument('--load-cases', nargs='?', const='-', metavar='OUT.json', help='evaluate the load cases')

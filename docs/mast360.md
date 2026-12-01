@@ -89,6 +89,11 @@ sky above the mask (default 10°) whose rays meet the mast, the camera body or t
 (`core.gnss.sky_view`: solid-angle weighted, each blocked ray given to the nearest thing it meets). Over 1 % is an
 issue.
 
+**Sensors in the way.** A visible lidar, radar, GNSS antenna or IMU whose housing (`core.sensors.body_box`) the tube
+runs through, between the mount surface and the top of the tallest height studied (in plan within the tube's radius of
+the housing): a serious issue once the mast is on the car, a note before (the default place, over the cameras' centre,
+is also where a roof lidar tends to sit). The placement lists them under `clashes`.
+
 **The recommendation.** The highest h, to the centimetre, whose top stays under the clearance limit less a margin
 (`clearance_margin_m`, 0.02 m: ride height with load, the mast's sway), unless the settings say clearance does not
 matter, and whose first mode stays at or above `min_mode_hz`; and at least long enough for the body to clear the

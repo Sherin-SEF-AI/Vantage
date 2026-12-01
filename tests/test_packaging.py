@@ -267,6 +267,7 @@ def test_spec_data_files():
     assert not [f for f in src if '__pycache__' in f or f.endswith('.pyc')]
     for need in ('vantage/resources/icons/vantage.png', 'vantage/resources/fonts/IBMPlexSans-Regular.ttf',
                  'vantage/resources/fonts/OFL.txt', 'vantage/runtime/bev_stitch.cpp', 'vantage/runtime/bev_stitch.py',
+                 'vantage/runtime/view_stitch.py',
                  'vantage/runtime/CMakeLists.txt', 'vantage/runtime/LICENSE'):
         assert need in src, need
     # the CARLA bridge runs in CARLA's own Python from the bundle's folder: every source it imports is a plain file,
@@ -276,7 +277,7 @@ def test_spec_data_files():
               'vantage/core/groundtruth.py'}
     bridge |= {f'vantage/sim/{n}' for n in os.listdir(os.path.join(ROOT, 'vantage', 'sim')) if n.endswith('.py')}
     assert bridge <= src and not [f for f in src if f.endswith('.py') and f not in bridge
-                                  and f != 'vantage/runtime/bev_stitch.py']
+                                  and f not in ('vantage/runtime/bev_stitch.py', 'vantage/runtime/view_stitch.py')]
     tree = ast.parse(_text('vantage', 'sim', 'server.py'))
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'vantage_source')
     looked = {'vantage/' + '/'.join(t.value for t in e.elts) for e in ast.walk(fn) if isinstance(e, ast.Tuple)
@@ -611,7 +612,7 @@ def test_runtime_stitchers_are_apache_licensed():
     assert set(files) == set(RUNTIME_FILES) and 'LICENSE' in files
     lic = files['LICENSE'].decode('utf-8')
     assert 'Apache License' in lic and 'Version 2.0, January 2004' in lic and 'END OF TERMS AND CONDITIONS' in lic
-    for n in ('bev_stitch.cpp', 'bev_stitch.py', 'CMakeLists.txt'):
+    for n in ('bev_stitch.cpp', 'bev_stitch.py', 'CMakeLists.txt', 'view_stitch.py'):
         head = files[n].decode('utf-8').splitlines()[:2]           # line 2 under the Python stitcher's shebang
         assert any(ln.endswith('SPDX-License-Identifier: Apache-2.0') for ln in head), n
     assert 'Apache License 2.0' in files['README.md'].decode('utf-8')

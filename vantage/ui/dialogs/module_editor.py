@@ -31,6 +31,9 @@ from ..widgets import (fit_width, label, button, SegmentedControl, ScrubSpinBox,
                        ROW_H, StatusLine)
 from .base import VDialog
 
+PP_TIP = ('OpenCV\'s convention, as the calibration files: pixel centres on whole numbers, so the centre of a '
+          '1920-wide image is 959.5')
+IMPORT_MAX_BYTES = 20_000_000       # an imported module file (JSON, CSV, calibration YAML) larger than this is refused
 # figures that describe a product: an import of another camera starts them blank instead of inheriting the old ones
 _PRODUCT_FIELDS = {'vendor': '', 'shutter': '', 'dynamic_range_db': 0.0, 'ip_rating': '', 'temp_c': (), 'chroma': '',
                    'url': '', 'note': ''}
@@ -252,6 +255,8 @@ class ModuleEditor(VDialog):
         pl.addLayout(dh)
         self.kb = QTableWidget(1, 8)
         self.kb.setHorizontalHeaderLabels(['k1', 'k2', 'k3', 'k4', 'fx px', 'fy px', 'cx px', 'cy px'])
+        for c in (6, 7):                    # the convention the calibration records and the imports use
+            self.kb.horizontalHeaderItem(c).setToolTip(PP_TIP)
         self.kb.verticalHeader().setVisible(False)
         self.kb.verticalHeader().setDefaultSectionSize(ROW_H)
         self.kb.horizontalHeader().setFixedHeight(ROW_H)
@@ -438,10 +443,10 @@ class ModuleEditor(VDialog):
             l.focal_mm = v * m.pixel_um * 1e-3
         elif c == 5:
             l.aspect = v / (l.focal_mm / (m.pixel_um * 1e-3))       # fy / fx
-        elif c == 6:
-            l.pp_offset_px = (v - m.width_px / 2, l.pp_offset_px[1])
+        elif c == 6:                                    # OpenCV's cx (PP_TIP)
+            l.pp_offset_px = (v + 0.5 - m.width_px / 2, l.pp_offset_px[1])
         elif c == 7:
-            l.pp_offset_px = (l.pp_offset_px[0], v - m.height_px / 2)
+            l.pp_offset_px = (l.pp_offset_px[0], v + 0.5 - m.height_px / 2)
         self.write_fields()
         self.update_all()
 
@@ -521,7 +526,10 @@ class ModuleEditor(VDialog):
         src = f'measured · {len(l.measured)} samples' if l.measured else ('datasheet FOV points' if l.sheet_fov[0] else '')
         self.legend.setText(f'——  {PROJECTION_LABEL[l.projection]} · selected     ■  {src}     ----  other models     |  HFOV / 2 = {d["fov"][0] / 2:.2f}°')
         intr = resolve(m, l)
-        vals = list(l.kb) + [intr.f_px, intr.f_px * intr.aspect, intr.cx, intr.cy]
+        # cx, cy as OpenCV writes them (pixel centres on whole numbers: a centred 1920-wide image's is 959.5), as the
+        # imports read them and the calibration records write them: the lens model's own edge-based figure (960.0)
+        # was shown here, half a pixel off what a user copies from or into a calibration file
+        vals = list(l.kb) + [intr.f_px, intr.f_px * intr.aspect, intr.cx - 0.5, intr.cy - 0.5]
         for i, v in enumerate(vals):
             it = QTableWidgetItem(f'{v:.4f}' if i < 4 else f'{v:.1f}')
             it.setFont(mono(12))
@@ -542,7 +550,8 @@ class ModuleEditor(VDialog):
         self.der_v['px/° at H edge'][0].setText(f'px/° at H edge ({d["h_edge_deg"]:.2f}°)')
         self.der_v['px/° at H edge'][1].setText(f'{d["px_per_deg_edge"]:.2f}')
         self.der_v['f in pixels'][1].setText(f'{d["f_px"]:.1f} px')
-        self.der_v['Principal point'][1].setText(f'{d["cx"]:.1f} · {d["cy"]:.1f} px')
+        self.der_v['Principal point'][1].setText(f'{d["cx"] - 0.5:.1f} · {d["cy"] - 0.5:.1f} px')
+        self.der_v['Principal point'][1].setToolTip(PP_TIP)
         if d['hyperfocal_m'] is None:
             self.der_v['Hyperfocal at F'][0].setText('Hyperfocal')
             self.der_v['Hyperfocal at F'][1].setText('— (no aperture)')
@@ -589,6 +598,8 @@ class ModuleEditor(VDialog):
                 pass
             return
         try:
+            if os.path.getsize(path) > IMPORT_MAX_BYTES:      # the user's file: a camera's figures are a few kB
+                raise ValueError(f'over {IMPORT_MAX_BYTES // 1_000_000} MB: not a camera module file')
             if kind == 'json':
                 self._import_json(path)
             elif kind == 'csv':
@@ -622,6 +633,9 @@ class ModuleEditor(VDialog):
         for k, v in ld.items():
             if k in lfields and k not in ('id', 'builtin', 'module_id'):
                 setattr(self.lens, k, tuple(v) if isinstance(v, list) and k != 'measured' else v)
+        # the file's lens figures as the library reads them (text in a number, a list of the wrong length): they were
+        # set raw and the first drawing raised out of the import; a focal length that is no number is said instead
+        self.lens = Lens.from_dict(self.lens.to_dict())
         intr = d.get('intrinsics')
         if isinstance(intr, dict):
             self._apply_intrinsics(intr.get('width'), intr.get('height'), intr.get('fx'), intr.get('cx'), intr.get('cy'), intr.get('k'), intr.get('fy'))

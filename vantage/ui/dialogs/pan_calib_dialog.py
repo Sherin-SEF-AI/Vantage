@@ -466,7 +466,8 @@ class PanCalibDialog(VDialog):
             return
         self._new_collector()
         self.src_label.setText(cap.mask(spec))
-        self.live = cap.LiveSource(spec)
+        m = self.ctx.store.project.module_for(self._camera())
+        self.live = cap.LiveSource(spec, size=(m.width_px, m.height_px))     # a V4L2 device: the camera's size
         self.live.start()
         self._live_busy = False
         self._live_t0 = None

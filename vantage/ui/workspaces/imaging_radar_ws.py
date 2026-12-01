@@ -47,6 +47,13 @@ FIELD_LABEL.update(window='taper', road='road', polarisation='polarisation', swa
 CLASS_COLORS = ('#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#9085e9')
 
 
+def _reach(m, st) -> str:
+    """A detection range as text: '≥ 400' where it reaches the end of the search (Search to): the range is then not
+    known, only that it goes that far (a zone model's car read "400 m" against its stated 250 m)."""
+    lim = float(getattr(st, 'max_range_m', math.inf) or math.inf)
+    return f'≥ {lim:.0f}' if float(m) >= lim * 0.999 else f'{float(m):.0f}'
+
+
 def _fin(v) -> bool:
     try:
         return v is not None and math.isfinite(float(v))
@@ -878,8 +885,8 @@ class ImagingRadarPage(PageBase):
             for name in ('Car', 'Pedestrian', 'Cyclist'):
                 gc = g.get(name)
                 z = r['zone']['classes'].get(name)
-                vals.append(f'{gc["continuous_m"]:.0f} m ({z:.0f})' if gc and _fin(gc['continuous_m']) and _fin(z)
-                            else '—')
+                vals.append(f'{_reach(gc["continuous_m"], res.settings)} m ({z:.0f})'
+                            if gc and _fin(gc['continuous_m']) and _fin(z) else '—')
             vals.append(str(len(ghosts)))
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
@@ -977,7 +984,7 @@ class ImagingRadarPage(PageBase):
             self.lobe.set_data(None, None)
         w = r['ground']['classes'].get(r['weakest']) if r['weakest'] else None
         if w is not None:
-            self.tiles['range'].set(f'{w["continuous_m"]:.0f}' if _fin(w['continuous_m']) else '—', 'm',
+            self.tiles['range'].set(_reach(w['continuous_m'], res.settings) if _fin(w['continuous_m']) else '—', 'm',
                                     f'{r["weakest"]} · free space {w["free_m"]:.0f} m · {len(w["fades"])} fades'
                                     if _fin(w['free_m']) else r['weakest'])
         c = r['cavity']

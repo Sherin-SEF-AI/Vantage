@@ -25,6 +25,7 @@ from .lens import Intrinsics, Lens, Module, resolve
 
 SCHEMA = 'vantage.unit_calib/1'
 KEYS = ('width', 'height', 'fx', 'fy', 'cx', 'cy', 'k')
+MAX_CALIB_FILE = 32 << 20              # bytes: a calibration file is a few kB (a stitcher project a few hundred)
 _cache = ResultCache(256, 'unit lenses')
 
 
@@ -93,8 +94,31 @@ def clean_record(rec: dict) -> dict:
     return {k: rec[k] for k in keep if k in rec}
 
 
+def _finite(v, default: float) -> float:
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
+def record_numbers_ok(rec) -> bool:
+    """Whether a record's numbers can make a lens: width, height, fx and fy positive and finite, cx and cy finite,
+    k at least four finite numbers (a record from a damaged or hand-edited file may hold anything)."""
+    try:
+        nums = [float(rec[k]) for k in ('width', 'height', 'fx', 'fy', 'cx', 'cy')]
+        k = [float(x) for x in rec['k'][:4]]
+    except (KeyError, TypeError, ValueError, IndexError):
+        return False
+    return len(k) == 4 and all(math.isfinite(v) for v in nums + k) and min(nums[:4]) > 0
+
+
 def unit_lens(base: Lens, module: Module, rec: dict) -> Lens:
-    """The library lens with a unit calibration applied, at the module's full resolution."""
+    """The library lens with a unit calibration applied, at the module's full resolution. A record whose numbers
+    cannot make a lens (record_numbers_ok) leaves the library lens, as one that fits neither the camera's mode nor its
+    full frame does; calib.problems says why."""
+    if not isinstance(rec, dict) or not record_numbers_ok(rec):
+        return base
     key = (base.id, base.name, base.focal_mm, base.max_half_deg, tuple(base.sheet_fov), base.f_number, base.focus_near_m,
            base.focus_far_m, module.width_px, module.height_px, module.pixel_um, tuple(getattr(module, 'window', ())),
            json.dumps(rec, sort_keys=True))
@@ -109,7 +133,7 @@ def unit_lens(base: Lens, module: Module, rec: dict) -> Lens:
     tag = rec.get('serial') or 'unit'
     lens = replace(base, name=f'{base.name} · {tag}', label='unit', focal_mm=fx * pm, projection='kannala_brandt',
                    kb=tuple(float(x) for x in rec['k'][:4]), pp_offset_px=(cx - W / 2, cy - H / 2),
-                   aspect=fy / fx, measured=[], fit_rms_px=float(rec.get('rms_px', 0.0)), builtin=False)
+                   aspect=fy / fx, measured=[], fit_rms_px=_finite(rec.get('rms_px'), 0.0), builtin=False)
     _cache.put(key, lens)
     return lens
 
@@ -129,6 +153,8 @@ def problems(rec: dict, module: Module, base: Lens | None = None) -> list[str]:
     missing = [k for k in KEYS if k not in rec]
     if missing:
         return [f'missing {", ".join(missing)}']
+    if not record_numbers_ok(rec):
+        return ['resolution and focal length must be positive numbers, the centre and k1–k4 finite ones']
     w, h = float(rec['width']), float(rec['height'])
     if w <= 0 or h <= 0 or rec['fx'] <= 0 or rec['fy'] <= 0:
         return ['resolution and focal length must be positive']
@@ -1388,8 +1414,32 @@ def read_file(path: str) -> list:
     """Unit calibrations in a file: [record + 'hint' (camera tag, name or topic) + 'file']. A Hugin .pto or PTGui
     .pts project gives one per image (core.stitcher_lens: each image's lens converted to the KB model)."""
     ext = os.path.splitext(path)[1].lower()
+    if os.path.getsize(path) > MAX_CALIB_FILE:
+        raise ValueError(f'{os.path.basename(path)} is larger than {MAX_CALIB_FILE // (1 << 20)} MB: not a calibration '
+                         'file')
     with open(path, 'rb') as fh:
         head = fh.read(64)
+    try:
+        recs = _read_records(path, ext, head)
+    except RecursionError:
+        raise ValueError(f'{os.path.basename(path)}: nested too deeply to be a calibration file') from None
+    except UnicodeDecodeError:
+        raise ValueError(f'{os.path.basename(path)}: not a text file') from None
+    except Exception as e:                             # YAML's own errors (a stray control character, bad syntax)
+        if type(e).__module__.split('.')[0] != 'yaml':
+            raise
+        raise ValueError(f'{os.path.basename(path)}: not readable YAML ({str(e).splitlines()[0][:160]})') from None
+    if not recs:
+        raise ValueError('no fisheye calibration found')
+    stem = os.path.splitext(os.path.basename(path))[0]
+    for r in recs:
+        if not r.get('hint'):
+            r['hint'] = stem
+        r['stem'] = stem
+    return recs
+
+
+def _read_records(path, ext, head) -> list:
     if ext in ('.pto', '.pts'):
         from . import stitcher_lens
         recs = [{k: v for k, v in r.items() if k not in ('fit', 'index')} for r in
@@ -1403,13 +1453,6 @@ def read_file(path: str) -> list:
         import yaml
         with open(path, encoding='utf-8') as fh:
             recs = _from_mapping(yaml.safe_load(fh), path)
-    if not recs:
-        raise ValueError('no fisheye calibration found')
-    stem = os.path.splitext(os.path.basename(path))[0]
-    for r in recs:
-        if not r.get('hint'):
-            r['hint'] = stem
-        r['stem'] = stem
     return recs
 
 

@@ -99,9 +99,16 @@ class PanSettings:
 
     @staticmethod
     def from_dict(d) -> 'PanSettings':
+        """Tolerant of junk: unknown keys, values that are not finite numbers and anything not a mapping are left at
+        their defaults; counts and sizes stay at least 1."""
         st = PanSettings()
-        for k, v in (d or {}).items():
-            if hasattr(st, k) and isinstance(v, (int, float)) and not isinstance(v, bool):
+        for k, v in (d.items() if isinstance(d, dict) else ()):
+            if k in PanSettings.__dataclass_fields__ and isinstance(v, (int, float)) and not isinstance(v, bool) \
+                    and math.isfinite(v):
+                if isinstance(getattr(st, k), int):
+                    v = int(round(v))
+                    if k != 'seed':
+                        v = max(1, v)
                 setattr(st, k, type(getattr(st, k))(v))
         return st
 

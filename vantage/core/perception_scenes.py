@@ -105,7 +105,7 @@ class SceneSetSettings:
     def from_dict(d) -> 'SceneSetSettings':
         s = SceneSetSettings()
         d = d if isinstance(d, dict) else {}
-        if d.get('set_id') in SCENE_SETS:
+        if isinstance(d.get('set_id'), str) and d['set_id'] in SCENE_SETS:     # a list or dict would not hash
             s.set_id = d['set_id']
         if isinstance(d.get('variants'), list):
             s.variants = [str(u)[:64] for u in d['variants'] if isinstance(u, str) and u][:8]

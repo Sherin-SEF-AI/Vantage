@@ -215,7 +215,8 @@ class NeuralSettings:
         rc = d.get('relight_conditions')
         if isinstance(rc, (list, tuple)):
             from . import relight as RL
-            s.relight_conditions = [c for c in dict.fromkeys(rc) if c in RL.CONDITIONS and c != 'none']
+            s.relight_conditions = [c for c in dict.fromkeys(x for x in rc if isinstance(x, str))   # (junk unhashed)
+                                    if c in RL.CONDITIONS and c != 'none']
         return s
 
     def build_key(self) -> dict:

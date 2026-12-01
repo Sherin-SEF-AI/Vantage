@@ -697,6 +697,15 @@ def synthesise(project, settings: FramingSettings | None = None, variant=None) -
                 sup = cross_member(float(B[0]), d['tag'])
             else:
                 sup = arm_to(B, d['tag'])
+            if sup is None and not bld.members and B[2] <= top + MIN_FOOT_M:
+                # standing on the roof itself with no frame anywhere: synthesise places none for such a device (a
+                # magnet base needs none), so it is not off a frame; it was warned 'not over the frame' until 0.11
+                rec['status'] = 'on roof'
+                mounts.append(rec)
+                findings.append(_finding('note', 'on_roof', f'{d["tag"]} stands on the roof itself: it needs a mount '
+                                         'of its own (a magnet base or its maker\'s roof mount), not a frame.',
+                                         [d['uid']]))
+                continue
             if sup is None:
                 rec['status'] = 'off frame'
                 unframed.append(rec)
@@ -942,8 +951,11 @@ def mass_summary(res: FramingResult) -> dict:
 def _findings(res: FramingResult) -> list:
     out = []
     if not res.members:
-        out.append(_finding('note', 'empty', 'Nothing on the roof to frame: add a roof rack, a mast or a sensor above '
-                            'the roof.'))
+        on = [m['tag'] for m in res.mounts if m['status'] == 'on roof']
+        out.append(_finding('note', 'empty', (f'Nothing on the roof needs a frame ({", ".join(on)} '
+                                              f'{"stands" if len(on) == 1 else "stand"} on the roof itself): '
+                                              if on else 'Nothing on the roof to frame: ')
+                            + 'add a roof rack, a mast or a sensor above the roof.'))
         return out
     m = res.mass
     n_mount = sum(1 for x in res.mounts if x['status'] in ('plate', 'top plate'))

@@ -960,8 +960,10 @@ def run(project, engine=None, settings: ComputeLinksSettings | None = None, vari
         else:                                           # no unit states its storage: the recording budget's rate
             write = rst.write_mb_s if u.index == 1 else 0.0
         load = needed / write if write > 0 else (None if needed <= 0 else math.inf)
-        sev = None if mb_s <= 0 else 'critical' if load is not None and load > 1.0 + 1e-9 else \
-            'warning' if load is not None and load > st.warn + 1e-9 else 'good'
+        # the recording budget's rule (core.recording): the needed rate already carries the write headroom, the
+        # disks' own margin, so it only has to fit; the links' warn share on top of it (1.3 / 0.8 = 1.6× in all) made
+        # the sample's one disk a warning here and "the disks keep up" on the Recording budget page
+        sev = None if mb_s <= 0 else 'critical' if load is not None and load > 1.0 + 1e-9 else 'good'
         p = u.platform
         units.append({'index': u.index, 'name': u.name, 'platform_id': p.id, 'platform': p.name,
                       'unknown_platform': u.unknown, 'location': u.location, 'cpu': p.cpu, 'gpu': p.gpu,
@@ -1106,7 +1108,8 @@ def _findings(res: ComputeLinksResult, lay: Layout, v, on_port) -> list:
                                            f'{s["write_mb_s"]:,.0f} MB/s, above the {warn:.0f} % margin.')
         else:
             _finding(out, 'good', kind, f'{who}the disks keep up: {s["needed_mb_s"]:,.0f} of '
-                                        f'{s["write_mb_s"]:,.0f} MB/s ({s["load"] * 100:.0f} %).')
+                                        f'{s["write_mb_s"]:,.0f} MB/s ({s["load"] * 100:.0f} %, the recording '
+                                        'budget\'s write headroom included).')
     order = {s: i for i, s in enumerate(SEVERITIES)}
     out.sort(key=lambda f: order.get(f['severity'], 9))          # stable: the order above within a severity
     return out

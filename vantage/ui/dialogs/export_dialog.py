@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import os
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt, QBuffer, QIODevice, QUrl, QTimer, QSize
 from PyQt6.QtGui import QDesktopServices, QFont, QImage
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QComboBox, QCheckBox,
-                             QTabBar, QPlainTextEdit, QFileDialog, QScrollArea, QFrame, QPushButton, QMessageBox)
+                             QTabBar, QPlainTextEdit, QFileDialog, QScrollArea, QFrame, QPushButton, QMessageBox,
+                             QSizePolicy)
 
 from ...core import exporters as ex
 from ...core.project import FRAME_PRESETS
@@ -25,10 +27,28 @@ ICONS = {'Documents': 'report', 'Extrinsics': 'axes', 'Calibration and robotics'
          'Surround view': 'bowl', 'Images': 'bev', 'Research': 'density', 'AV stack': 'ecu',
          'Mount points': 'mount-zone'}
 DEFAULT_ON = {'mount_sheet_pdf', 'report_html', 'extrinsics_json', 'ros2', 'jetson_json'}
+PREVIEW_LANE = 'export-preview'     # the previews run one at a time in this JobManager lane (a newer one replaces a queued one)
+PREVIEWS_KEPT = 24                  # previews kept for the dialog's life: a tab opened again shows at once
 
 
 def _project_key(p) -> str:
     return os.path.abspath(p.path) if p.path else f'{p.name}@{p.created:.0f}'
+
+
+def release_memory():
+    """Give the memory a large export freed back to the system. Exporting every format took the window from 340 MB to
+    2.1 GB, and none of it was still in use: about 900 MB stayed with the C allocator, freed but kept, until the window
+    closed (glibc's malloc_trim returns it; elsewhere this does nothing)."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        import ctypes.util
+        name = ctypes.util.find_library('c')
+        if name:
+            ctypes.CDLL(name).malloc_trim(0)
+    except (OSError, AttributeError):                # not glibc: nothing to do
+        pass
 
 
 def png_bytes(img: QImage) -> bytes:
@@ -36,6 +56,23 @@ def png_bytes(img: QImage) -> bytes:
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
     img.save(buf, 'PNG')
     return bytes(buf.data())
+
+
+class _ElidedLabel(QLabel):
+    """A one-line name cut with … at the width it is given, the whole name in its tooltip: a long format name never
+    pushes the list wider than its column (the format's file types beside it stay in view)."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.full = text
+        self.setToolTip(text)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        t = self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, max(self.width(), 0))
+        if t != self.text():
+            self.setText(t)
 
 
 class FormatRow(QWidget):
@@ -53,7 +90,7 @@ class FormatRow(QWidget):
         self.cb.toggled.connect(lambda _: dlg.changed())
         ic = QLabel()
         ic.setPixmap(icons.pixmap(ICONS.get(fmt.group, 'file'), THEME.tok['ink2'], 12))
-        self.t = QLabel(fmt.label)
+        self.t = _ElidedLabel(fmt.label)
         e = label(fmt.ext_label, muted=True, mono_=True, small=True)
         h.addWidget(self.cb)
         h.addWidget(ic)
@@ -91,7 +128,6 @@ class ExportDialog(VDialog):
         main.setSpacing(0)
         # left: format list
         left = QWidget()
-        left.setFixedWidth(355)
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 8, 0, 8)
         ll.setSpacing(0)
@@ -108,13 +144,18 @@ class ExportDialog(VDialog):
                 ll.addWidget(r)
                 self.rows[f.id] = r
         ll.addStretch(1)
+        # 430 px, scaled with the UI (it was a fixed 355 px inside a scroll area that stood wider, so names were cut
+        # off with no … and the room beside them stayed empty); a longer name is cut with … and shown whole on hover
+        left.setMinimumWidth(THEME.px(430))
         # the list scrolls: with every format it is taller than a laptop screen, and the dialog must still fit
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setFrameShape(QFrame.Shape.NoFrame)
         sc.setWidget(left)
-        fit_width(sc)
-        sc.setFixedWidth(left.width() + sc.verticalScrollBar().sizeHint().width())
+        cap = THEME.px(560)
+        fit_width(sc, cap)
+        sc.setFixedWidth(min(max(left.minimumWidth(), left.minimumSizeHint().width()), cap) +
+                         sc.verticalScrollBar().sizeHint().width())
         self.format_scroll = sc
         main.addWidget(sc)
         main.addWidget(vline())
@@ -220,6 +261,11 @@ class ExportDialog(VDialog):
         self.timer.setSingleShot(True)
         self.timer.setInterval(120)
         self.timer.timeout.connect(self._refresh_preview)
+        self._preview_n = 0                 # bumped by every preview asked for: an older one's text is never shown
+        self._preview_job = None
+        self._previews = {}                 # (format, options, design) -> (path, text, size)
+        self._own_jobs = None
+        self.finished.connect(self._drop_preview)
         self.select(pre or 'extrinsics_json')
         self.changed()
 
@@ -341,21 +387,94 @@ class ExportDialog(VDialog):
                         img, _ = render_camera(p, self.ctx.analysis.engine, c, wpx, hpx, self.ctx.analysis.result)
                     self.images[f'cam:{c.uid}'] = png_bytes(img)
 
-    def _refresh_preview(self):
-        fid = self.current
-        if fid is None:
-            return
-        p = self.ctx.store.project
+    def _jobs(self):
+        """The window's JobManager (the preview is in its job list), else one of the dialog's own."""
+        jm = getattr(getattr(self.ctx, 'window', None), 'jobman', None)
+        if jm is None:
+            if self._own_jobs is None:
+                from ..jobs import JobManager
+                self._own_jobs = JobManager(self.ctx.store, self)
+            jm = self._own_jobs
+        return jm
+
+    def _engine(self):
+        """A share of the analysis engine for the preview's worker (its occlusion maps and geometry are reused),
+        made here on the main thread; None: the preview makes its own."""
+        win = getattr(self.ctx, 'window', None)
         try:
-            if fid in ('viewport_png', 'bev_png', 'camera_views_png', 'bev_lut'):
-                self._ensure_images([fid])
-            path, text, size = ex.preview(fid, p, self.ctx.analysis.result, self.opts())
-        except Exception as e:
-            path, text, size = '', f'Preview failed: {e}', 0
+            if win is not None and hasattr(win, '_shared_engine'):
+                return win._shared_engine()
+            return self.ctx.analysis.engine.share()
+        except Exception:                                        # noqa: BLE001 — the preview makes its own
+            return None
+
+    def _drop_preview(self, *_):
+        """The dialog closed (or another preview was asked for): the preview in progress is let go, never shown."""
+        self._preview_n += 1
+        if self._preview_job is not None:
+            self._jobs().forget(self._preview_job)
+            self._preview_job = None
+
+    def _show_preview(self, fid, path, text, size):
         self.path_lbl.setText(path)
         fmt = ex.format_by_id(fid)
         self.size_lbl.setText(f'   {ex._size_text(size)}' + ('   UTF-8 · LF' if fmt.kind == 'text' else ''))
         self.preview.setPlainText(text)
+
+    def _refresh_preview(self):
+        """The preview of the selected format. Some formats work their study out to preview it (the exposure
+        metering, the rectification maps, the event cameras: 5 to 37 s), which froze the window: the preview now runs
+        on a worker with a snapshot of the project, says it is being prepared meanwhile, and only the newest one asked
+        for is ever shown. The images a format needs are drawn first, here (they are drawn with widgets)."""
+        fid = self.current
+        if fid is None:
+            return
+        self._drop_preview()
+        n = self._preview_n
+        fmt = ex.format_by_id(fid)
+        try:
+            if fid in ('viewport_png', 'bev_png', 'camera_views_png', 'bev_lut'):
+                self._ensure_images([fid])
+            opts = self.opts()
+        except Exception as e:
+            self._show_preview(fid, '', f'Preview failed: {e}', 0)
+            return
+        res = self.ctx.analysis.result
+        key = (fid, opts.frame, opts.units, opts.angles, opts.out_dir, self.ctx.store.generation,
+               self.ctx.store.revision, id(res), tuple(sorted(self.images)), id(self.lut))
+        hit = self._previews.get(key)
+        if hit is not None:
+            self._show_preview(fid, *hit)
+            return
+        snap = self.ctx.store.project.snapshot()
+        opts.images = dict(self.images)
+        opts.issues = list(opts.issues or [])
+        opts.engine = self._engine()
+        self.path_lbl.setText('')
+        self.size_lbl.setText('')
+        self.preview.setPlainText(f'Preparing the preview of {fmt.label}…')
+        dlg = self
+
+        def work(progress, cancel):
+            return ex.preview(fid, snap, res, opts)
+
+        def done(out):
+            if out is None or n != dlg._preview_n or sip.isdeleted(dlg):
+                return                                  # cancelled, or an older preview than the one asked for
+            dlg._preview_job = None
+            dlg._previews[key] = tuple(out)
+            while len(dlg._previews) > PREVIEWS_KEPT:
+                dlg._previews.pop(next(iter(dlg._previews)))
+            dlg._show_preview(fid, *out)
+
+        def failed(msg):
+            if n != dlg._preview_n or sip.isdeleted(dlg):
+                return
+            dlg._preview_job = None
+            from ..pagebase import first_line
+            dlg._show_preview(fid, '', f'Preview failed: {first_line(msg)}', 0)
+        self._preview_job = self._jobs().start(f'Export preview · {fmt.label}', work, done, failed, owner=self,
+                                               lane=PREVIEW_LANE, quiet=True)
 
     def do_export(self):
         ids = self.checked()
@@ -367,15 +486,23 @@ class ExportDialog(VDialog):
             return
         self.go.setEnabled(False)
         self.go.setText('Exporting…')
+        # the export runs here, on the main thread (its images are drawn with widgets): say so before it starts (the
+        # button's new text was never painted) and show the busy cursor while it works
+        from PyQt6.QtWidgets import QApplication
+        self.go.repaint()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             self._ensure_images(ids)
             with self.ctx.analysis._lock:
                 paths = ex.export(ids, self.ctx.store.project, self.ctx.analysis.result, self.opts(True))
         except Exception as e:
+            QApplication.restoreOverrideCursor()
             self.go.setEnabled(True)
             self.changed()
             QMessageBox.critical(self, 'Export failed', str(e))
             return
+        QApplication.restoreOverrideCursor()
+        release_memory()
         p = self.ctx.store.project
         self.ctx.settings.setValue('export/last_dir', out)
         self.ctx.settings.setValue('export/last_for', json.dumps([_project_key(p), p.variant.uid, ex._slug(p.variant.name)]))

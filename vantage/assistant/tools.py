@@ -361,9 +361,10 @@ def get_coverage(tc, **_):
                     'overlap_m2': {tags.get(u, u): _r(v, 2) for u, v in sorted(d.get('overlaps', {}).items(),
                                                                                  key=lambda kv: -kv[1])[:4]}})
     out = {'roi_area_m2': _r(m.get('roi_area'), 2), 'blind_m2': _r(m.get('blind_m2'), 3),
-           'covered_pct': _r(m.get('covered_pct'), 2), 'seen_by_2_or_more_pct': _r(m.get('multi_pct'), 1),
-           'min_density_px_cm': _r(m.get('min_density'), 2), 'in_focus_pct': _r(m.get('in_focus_pct'), 1),
-           'above_min_density_pct': _r(m.get('min_ok_pct'), 1), 'above_target_density_pct': _r(m.get('target_ok_pct'), 1),
+           'covered_pct': _r(m.get('covered_pct'), 2), 'seen_by_2_or_more_pct': _r(m.get('multi_pct'), 2),
+           'min_density_px_cm': _r(m.get('min_density'), 2), 'in_focus_pct': _r(m.get('in_focus_pct'), 2),
+           # (2 decimals, as batch --analyse, the report and edit_project: 99.99 % is not 100 % with ground blind)
+           'above_min_density_pct': _r(m.get('min_ok_pct'), 2), 'above_target_density_pct': _r(m.get('target_ok_pct'), 2),
            'evaluated_height_m': _r(m.get('z')), 'cell_m': _r(m.get('cell')), 'per_camera': per}
     if tc.worst and tc.worst[1]:
         b, uid, pert = tc.worst
@@ -1184,11 +1185,18 @@ def check_result(tc, path='', **_):
     integ = PV.verify(doc)
     now = PV.block(tc.project, None, variant=tc.project.variant, study=prov.get('study'))
     rp, rv = prov.get('project') or {}, prov.get('variant') or {}
+    from .agent import UNTRUSTED_NOTE, fence_untrusted
+
+    def fenced(v, label):                   # what the file says: someone's names and command, data for the model
+        return fence_untrusted(str(v)[:400], label, inline=True) if v not in (None, '') else v
+    cmd = prov.get('command')
     return {'file': shown, 'provenance': True, 'schema': doc.get('schema'), 'study': prov.get('study'),
             'written_utc': prov.get('created_utc'), 'interface': prov.get('interface'),
             'vantage_then': (prov.get('vantage') or {}).get('version'), 'vantage_now': (now.get('vantage') or {}).get(
-                'version'), 'project': rp.get('name'), 'variant': rv.get('name'),
-            'command': prov.get('command'), 'seeds': prov.get('seeds'),
+                'version'), 'project': fenced(rp.get('name'), 'project name'),
+            'variant': fenced(rv.get('name'), 'variant name'),
+            'command': fenced(' '.join(map(str, cmd)) if isinstance(cmd, list) else cmd, 'command'),
+            'data_note': UNTRUSTED_NOTE, 'seeds': prov.get('seeds'),
             'intact': integ['ok'], 'same_project_as_open': (rp.get('sha256') == (now.get('project') or {}).get('sha256'))
             if rp else None,
             'differences_from_now': PV.differences(prov, now),
@@ -2017,8 +2025,8 @@ def compare_variants(tc, variants=None, cursor=None, limit=None, **_):
         out.append({'variant': v.name, 'active': active,
                     'cameras': [c.tag for c in v.cameras if c.visible],
                     'blind_m2': _r(m['blind_m2'], 3), 'covered_pct': _r(m['covered_pct'], 2),
-                    'seen_by_2_or_more_pct': _r(m['multi_pct'], 1), 'min_density_px_cm': _r(m['min_density'], 2),
-                    'above_min_density_pct': _r(m['min_ok_pct'], 1),
+                    'seen_by_2_or_more_pct': _r(m['multi_pct'], 2), 'min_density_px_cm': _r(m['min_density'], 2),
+                    'above_min_density_pct': _r(m['min_ok_pct'], 2),
                     'issues': {s: sum(1 for i in issues if i.severity == s) for s in ('critical', 'serious', 'warning')}})
     return {'variants': out, 'total': len(wanted),
             'next_cursor': str(off + size) if off + size < len(wanted) else None,

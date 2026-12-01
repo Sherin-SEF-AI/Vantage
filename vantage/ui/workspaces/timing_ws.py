@@ -32,13 +32,14 @@ CAM_COLS = (('Camera', 'The camera; its frame rate as a multiple of the lidar\'s
                      'move the camera to another line'),
             ('Az °', 'Where the lidar sees the camera\'s view: the azimuth, in the lidar\'s frame, of a point 20 m '
                      'along the camera\'s optical axis'),
-            ('Cross', 'ms after the sync pulse at which the sweep crosses the camera\'s view'),
-            ('Trigger', 'ms after the sync pulse at which the camera\'s line triggers the frame matched to the sweep'),
-            ('Off', 'Misalignment, ms: the middle row\'s exposure centre minus the sweep crossing'),
-            ('Travel', 'How far the vehicle moves during the misalignment, cm'),
-            ('Blur', 'Worst motion blur over the image, px, for a static object at the set distance'),
-            ('Max exp', 'Longest exposure, ms, that keeps the worst blur within the limit'),
-            ('Skew', 'Rolling-shutter skew between the first and the last row, px, worst over the image'))
+            ('Cross ms', 'ms after the sync pulse at which the sweep crosses the camera\'s view'),
+            ('Trigger ms', 'ms after the sync pulse at which the camera\'s line triggers the frame matched to the '
+                           'sweep'),
+            ('Off ms', 'Misalignment, ms: the middle row\'s exposure centre minus the sweep crossing'),
+            ('Travel cm', 'How far the vehicle moves during the misalignment, cm'),
+            ('Blur px', 'Worst motion blur over the image, px, for a static object at the set distance'),
+            ('Max exp ms', 'Longest exposure, ms, that keeps the worst blur within the limit'),
+            ('Skew px', 'Rolling-shutter skew between the first and the last row, px, worst over the image'))
 LIDAR_COLS = (('Lidar', 'The spinning lidars; the first is the reference the cameras follow'),
               ('Hz', 'Rotation rate'), ('Turns', 'Rotation seen from the lidar\'s top: cw or ccw'),
               ('Phase °', 'The azimuth (its own frame) the lidar faces at the top of each sync period. Type to change'),

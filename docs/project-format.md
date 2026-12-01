@@ -16,7 +16,10 @@ A `.vantage` file is a ZIP archive with up to three members:
 | `thumb.png` | a picture of the vehicle and rig for the start window. Optional. |
 
 Vantage writes the archive to a temporary file next to the target and renames it into place, so a crash never leaves
-half a project. A reader should refuse files over 2 GB and must open `mesh.npz` with `allow_pickle=False`.
+half a project. A reader should refuse files over 2 GB and must open `mesh.npz` with `allow_pickle=False`. Vantage also
+refuses a part that says it unpacks to more than a project holds (`project.json` 256 MB, `mesh.npz` 1.5 GB with the
+arrays inside it, `thumb.png` 32 MB), before unpacking it, and mesh arrays that do not make a mesh (a face naming a
+vertex that does not exist, a vertex that is not a finite number, `face_part` or `face_zone` not one per face).
 
 Reading a project without Vantage:
 
@@ -87,7 +90,16 @@ Reading is strict about shape and numbers, so that a hand-edited file fails with
   `ValueError` naming it: *project.json: variants[0].cameras must be a list, not an object*;
 - a camera's or sensor's number written as text (`"x": "1.25"`) is converted; anything that is not a number raises
   `ValueError` naming the camera and the field: *Camera 'F': x must be a number, not 'left'*. A camera's number must be
-  finite and its `port` and `slot` whole; a sensor's number that is not finite takes its default.
+  finite and its `port` and `slot` whole; a sensor's number that is not finite takes its default;
+- a lens's `focal_mm` and a module's `width_px`, `height_px` and `pixel_um` must be positive numbers (whole for the
+  sizes), else `ValueError` names the lens or module; a lens's `kb`, `sheet_fov` or `pp_offset_px` that is not a list
+  of numbers of the right length, and an `aspect` that is not positive, take their defaults; a `measured` sample that
+  is not a pair of numbers is dropped;
+- settings take their default where a hand-edited value cannot be used: `analysis.cell_m` that is not a positive
+  number, a density or tolerance that is not a finite number ≥ 0, a study's settings that are not an object, an `roi`
+  distance that is not a finite number ≥ 0 or a word that is not one of its choices (a polygon corner that is not a
+  pair of numbers is dropped). The analysis refuses a ground grid of more than 8 million cells (about 2 GB) with what
+  to change, rather than run out of memory.
 
 The schema is strict (an unknown key is an error) so that it documents every field Vantage writes; it describes
 format 2.
@@ -286,6 +298,7 @@ drop mm, rear axle drop mm]), `live` and `heatmap` (view settings), and one obje
 | `traffic` | traffic occlusion: neighbouring vehicles as occluders, what the rig keeps per scene (`traffic_occlusion.py`) |
 | `stitch360` | the 360 video stitch: horizon, up and down, sphere, sampling and seams of a panorama (`stitch360.py`) |
 | `mast360` | the 360 camera on its mast: heights, clearance, tube, GNSS mask and the printable parts' figures (`Mast360Settings` in `mast360.py`; `x_m`, `y_m`, `base_z_m`, `yaw_deg`, `sep_m`, `body_above_m`, `tube_od_mm` are `null` for the unit's own) |
+| `stitch_views` | the live stitcher's views: the 360 panorama and the 3D bowl views it builds remap tables for (`stitch_views.py`) |
 | `copilot` | the Copilot's approval records: the plans the user approved and their runs (`vantage/assistant/copilot.py`) |
 | `assistant_log` | the design log: decisions, rejected ideas, constraints and notes the assistant remembers (`vantage/assistant/memory.py`) |
 
@@ -354,7 +367,9 @@ flags it; not part of the result).
 `rain_mm_h`, `snow_mm_h`, `clo`, `ambient_lux`), `classes`, `criteria` (`dri` or `johnson`), `snr_min`, `lateral_m`,
 `max_range_m`, `samples`, `skin_share`, `met_w_m2`, `air_speed`, `clothing`, `clothing_value`, `beam_model`
 (`typical` or `r112_min`), `bg_reflectance`, `dark_current_e_s`, `assumed_f_number`, `assumed_transmission`, `windows`
-(per camera uid its IR window: `none`, `ge_ar`, `ge`, `znse_ar`, `znse`, `chalcogenide_ar`).
+(per camera uid its IR window: `none`, `ge_ar`, `ge`, `znse_ar`, `znse`, `chalcogenide_ar`). Without a saved
+`lateral_m` the pedestrian stands on the kerb side of `analysis.weather.traffic` (−1.5 m right, +1.5 m left); a
+saved `analysis.materials.wipers.drive` likewise, when missing, follows that traffic side (left: `rhd`), else `lhd`.
 
 `analysis.event_camera` (`EventSettings` in `event_camera.py`): `speed_kmh`, `object_m`, `duration_s`, `render_scale`,
 `max_step_px`, `max_frames`, `scene_white_cd`, `f_number`, `lens_transmission`, `threshold_pct`, `sigma_ln`,
@@ -481,6 +496,18 @@ and `near_stitch_m` (3: the comparison), `distances_m` ([5, 10, 20, 50]: the sea
 off-axis angles of the sampling), `object_height_m` (1.7) and `object_width_m` (0.5: the standing object), `blocking`
 (true: the body, rig parts and housings block), `sphere_samples` (100000), `sky_min_deg` (30: a finding below it).
 
+`analysis.stitch_views` (`ViewSpec` in `stitch_views.py`; [method](stitch360.md#stitching-the-panorama-live)):
+`views`, a list of views, each `kind` (`pano`, `bowl` or `bev`), `name` (its export folder; made unique), `width`
+and `height` (a panorama: 1024 to 7680 wide, 3840 by default, height half the width; a bowl view: 64 to 3840 each,
+1280 × 720 by default) and `params`: for a panorama `blend_deg` (4: the blend across each seam), `pole_deg` (80: where
+the cameras' sampling takes over towards the zenith and nadir), `surface` (`auto`, the default: `bowl` with a
+vehicle body, else `sphere`; `bowl` projects onto `analysis.bowl` and the sphere above its rim, `sphere` onto the
+sphere at the seam distance), and optionally `stitch_m` and `cameras` (else the 360 stitch study's); for a bowl view `preset` (`top`, `front`, `rear`, `left`, `right`, `front_left`,
+`front_right`, `rear_left`, `rear_right`, or `custom`), `hfov_deg` (70; 90 for `top`), `projection` (`pinhole` or
+`fisheye`), optionally `azimuth_deg`, `down_deg`, `distance_m` (the orbit) or `pose` (`x`, `y`, `z`, `yaw`, `pitch`,
+`roll`: a custom virtual camera), and `car` (true: the shaded car over the body); for the bird's-eye view `res_m`
+(0.02). Empty, as in older files: a 3840-wide panorama, the top view and the four corners.
+
 `analysis.mast360` (`Mast360Settings` in `mast360.py`; [method](mast360.md)): `heights_m` ([0.3, 0.5, 0.8]: lens
 centres above the mount surface) and `include_current` (true: the unit's own height too), `clearance_m` (2.10),
 `clearance_matters` (true) and `clearance_margin_m` (0.02), where the unit is studied when it differs from the unit's
@@ -570,7 +597,7 @@ served size.
 with ground truth, the first the reference, as `drivelog.path`), the detector — `model` (`yolox_s`, `yolox_tiny`,
 `yolox_nano`, `yolox_m`; the model file itself is downloaded into the user's data folder, never into the project),
 `input_px` (0: each image at its own size), `max_input_px`, `keep_score`, `nms_iou`, `max_dets`, `fuse_riders`,
-`backend` (`cpu`, `opencl`), `threads` —, the matching — `score` (the operating point), `iou`, `iou_small`, `small_px`,
+`backend` (`cpu`, `opencl`; OpenCL is offered only when Vantage runs with the environment variable `VANTAGE_OPENCL=1`, since it otherwise keeps OpenCV's OpenCL off so that no process holds GPU memory), `threads` —, the matching — `score` (the operating point), `iou`, `iou_small`, `small_px`,
 `min_px`, `min_pixels`, `max_occluded`, `max_truncated` —, `range_edges` (m), `height_edges` (px), `classes`,
 `cameras` (tags; empty: every camera), `frame_step`, the pinhole views — `views` (`fisheye`, `pinhole`, `both`),
 `view_fov_deg`, `view_pitch_deg`, `view_yaws`, `view_width`, `view_aspect` —, the statistics — `bootstrap`, `block_s`,
@@ -730,8 +757,9 @@ world-to-camera in OpenCV optical axes, `points` [[landmark, u, v]], `rms`]), th
 `f_px`, `cx`, `cy`, `k1`, the fit's `rms` and `method`, `solved_at`, `landmarks` (m) and `current` (the photo shown).
 
 `streams`: camera tag → source (an RTSP/HTTP URL, a device, a file, `synthetic`). A URL never carries its password in
-the file: Vantage moves passwords to a private store on the computer (`stream-credentials.json`, readable only by the
-user) and puts them back when it opens the stream.
+the file, nor does a URL inside a GStreamer pipeline (`rtspsrc location=…`): Vantage moves passwords to a private
+store on the computer (`stream-credentials.json`, readable only by the user) and puts them back when it opens the
+stream.
 
 `fleet`: `vehicles` ([`id`, `name`, `vin`, `note`, `records`: measured poses of some sensors on one date, in the
 vehicle frame]) and `settings` (`core/fleet.py`).

@@ -217,13 +217,14 @@ class ThermalSettings:
                 if math.isfinite(v):
                     v = min(max(v, lo), hi)
                     setattr(s, k, int(round(v)) if k in INTS else v)
-        if d.get('degree') in DEGREES:
+        # choices are names: a list or a mapping in their place (a bad file) keeps the default, never a TypeError
+        if isinstance(d.get('degree'), str) and d['degree'] in DEGREES:
             s.degree = d['degree']
-        if d.get('lens_material') in LENS_MATERIALS:
+        if isinstance(d.get('lens_material'), str) and d['lens_material'] in LENS_MATERIALS:
             s.lens_material = d['lens_material']
-        if d.get('housing_material') in HOUSING_MATERIALS:
+        if isinstance(d.get('housing_material'), str) and d['housing_material'] in HOUSING_MATERIALS:
             s.housing_material = d['housing_material']
-        if d.get('image_scale') in dict(SCALES):
+        if isinstance(d.get('image_scale'), str) and d['image_scale'] in dict(SCALES):
             s.image_scale = d['image_scale']
         if s.sweep_hi_c <= s.sweep_lo_c:
             s.sweep_hi_c = min(s.sweep_lo_c + 10.0, LIMITS['sweep_hi_c'][1])

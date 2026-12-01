@@ -732,7 +732,7 @@ class ImagingRadarSettings:
         if d.get('window') in WINDOWS:
             s.window = d['window']
         from .materials import ROAD_SURFACES
-        if d.get('road') in ROAD_SURFACES or d.get('road') == 'none':
+        if isinstance(d.get('road'), str) and (d['road'] in ROAD_SURFACES or d['road'] == 'none'):
             s.road = d['road']
         if d.get('polarisation') in POLARISATIONS:
             s.polarisation = d['polarisation']

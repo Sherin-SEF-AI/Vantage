@@ -72,6 +72,30 @@ def _coerce(obj, what: str, floats=(), ints=(), heal=None) -> None:
             setattr(obj, k, f)
 
 
+def _finite_number(v) -> bool:
+    return isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def _heal(obj, default, ranges: dict, choices: dict | None = None) -> None:
+    """Settings read from a file, made usable: a field of ranges {name: (low, high)} (None: unbounded) that is not a
+    finite number within them, or one written as text that is not, takes default's value; a number written as text
+    is converted. A field of choices {name: (words, …)} that is not one of them takes the default too. Unlike
+    _coerce (cameras and sensors: a wrong pose must not pass unnoticed) nothing raises: these are settings with a
+    sensible default."""
+    for k, (lo, hi) in ranges.items():
+        v = getattr(obj, k)
+        if isinstance(v, str):
+            try:
+                v = float(v.strip())
+            except ValueError:
+                v = None
+        ok = _finite_number(v) and (lo is None or v >= lo) and (hi is None or v <= hi)
+        setattr(obj, k, float(v) if ok and type(v) is not int else v if ok else getattr(default, k))
+    for k, words in (choices or {}).items():
+        if getattr(obj, k) not in words:
+            setattr(obj, k, getattr(default, k))
+
+
 # ---------------------------------------------------------------- entities
 @dataclass
 class Camera:
@@ -260,8 +284,16 @@ class ROI:
 
     @staticmethod
     def from_dict(d):
+        """The ROI from its saved fields. Junk a hand-edited file can hold takes the default: a distance that is not a
+        finite number of metres ≥ 0, a word that is not one of the choices; a polygon corner that is not a pair of
+        numbers is dropped."""
         r = ROI(**{k: v for k, v in d.items() if k in ROI.__dataclass_fields__})
-        r.polygon = [tuple(p) for p in r.polygon]
+        _heal(r, ROI(), {'distance': (0.0, None)},
+              {'mode': ('offset', 'polygon'), 'measured_from': ('outline', 'bbox'), 'corners': ('round', 'square')})
+        r.exclude_under_body = r.exclude_under_body if isinstance(r.exclude_under_body, bool) else True
+        poly = r.polygon if isinstance(r.polygon, (list, tuple)) else []
+        r.polygon = [tuple(p) for p in poly if isinstance(p, (list, tuple)) and len(p) == 2
+                     and all(_finite_number(x) for x in p)]
         return r
 
 
@@ -477,6 +509,7 @@ class AnalysisSettings:
     traffic: dict = field(default_factory=dict)       # traffic occlusion: neighbours as occluders (core.traffic_occlusion)
     stitch360: dict = field(default_factory=dict)     # the 360 video stitch: horizon, sphere, seams (core.stitch360)
     mast360: dict = field(default_factory=dict)       # the 360 camera on its mast: height, hidden ground (core.mast360)
+    stitch_views: dict = field(default_factory=dict)  # the live stitcher's panorama and bowl views (core.stitch_views)
     copilot: dict = field(default_factory=dict)       # the Copilot's approval records: {'plans': [record, ...]}
                                                       # (vantage.assistant.copilot; an audit trail: undo keeps it)
     assistant_log: list = field(default_factory=list)  # the design log: decisions, rejected ideas, constraints,
@@ -487,10 +520,25 @@ class AnalysisSettings:
 
     @staticmethod
     def from_dict(d):
+        """The settings from their saved fields. Junk a hand-edited file can hold takes the default: a grid cell that is
+        not a positive number of metres, a density or tolerance that is not a finite number ≥ 0, a study's settings
+        that are not an object (each study reads its own from a dictionary), a list that is not a list."""
         a = AnalysisSettings(**{k: v for k, v in d.items() if k in AnalysisSettings.__dataclass_fields__})
         if not isinstance(a.assistant_log, list):          # a damaged or hand-edited file: an empty log
             a.assistant_log = []
+        _heal(a, _ANALYSIS_DEFAULT, {'cell_m': (1e-9, None), 'min_density': (0.0, None),
+                                     'target_density': (0.0, None), 'tol_deg': (0.0, None), 'tol_mm': (0.0, None)})
+        for f in AnalysisSettings.__dataclass_fields__.values():
+            v = getattr(a, f.name)
+            if f.type == 'dict' and not isinstance(v, dict):
+                setattr(a, f.name, {})
+            elif f.type == 'list' and not isinstance(v, list):
+                setattr(a, f.name, [])
+        a.live = a.live if isinstance(a.live, bool) else True
         return a
+
+
+_ANALYSIS_DEFAULT = AnalysisSettings()
 
 
 @dataclass
@@ -909,6 +957,10 @@ class Project:
             names = set(z.namelist())
             if 'project.json' not in names:
                 raise ValueError('Not a Vantage project (project.json missing).')
+            for name in ('project.json', 'mesh.npz', 'thumb.png'):       # what a part says it unpacks to, before it is
+                if name in names and z.getinfo(name).file_size > MEMBER_MAX[name]:                    # unpacked
+                    raise ValueError(f'{name} in this file unpacks to {z.getinfo(name).file_size / 1e6:,.0f} MB, more '
+                                     f'than a project holds ({MEMBER_MAX[name] / 1e6:,.0f} MB): not opened.')
             data = json.loads(z.read('project.json').decode('utf-8'))
             mesh_bytes = z.read('mesh.npz') if 'mesh.npz' in names else None
             thumb = z.read('thumb.png') if 'thumb.png' in names else b''
@@ -917,6 +969,10 @@ class Project:
         arrays = None
         if mesh_bytes:
             with np.load(io.BytesIO(mesh_bytes), allow_pickle=False) as npz:
+                inner = sum(i.file_size for i in npz.zip.infolist()) if hasattr(npz, 'zip') else 0
+                if inner > MEMBER_MAX['mesh.npz']:
+                    raise ValueError(f'mesh.npz in this file unpacks to {inner / 1e6:,.0f} MB, more than a project '
+                                     f'holds ({MEMBER_MAX["mesh.npz"] / 1e6:,.0f} MB): not opened.')
                 arrays = {k: npz[k] for k in ('vertices', 'faces', 'face_part', 'face_zone')}
         return Project.from_data(data, arrays, thumb, path)
 
@@ -949,6 +1005,7 @@ class Project:
                 setattr(veh, k, vm[k])
         veh.landmarks = {k: tuple(v) for k, v in vm.get('landmarks', {}).items()}
         if mesh is not None:
+            check_mesh_arrays(mesh)
             parts = [Part.from_dict(d) for d in vm.get('parts', [])] or [Part('Body')]
             zones = [Zone.from_dict(d) for d in vm.get('zones', [])]
             fp = mesh['face_part']
@@ -977,9 +1034,15 @@ class Project:
         p.hardware = data.get('hardware') if isinstance(data.get('hardware'), dict) else {}
         p.install_guide = data.get('install_guide') if isinstance(data.get('install_guide'), dict) else {}
         p.frame = data.get('frame', 'rear_axle')
+        p.frame = p.frame if p.frame in FRAME_PRESETS else 'rear_axle'
         p.custom_origin = data.get('custom_origin', [0, 0, 0])
+        if not (isinstance(p.custom_origin, list) and len(p.custom_origin) == 3
+                and all(_finite_number(x) for x in p.custom_origin)):
+            p.custom_origin = [0.0, 0.0, 0.0]           # (every point shown goes through it: junk failed every view)
         p.units = data.get('units', 'm')
-        p.log = [LogEntry(*e) for e in data.get('log', [])]
+        p.units = p.units if p.units in ('m', 'mm') else 'm'
+        # the design log: an entry that is not [time, kind, text] (a hand-edited file) is left out, not the project
+        p.log = [LogEntry(*e) for e in data.get('log', []) if isinstance(e, (list, tuple)) and len(e) == 3]
         if refreshed:
             p.add_log('library', f'Library figures updated to the makers\' datasheets: {", ".join(refreshed)}.')
         for old, new, tags in moved:
@@ -987,6 +1050,36 @@ class Project:
                                  f'{"s" if len(tags) == 1 else ""} the {new}. Check its figures against your unit.')
         p.thumb_png = thumb
         return p
+
+
+# ---------------------------------------------------------------- the file's parts
+# the most a part of a .vantage file may unpack to (a damaged or crafted file could otherwise ask for any amount of
+# memory): a 5 million triangle body is about 0.2 GB of mesh arrays, a project.json with a long log and a fleet a few MB
+MEMBER_MAX = {'project.json': 256_000_000, 'mesh.npz': 1_500_000_000, 'thumb.png': 32_000_000}
+
+
+def check_mesh_arrays(mesh: dict) -> None:
+    """Raise ValueError when the body's arrays (as mesh.npz holds them) do not make a mesh: vertices (N, 3) of finite
+    numbers, faces (M, 3) of whole numbers indexing them, face_part and face_zone with one entry per face. A negative
+    or too large index would otherwise wrap round or fail deep inside the geometry."""
+    def bad(why):
+        raise ValueError(f'mesh.npz is damaged: {why}')
+    try:
+        v, f = np.asarray(mesh['vertices']), np.asarray(mesh['faces'])
+        fp, fz = np.asarray(mesh['face_part']), np.asarray(mesh['face_zone'])
+    except (KeyError, TypeError, ValueError) as e:
+        bad(f'{type(e).__name__}: {e}')
+    if v.size and (v.ndim != 2 or v.shape[1] != 3 or v.dtype.kind not in 'fiu'):
+        bad(f'vertices must be an N × 3 array of numbers, not {v.dtype} {v.shape}')
+    f = f.reshape(-1, 3) if not f.size else f                           # (an empty body: no faces of any shape)
+    if f.ndim != 2 or f.shape[1] != 3 or (f.size and f.dtype.kind not in 'iu'):
+        bad(f'faces must be an M × 3 array of whole numbers, not {f.dtype} {f.shape}')
+    if fp.size != len(f) or fz.size != len(f) or (len(f) and (fp.dtype.kind not in 'iu' or fz.dtype.kind not in 'iu')):
+        bad('face_part and face_zone must hold one whole number per face')
+    if len(f) and (int(f.min()) < 0 or int(f.max()) >= len(v)):
+        bad(f'a face names vertex {int(f.min()) if int(f.min()) < 0 else int(f.max())} of {len(v)}')
+    if v.dtype.kind == 'f' and not np.isfinite(v).all():
+        bad('a vertex is not a finite number')
 
 
 # ---------------------------------------------------------------- the document's shape

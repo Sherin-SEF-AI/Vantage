@@ -594,6 +594,15 @@ class GroundTruthView(QWidget):
             self.show_frame()
 
     def show_frame(self):
+        try:
+            self._show_frame()
+        except (KeyError, TypeError, ValueError, IndexError) as e:
+            # a drive opened from disk is outside input: a frame whose record lacks a field (its timestamp, an
+            # object's id) is said on the canvas; an exception out of a Qt slot would end the application
+            self.canvas.set_view(None, (), f'{self.cam.currentData() or "camera"} · this frame\'s ground truth does '
+                                           f'not read ({type(e).__name__}: {e})')
+
+    def _show_frame(self):
         self.timer.stop()
         fr = self._frames()
         if not fr:

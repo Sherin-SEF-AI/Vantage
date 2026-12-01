@@ -32,6 +32,7 @@ class _LoadSig(QObject):
     loaded = pyqtSignal(object)
     failed = pyqtSignal(str)
     progress = pyqtSignal(float)
+    ended = pyqtSignal(int, object, str)        # from the loader thread: (load number, mesh or None, error or '')
 
 
 class PreviewScene(QObject):
@@ -280,6 +281,8 @@ class ImportWizard(VDialog):
         self.sig = _LoadSig()
         self.sig.loaded.connect(self._loaded)
         self.sig.failed.connect(self._failed)
+        self.sig.ended.connect(self._load_ended)
+        self._load_n = 0                # the newest load: a file dropped while another loads replaces it
         self.setAcceptDrops(True)
         lay = QHBoxLayout(self.body)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -687,16 +690,28 @@ class ImportWizard(VDialog):
         self.f_name.setText(os.path.basename(path))
         self.f_meta.setText('Loading…')
         self.err.hide()
+        self._load_n += 1
+        n, sig = self._load_n, self.sig
 
         def run():
+            # the result goes back with its number: a large file still loading when another was dropped finished
+            # last and its mesh replaced the newer file's, under the newer file's name
             try:
                 lm = loaders.load_mesh(path)
-                self.sig.loaded.emit(lm)
+                sig.ended.emit(n, lm, '')
             except loaders.MeshLoadError as e:
-                self.sig.failed.emit(str(e))
+                sig.ended.emit(n, None, str(e) or 'the file could not be read')
             except Exception as e:
-                self.sig.failed.emit(f'{type(e).__name__}: {e}')
+                sig.ended.emit(n, None, f'{type(e).__name__}: {e}')
         threading.Thread(target=run, daemon=True).start()
+
+    def _load_ended(self, n, lm, error):
+        if n != self._load_n:
+            return                      # an older load: the file it read is no longer the one chosen
+        if error:
+            self.sig.failed.emit(error)
+        else:
+            self.sig.loaded.emit(lm)
 
     def _failed(self, msg):
         self.f_meta.setText('')

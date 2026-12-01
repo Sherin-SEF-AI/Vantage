@@ -3,6 +3,7 @@ ROI and seams."""
 from __future__ import annotations
 
 import math
+import weakref
 
 import numpy as np
 from PyQt6.QtCore import Qt, QPointF, QRectF, QTimer, pyqtSignal, QLineF
@@ -15,6 +16,7 @@ from .theme import THEME, mono, sans
 from . import guides, maps
 
 _unproj_cache = {}
+DRAG_CUBE_REACH_M = 0.05    # during a drag a camera image reuses the occlusion map from up to this far away
 
 
 def _unproject(intr, w, h):
@@ -32,8 +34,9 @@ def _unproject(intr, w, h):
     return d, th
 
 
-def render_camera(project, engine, cam, w, h, result=None, grid_step=0.5, draw_roi=True, draw_seams=True):
-    """Returns (QImage, stats dict)."""
+def render_camera(project, engine, cam, w, h, result=None, grid_step=0.5, draw_roi=True, draw_seams=True, cube=None):
+    """Returns (QImage, stats dict). cube: the occlusion map to use instead of the one at the camera's position (a
+    drag passes the map from a moment ago, as the camera light does: building a new one cost ~26 ms a step)."""
     intr = resolve(project.module_for(cam), project.lens_for(cam))
     d_opt, th = _unproject(intr, w, h)
     R, W2O = camera_frames(cam)
@@ -48,7 +51,8 @@ def render_camera(project, engine, cam, w, h, result=None, grid_step=0.5, draw_r
     shade = np.zeros(len(dw), np.uint8)
     vg = engine.vehicle_geom(project)
     if vg is not None:
-        cube = engine.cube(pos)
+        if cube is None:
+            cube = engine.cube(pos)
         body_d, shade = cube.lookup(dw)
     body = valid & np.isfinite(body_d) & (body_d < np.where(ground, tg, np.inf))
     ground_vis = ground & ~body
@@ -72,9 +76,13 @@ def render_camera(project, engine, cam, w, h, result=None, grid_step=0.5, draw_r
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     sx, sy = w / intr.width, h / intr.height
 
-    def poly(P, pen):
-        if len(P) < 2:
+    def polys(lines, pen):
+        """Polylines on the ground drawn through the lens, cut where the body hides them: all of them projected and
+        looked up in one go (one call per line, and a Python loop over every point, took most of a frame)."""
+        lines = [np.asarray(P, float) for P in lines if len(P) >= 2]
+        if not lines:
             return
+        P = np.concatenate(lines)
         dv = P - pos
         dist = np.linalg.norm(dv, axis=1)
         opt = dv @ W2O.T
@@ -82,35 +90,44 @@ def render_camera(project, engine, cam, w, h, result=None, grid_step=0.5, draw_r
         if vg is not None:
             bd, _ = cube.lookup(dv)
             ok &= bd > dist - 0.03
+        same = np.ones(len(P) - 1, bool)                 # point i and i + 1 belong to one line
+        same[np.cumsum([len(x) for x in lines])[:-1] - 1] = False
+        keep = same & ok[:-1] & ok[1:] & (np.abs(u[:-1] - u[1:]) * sx < w / 3)
         p.setPen(pen)
-        segs = []
-        for i in range(len(P) - 1):
-            if ok[i] and ok[i + 1] and abs(u[i] - u[i + 1]) * sx < w / 3:
-                segs.append(QLineF(u[i] * sx, v[i] * sy, u[i + 1] * sx, v[i + 1] * sy))
-        if segs:
-            p.drawLines(segs)
+        idx = np.nonzero(keep)[0]
+        if len(idx):
+            us, vs = u * sx, v * sy
+            p.drawLines([QLineF(us[i], vs[i], us[i + 1], vs[i + 1]) for i in idx.tolist()])
+
+    def poly(P, pen):
+        polys([P], pen)
 
     R_ = 7.0
     gx0, gy0 = math.floor((pos[0] - R_) / grid_step) * grid_step, math.floor((pos[1] - R_) / grid_step) * grid_step
     pen = QPen(QColor(235, 235, 230, 120), 1)
+    grid = []
     for k in np.arange(0, 2 * R_ + 1e-6, grid_step):
         xs = np.arange(-R_, R_, 0.04)
-        poly(np.c_[np.full_like(xs, gx0 + k), pos[1] + xs, np.zeros_like(xs)], pen)
-        poly(np.c_[pos[0] + xs, np.full_like(xs, gy0 + k), np.zeros_like(xs)], pen)
+        grid.append(np.c_[np.full_like(xs, gx0 + k), pos[1] + xs, np.zeros_like(xs)])
+        grid.append(np.c_[pos[0] + xs, np.full_like(xs, gy0 + k), np.zeros_like(xs)])
+    polys(grid, pen)
     res = result
     if res is not None and draw_roi:
         pen = QPen(QColor(250, 250, 245, 230), 1.4, Qt.PenStyle.CustomDashLine)
         pen.setDashPattern([4, 3])
+        outline = []
         for b in res.grid.boundary:
-            bb = np.asarray(b)
-            # densify
-            seg = []
-            for a, c in zip(bb[:-1], bb[1:]):
-                n = max(2, int(np.linalg.norm(c - a) / 0.04))
-                seg.append(np.linspace(a, c, n, endpoint=False))
-            if seg:
-                P = np.concatenate(seg)
-                poly(np.c_[P, np.zeros(len(P))], pen)
+            bb = np.asarray(b, float)
+            if len(bb) < 2:
+                continue
+            # densify: each edge from a to c in n steps of about 4 cm (as np.linspace(a, c, n, endpoint=False))
+            a, c = bb[:-1], bb[1:]
+            n = np.maximum(2, (np.linalg.norm(c - a, axis=1) / 0.04).astype(int))
+            seg = np.repeat(np.arange(len(a)), n)
+            k = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
+            P = a[seg] + k[:, None] * ((c - a) / n[:, None])[seg]
+            outline.append(np.c_[P, np.zeros(len(P))])
+        polys(outline, pen)
     if res is not None and draw_seams and res.seams:
         pen = QPen(QColor(250, 250, 245, 200), 1.2, Qt.PenStyle.CustomDashLine)
         pen.setDashPattern([2, 2])
@@ -139,11 +156,16 @@ class CamImageView(QWidget):
         self.label = ''
         self._img = None
         self._key = None
+        self._cube = None               # (uid, weak ref to the occlusion map) of the last image: a drag reuses it
         self.stats = {}
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(40)
         self.timer.timeout.connect(self._render)
+        self._drag_timer = QTimer(self)     # after a drag: the image again, with the map of where the camera is
+        self._drag_timer.setSingleShot(True)
+        self._drag_timer.setInterval(300)
+        self._drag_timer.timeout.connect(self._drag_check)
         st = ctx.store
         # bound methods (not lambdas) so Qt drops the connections when this widget is deleted
         st.changed.connect(self._on_change)
@@ -161,6 +183,12 @@ class CamImageView(QWidget):
 
     def _on_change(self, *_):
         self.schedule()
+
+    def _drag_check(self):
+        if self.ctx.store.dragging:
+            self._drag_timer.start()
+        else:
+            self.schedule()
 
     def _on_theme(self, *_):
         self._key = None
@@ -196,13 +224,32 @@ class CamImageView(QWidget):
         w, h = max(int(w * k), 16), max(int(h * k), 12)
         res = self.ctx.analysis.result
         # the resolved intrinsics, not just the lens id: lens edits and unit calibrations change the image too
+        dragging = bool(self.ctx.store.dragging)
         key = (cam.x, cam.y, cam.z, cam.yaw, cam.pitch, cam.roll, intr, cam.slot, w, h, id(res), THEME.name,
-               id(project.vehicle.mesh))
+               id(project.vehicle.mesh), dragging)
         if key == self._key:
             return
         try:
-            self._img, self.stats = render_camera(project, self.ctx.analysis.engine, cam, w, h, res)
+            eng = self.ctx.analysis.engine
+            cube = None
+            vg = eng.vehicle_geom(project)
+            if vg is not None:
+                pos = cam.pos()
+                if dragging:                    # a map already built here, else the last one if it is within reach
+                    cube = eng.cubes.peek(vg.occ, pos)
+                    last = self._cube[1]() if self._cube is not None and self._cube[0] == cam.uid else None
+                    if cube is None and last is not None and \
+                            float(np.linalg.norm(np.asarray(last.pos, float) - pos)) <= DRAG_CUBE_REACH_M:
+                        cube = last
+                if cube is None:
+                    cube = eng.cube(pos)
+                # held weakly: the engine's cache decides how long a map lives (every view holding its last map kept
+                # one 10 MB map per view alive past the cache)
+                self._cube = (cam.uid, weakref.ref(cube))
+            self._img, self.stats = render_camera(project, eng, cam, w, h, res, cube=cube)
             self._key = key
+            if dragging:                        # drawn with a borrowed map: drawn again once the drag is over
+                self._drag_timer.start()
         except Exception as ex:  # keep the panel alive on odd geometry
             self._img = None
             print('camera render failed:', ex)

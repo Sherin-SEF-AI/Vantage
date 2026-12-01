@@ -38,6 +38,12 @@ FORMATS18 = {
     'camera_labels': dict(folder='camera_labels', group='Documents', module='camera_labels',
                           label='Camera labels: tag, lens, port, unit id and QR per camera (A4 PDF)',
                           ext='PDF, JSON', default=False),
+    # round 20: live stitching (core/stitch_views.py); the bowl views' rows come from core/bowl.py's functions
+    'pano_lut': dict(folder='pano_lut', group='Surround view', module='stitch_views',
+                     label='360 panorama remap tables', ext='JSON, NPZ, BIN, C++, PY', default=False),
+    'bowl_view_lut': dict(folder='bowl_view_lut', group='Surround view', module='bowl',
+                          label='3D bowl view remap tables (presets chosen in the settings)',
+                          ext='JSON, NPZ, BIN, PNG, C++, PY', default=False),
 }
 
 

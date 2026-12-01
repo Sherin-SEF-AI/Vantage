@@ -247,7 +247,8 @@ class HarnessSettings:
             if len(ents) >= MAX_ENTRIES:
                 break
         s.entries = ents
-        for k, ok in (('assign', lambda v: isinstance(v, str) and v), ('cables', lambda v: v in CABLES)):
+        for k, ok in (('assign', lambda v: isinstance(v, str) and v),
+                      ('cables', lambda v: isinstance(v, str) and v in CABLES)):     # (a list would not hash)
             src = d.get(k)
             setattr(s, k, {str(u)[:40]: v for u, v in (src.items() if isinstance(src, dict) else ()) if ok(v)})
         ex = d.get('extra')

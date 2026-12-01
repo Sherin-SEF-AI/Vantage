@@ -278,8 +278,12 @@ class Server:
                 env['VK_DRIVER_FILES'] = env['VK_ICD_FILENAMES'] = icd
         self.env = env
         log = open(self.log_path, 'w') if self.log_path else subprocess.DEVNULL
-        self.proc = subprocess.Popen(self.command(), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                     env=env, start_new_session=True, cwd=self.root)
+        try:
+            self.proc = subprocess.Popen(self.command(), stdout=log, stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, env=env, start_new_session=True, cwd=self.root)
+        finally:
+            if log is not subprocess.DEVNULL:
+                log.close()                             # the server writes through its own copy of the descriptor
         self.started = time.time()
 
     @property

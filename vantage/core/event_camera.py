@@ -938,8 +938,11 @@ def _box_hit(P, D, lo, hi):
     with np.errstate(divide='ignore', invalid='ignore'):
         t1 = (lo[None] - P[None]) / D if P.ndim == 1 else (lo - P) / D
         t2 = (hi[None] - P[None]) / D if P.ndim == 1 else (hi - P) / D
-    tmin = np.nanmax(np.minimum(t1, t2), axis=1)
-    tmax = np.nanmin(np.maximum(t1, t2), axis=1)
+    # fmax / fmin skip a NaN (0/0 on a face the ray runs along) exactly as nanmax / nanmin do, without their copies:
+    # the tunnel calls this for every frame (about a seventh of the study's time went to nanmax and nanmin)
+    lo_, hi_ = np.minimum(t1, t2), np.maximum(t1, t2)
+    tmin = np.fmax(np.fmax(lo_[:, 0], lo_[:, 1]), lo_[:, 2])     # column by column: a reduce over the short axis is
+    tmax = np.fmin(np.fmin(hi_[:, 0], hi_[:, 1]), hi_[:, 2])     # slow
     return np.where((tmax >= tmin) & (tmin > 1e-6), tmin, np.inf)
 
 
@@ -1286,7 +1289,10 @@ def _findings(res: EventResult) -> list:
             _f(out, sev, 'blur', f'{tag}: a moving edge is placed within {e["spread_px"]:.2f} px (10–90 % of its '
                                  f'events; {e["spread_us"]:.0f} µs) where {b["rgb_tag"]}\'s {b["exposure_ms"]:g} ms '
                                  f'exposure smears {b["rgb_smear_px"]:.1f} px at {st.speed_kmh:g} km/h; the events '
-                                 f'lag the edge by {e["lag_px"]:.2f} px ({e["lag_us"]:.0f} µs).', u)
+                                 # a pixel fires once the edge has covered the threshold's share of it, often before
+                                 # the edge's centre reaches the pixel's: "lag by -0.05 px" read as a sign slip
+                                 f'{"lag" if e["lag_px"] >= 0 else "lead"} the edge\'s centre by '
+                                 f'{abs(e["lag_px"]):.2f} px ({abs(e["lag_us"]):.0f} µs).', u)
         ev, rg = tn['event'], tn.get('rgb')
         ev_text = (f'{tag} sees it in every {st.window_ms:g} ms window while it is in view' if ev['blind_s'] == 0 else
                    f'{tag} misses it for {1000 * ev["blind_s"]:.0f} ms (fewer than {st.min_target_events} events '

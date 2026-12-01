@@ -59,9 +59,11 @@ def _table(cols):
         it.setToolTip(tip)
         t.setHorizontalHeaderItem(c, it)
     hh = t.horizontalHeader()
-    hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-    for c in range(1, len(cols)):
+    # every column to its contents and the last one takes the room left: a stretched first column was squeezed to
+    # "…" (the lidar's tag gone) when the others needed more than the pane; now the table scrolls instead
+    for c in range(len(cols)):
         hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+    hh.setStretchLastSection(True)
     return t
 
 
@@ -254,10 +256,10 @@ class FmcwPage(PageBase):
         self.t_lid.itemSelectionChanged.connect(self._lidar_row)
         al.addWidget(self.t_lid)
         al.addWidget(label('Objects of the shown sweep', bold=True))
-        self.t_obj = _table((('Object', 'Name and class'), ('Speed', 'Over the ground, m/s'),
+        self.t_obj = _table((('Object', 'Name and class'), ('Speed m/s', 'Over the ground, m/s'),
                              ('Points', 'Returns on it'), ('Found', 'Share flagged moving'),
                              ('Across', 'Share moving across the ray (Doppler cannot see it move)'),
-                             ('Own v_r', 'Mean own radial velocity, m/s')))
+                             ('Own v_r m/s', 'Mean own radial velocity, m/s')))
         al.addWidget(self.t_obj)
         right.addWidget(a)
         b = QWidget()

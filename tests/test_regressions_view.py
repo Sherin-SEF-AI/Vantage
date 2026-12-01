@@ -80,7 +80,8 @@ def test_bowl_view_projects_the_parking_scene(app, win, tmp_path):
     assert ctl.shape.height_m == pytest.approx(3.4) and ctl.draw.vertices[:, 2].max() == pytest.approx(3.4, abs=1e-3)
     pg.bowl_view('Rear left')
     _wait(app, lambda: pg.bowl._anim is None, 5)
-    assert pg.bowl.cam.az == pytest.approx(-155.0, abs=0.5) or pg.bowl.cam.az == pytest.approx(205.0, abs=0.5)
+    # the stitched bowl view's rear_left preset (round 20): the eye behind and to the car's left (y left)
+    assert pg.bowl.cam.az == pytest.approx(135.0, abs=0.5) or pg.bowl.cam.az == pytest.approx(-225.0, abs=0.5)
     paths = pg.export_bowl(str(tmp_path))
     assert {os.path.basename(x) for x in paths} >= {'bowl.obj', 'bowl_lut.npz', 'bowl_lut.json', 'bowl.png'}
     ctl.set_source('sectors')

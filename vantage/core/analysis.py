@@ -28,6 +28,14 @@ from .rig import merge, rig_key, rig_mesh
 from .project import Project, Variant, Camera, ROI
 
 HIST_EDGES = np.array([0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1e9], float)
+# the most ground cells an analysis takes: about 275 bytes a cell at the peak with six cameras (measured on the sample's
+# data rig), so some 2 GB. A 2 m ROI at 1 cm is 0.6 million cells, 50 m at 5 cm 4.2 million; a finer grid over a wide
+# ROI (a hand-edited file, a cell of a millimetre) would take the machine's memory, so it is refused with a reason
+MAX_GRID_CELLS = 8_000_000
+
+
+class GridTooLarge(ValueError):
+    """The ROI at this cell size is more ground cells than MAX_GRID_CELLS."""
 
 
 # ------------------------------------------------------------------ vehicle geometry
@@ -140,6 +148,11 @@ def compute_roi(vg: VehicleGeom, roi: ROI, cell: float) -> RoiGrid:
         xmin, ymin, xmax, ymax = lo[0] - m, lo[1] - m, hi[0] + m, hi[1] + m
     nx = int(math.ceil((xmax - xmin) / cell))
     ny = int(math.ceil((ymax - ymin) / cell))
+    if nx * ny > MAX_GRID_CELLS:
+        raise GridTooLarge(f'The ground grid would hold {nx * ny / 1e6:.1f} million cells ({nx} × {ny} at '
+                           f'{cell * 100:g} cm), more than the {MAX_GRID_CELLS / 1e6:g} million the analysis takes '
+                           f'(about {nx * ny * 275 / 1e9:.1f} GB with six cameras). Use a coarser ground resolution '
+                           f'(Preferences ▸ Ground resolution) or a smaller ROI.')
     x0, y0 = xmin, ymin
     body = vg.body.plan_mask(x0, y0, cell, nx, ny)
     src = body.copy()
@@ -680,8 +693,8 @@ def compute_seams(grid, evals, variant, centre, D, V):
         own = rel < span
         sector[own] = order[(k + 1) % n]
     half = variant.blend_m / 2
+    X, Y = np.meshgrid(grid.xs - centre[0], grid.ys - centre[1])
     for k, ang in enumerate(angles_out):
-        X, Y = np.meshgrid(grid.xs - centre[0], grid.ys - centre[1])
         along = X * math.cos(ang) + Y * math.sin(ang)
         perp = np.abs(-X * math.sin(ang) + Y * math.cos(ang))
         blend |= (along > 0) & (perp < half)

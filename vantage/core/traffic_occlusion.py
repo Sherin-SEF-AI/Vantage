@@ -157,7 +157,7 @@ def clean_neighbour(d, n=0) -> Neighbour | None:
     """A neighbour from what a project file may hold; None when it is unusable (no position, a size of zero)."""
     if not isinstance(d, dict):
         return None
-    kind = d.get('kind') if d.get('kind') in SIZES else 'car'
+    kind = d.get('kind') if isinstance(d.get('kind'), str) and d['kind'] in SIZES else 'car'
     size = dict(zip(('length', 'width', 'height'), SIZES[kind]))
     vals = {}
     for k, (lo, hi) in NEIGHBOUR_LIMITS.items():

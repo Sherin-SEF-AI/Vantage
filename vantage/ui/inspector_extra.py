@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 
 import numpy as np
 from PyQt6.QtCore import Qt
@@ -188,16 +189,20 @@ class TargetsPage(Page):
         self.rows.committed.connect(lambda v: self._ts('rows', int(max(2, v))))
         self.cols = ScrubSpinBox('', 'plain', 0, '', step=1)
         self.cols.committed.connect(lambda v: self._ts('cols', int(max(2, v))))
-        s.row('Pattern', self.pattern, self.rows, self.cols)
+        # the pattern on a row of its own, and the labels as wide as "Cameras per target": in one row with the
+        # square counts the pattern read "Che", and the label was cut off at the Inspector's width
+        lw = LABEL_W + 30
+        s.row('Pattern', self.pattern, label_w=lw)
+        s.row('Squares', self.rows, self.cols, label_w=lw, tip='The board\'s squares: rows × columns')
         self.square = ScrubSpinBox('', 'plain', 0, 'mm', step=5)
         self.square.committed.connect(lambda v: self._ts('square_mm', max(10.0, v)))
-        s.row('Square', self.square)
+        s.row('Square', self.square, label_w=lw)
         self.cpt = ScrubSpinBox('≥', 'plain', 0, '', step=1)
         self.cpt.committed.connect(lambda v: self._ts('cams_per_target', int(max(1, v))))
-        s.row('Cameras per target', self.cpt)
+        s.row('Cameras per target', self.cpt, label_w=lw)
         self.dob = ScrubSpinBox('≥', 'plain', 1, 'px/cm', step=0.1)
         self.dob.committed.connect(lambda v: self._ts('min_density', max(0.1, v)))
-        s.row('Density on board', self.dob)
+        s.row('Density on board', self.dob, label_w=lw)
         self.lay.addWidget(s)
         self.t = _table(['#', 'X m', 'Y m', 'Seen by', ''], 3)
         self.t.cellClicked.connect(self._row_clicked)
@@ -240,13 +245,14 @@ class TargetsPage(Page):
     def _add(self, kind):
         p = self.project
         st = p.target_settings
-        n = len(p.targets) + 1
+        from .ops import free_target_name
+        name = free_target_name(p)
         res = self.ctx.analysis.result
         x = (res.grid.x0 + res.grid.nx * res.grid.cell) - 0.8 if res else 4.0
 
         def fn(pj):
-            pj.targets.append(Target(name=f'T{n}', x=round(x, 2), y=0.0, pattern=kind, rows=st.rows, cols=st.cols, square_mm=st.square_mm))
-        self.ctx.store.edit('targets', fn, f'Added target T{n}')
+            pj.targets.append(Target(name=name, x=round(x, 2), y=0.0, pattern=kind, rows=st.rows, cols=st.cols, square_mm=st.square_mm))
+        self.ctx.store.edit('targets', fn, f'Added target {name}')
         self.ctx.analysis.request()
 
     def _auto(self):
@@ -327,15 +333,23 @@ class TargetsPage(Page):
             rows.append({'name': t.name, 'x': round(t.x - o[0], 3), 'y': round(t.y - o[1], 3), 'yaw': t.yaw, 'pattern': t.pattern,
                          'rows': t.rows, 'cols': t.cols, 'square_mm': t.square_mm,
                          'seen_by': [x[1] for x in s.seen_by] if s else []})
-        if path.endswith('.json'):
-            with open(path, 'w') as fh:
-                json.dump({'frame': p.frame_label, 'targets': rows}, fh, indent=1)
-        else:
-            with open(path, 'w') as fh:
-                fh.write('name,x_m,y_m,yaw_deg,pattern,rows,cols,square_mm,seen_by\n')
-                for r in rows:
-                    fh.write(f"{r['name']},{r['x']:.3f},{r['y']:.3f},{r['yaw']:.1f},{r['pattern']},{r['rows']},{r['cols']},"
-                             f"{r['square_mm']:.0f},{' '.join(r['seen_by'])}\n")
+        try:
+            if path.endswith('.json'):
+                with open(path, 'w', encoding='utf-8') as fh:
+                    json.dump({'frame': p.frame_label, 'targets': rows}, fh, indent=1)
+            else:
+                import csv
+                # a name is the user's text: the csv module quotes one with a comma in it (it split the row before)
+                with open(path, 'w', encoding='utf-8', newline='') as fh:
+                    w = csv.writer(fh, lineterminator='\n')
+                    w.writerow(['name', 'x_m', 'y_m', 'yaw_deg', 'pattern', 'rows', 'cols', 'square_mm', 'seen_by'])
+                    for r in rows:
+                        w.writerow([r['name'], f"{r['x']:.3f}", f"{r['y']:.3f}", f"{r['yaw']:.1f}", r['pattern'],
+                                    r['rows'], r['cols'], f"{r['square_mm']:.0f}", ' '.join(r['seen_by'])])
+        except OSError as e:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, 'Could not export the target positions', f'{os.path.basename(path)}: {e}')
+            return
         self.ctx.msg(f'Exported {len(rows)} target positions to {path}')
 
     def refresh(self):

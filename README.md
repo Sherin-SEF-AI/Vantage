@@ -35,7 +35,7 @@ full reference. A 70-minute tour of the app is on YouTube: <https://youtu.be/s0T
   folders, and teams share them through a self-hosted lab server.
 - **Ask for it.** The **Copilot** (Groq or Claude, with your own key) turns a request into a plan with every value and
   its reason, and nothing runs until you approve it. Claude Code and Claude Desktop can also work on a design over MCP
-  (133 tools, resources, prompts and background jobs), read-only or limited to the groups of tools you allow. The
+  (134 tools, resources, prompts and background jobs), read-only or limited to the groups of tools you allow. The
   assistant's paid calls are kept in a cost ledger on your computer, with an optional monthly cap.
 
 The same engine serves production surround-view systems: stitched bird's-eye remap tables, a 3D bowl view, parking

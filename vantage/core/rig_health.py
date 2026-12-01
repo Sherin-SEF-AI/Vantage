@@ -67,13 +67,21 @@ class HealthSettings:
 
     @staticmethod
     def from_dict(d) -> 'HealthSettings':
+        """Tolerant of a file's junk (the edge watchdog's config, a saved snapshot): unknown keys, values that are not
+        numbers, and NaN, infinite or negative thresholds (which would switch a check off without a word) keep their
+        defaults; a statistics window and a freeze count must be above zero."""
         s = HealthSettings()
-        for k, v in (d or {}).items():
+        for k, v in (d.items() if isinstance(d, dict) else ()):
             if k in HealthSettings.__dataclass_fields__:
                 try:
-                    setattr(s, k, type(getattr(s, k))(v))
-                except (TypeError, ValueError):
-                    pass
+                    if isinstance(v, bool):
+                        raise TypeError
+                    val = type(getattr(s, k))(float(v)) if isinstance(getattr(s, k), int) else float(v)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not math.isfinite(val) or val < 0 or (val == 0 and k in ('window_s', 'freeze_frames')):
+                    continue
+                setattr(s, k, val)
         return s
 
 
@@ -539,7 +547,8 @@ class RigMonitor:
                 eng = Engine()
             return SyntheticSource(synthetic_render(project.snapshot(), eng, cam), synthetic_fps(s.spec, mod.fps),
                                    (mod.width_px, mod.height_px), spec=s.spec, on_frame=on_frame)
-        return LiveSource(s.spec, on_frame=on_frame)
+        mod = project.module_for(cam)
+        return LiveSource(s.spec, on_frame=on_frame, size=(mod.width_px, mod.height_px))
 
     # ---------------------------------------------------------------- running
     def start(self):
@@ -602,6 +611,26 @@ class RigMonitor:
         s = self.streams.get(key)
         return s.source.latest() if s is not None else None
 
+    def latest_frames(self, keys=None, preview: bool = False) -> dict:
+        """{camera tag: (frame, arrival time)} of every stream that has delivered a frame (keys: only these tags):
+        the newest full-resolution frame (RGB or grey uint8, a copy) and its time.monotonic() stamp, or with preview
+        the PREVIEW_W-wide preview (made at most PREVIEW_HZ a second; not a copy: read it, do not write it) and its
+        stamp. One call for everything that combines the cameras' frames (a stitched view of the live rig); compare
+        the stamps to see how far apart the frames were taken."""
+        out = {}
+        for key, s in self.streams.items():
+            if keys is not None and key not in keys:
+                continue
+            if preview:
+                with s.plock:
+                    f, t = s.preview, s.preview_t
+            else:
+                t = getattr(s.source, 'stamp', 0.0)
+                f = s.source.latest()
+            if f is not None:
+                out[key] = (f, float(t))
+        return out
+
     def snapshot(self, now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
         st = self.settings
@@ -657,9 +686,27 @@ class ExpectedView:
 
 
 def view_key(project, cam) -> tuple:
+    """What a camera's ExpectedView depends on: its pose, module and lens, its calibration (the record itself, not only
+    whether there is one: a new calibration moves the outline), the body and the rig parts and housings that block
+    it (a moved roof frame moves the outline too)."""
     m = project.vehicle.mesh
+    from . import housings as H
+    from .rig import rig_key
+    try:
+        hk = H.key(project)
+    except Exception:                        # noqa: BLE001 — a project the housings cannot read: the plain body
+        hk = None
     return (cam.x, cam.y, cam.z, cam.yaw, cam.pitch, cam.roll, cam.module_id, cam.lens_id, bool(cam.calib),
-            id(m), m.n_tris if m is not None else 0)
+            id(m), m.n_tris if m is not None else 0, _calib_digest(cam.calib), project.vehicle.occluder_target,
+            rig_key([r for r in getattr(project, 'rig', ()) if r.visible]), hk)
+
+
+def _calib_digest(calib) -> str:
+    if not calib:
+        return ''
+    import hashlib
+    import json
+    return hashlib.blake2b(json.dumps(calib, sort_keys=True, default=str).encode(), digest_size=8).hexdigest()
 
 
 def expected_view(project, engine, cam, width=640) -> ExpectedView:

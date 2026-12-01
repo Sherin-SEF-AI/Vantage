@@ -68,9 +68,10 @@ Weather (core.weather; the simulators take a SceneWeather, None for clear, which
 * Radar: a target's cross-section counts reduced by the two-way rain and fog loss at its distance (so its range
   shrinks as the radar equation says) and its reported RCS is lower by that loss.
 
-Modelling limits: synthetic geometry (boxes, cylinders, spheres), simple materials, one fixed sun, no weather, no
-multipath or beam divergence, one lidar return per beam, one radar detection per object, flat road, no suspension
-motion, actors at constant speeds that do not react to each other. The scene is for testing a pipeline (ingestion,
+Modelling limits: synthetic geometry (boxes, cylinders, spheres), simple materials, one fixed sun, weather only as
+the typical models above (none in clear weather), no multipath or beam divergence, one lidar return per beam, one
+radar detection per object, flat road, no suspension motion, actors at constant speeds that do not react to each
+other. The scene is for testing a pipeline (ingestion,
 labelling tools, loaders), not for training.
 """
 from __future__ import annotations

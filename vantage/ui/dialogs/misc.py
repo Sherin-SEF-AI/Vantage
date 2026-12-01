@@ -21,7 +21,7 @@ from ...core.rules import route_length, route_text
 from ..theme import THEME, mono, STATUS
 from ..widgets import label, button, ScrubSpinBox, SegmentedControl, hline, ROW_H, StatusLine
 from .. import icons
-from .base import VDialog
+from .base import VDialog, run_modal
 
 
 def confirm(parent, title, text, ok_text='OK', destructive=True) -> bool:
@@ -36,7 +36,7 @@ def confirm(parent, title, text, ok_text='OK', destructive=True) -> bool:
     o.clicked.connect(d.accept)
     d.buttons.addWidget(c)
     d.buttons.addWidget(o)
-    return bool(d.exec())
+    return bool(run_modal(d))
 
 
 def ask_text(parent, title, lab, default='') -> str | None:
@@ -54,7 +54,8 @@ def ask_text(parent, title, lab, default='') -> str | None:
     e.returnPressed.connect(d.accept)
     d.buttons.addWidget(c)
     d.buttons.addWidget(o)
-    return e.text().strip() if d.exec() else None
+    ok = run_modal(d)
+    return e.text().strip() if ok else None
 
 
 # ------------------------------------------------------------------------------------- preferences

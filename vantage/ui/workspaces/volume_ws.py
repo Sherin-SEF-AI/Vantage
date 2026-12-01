@@ -160,7 +160,8 @@ class VolumePage(QWidget):
         mg.setVerticalSpacing(2)
         self.metric = {}
         for i, (key, text) in enumerate((('blind', 'Blind volume'), ('pct', 'Share of the space'),
-                                         ('ground', 'Blind on the ground'), ('never', 'Nothing seen up to the top'),
+                                         ('ground', 'Blind at the lowest level'),
+                                         ('never', 'Nothing seen up to the top'),
                                          ('covered', 'Covered up to (≤ 1 % blind)'))):
             a = label(text, ink2=True)
             a.setFixedWidth(170)
@@ -276,7 +277,9 @@ class VolumePage(QWidget):
         m = vr.metrics
         self.metric['blind'].setText(f'{m["blind_m3"]:.2f} m³')
         self.metric['pct'].setText(f'{m["blind_pct"]:.1f} % of {m["roi_m3"]:.1f} m³')
-        self.metric['ground'].setText(f'{m["ground_blind_m2"]:.3f} m²')
+        # the lowest level is the middle of the first slab (half a level step up), not the ground itself: the
+        # coverage analysis's blind area (at the ground) differs from it a little, so the height is said
+        self.metric['ground'].setText(f'{m["ground_blind_m2"]:.3f} m² at {float(vr.z[0]) * 100:.1f} cm')
         self.metric['never'].setText(f'{m["never_seen_m2"]:.3f} m²')
         self.metric['covered'].setText(f'{m["covered_to_m"]:.2f} m')
         self.table.setRowCount(len(vr.objects))

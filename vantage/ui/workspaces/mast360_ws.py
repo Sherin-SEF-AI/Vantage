@@ -54,10 +54,12 @@ PART_FIELDS = (('frame_od_mm', 'Frame member Ø', 1, 'mm', 1.0, 'The rig frame m
 FIELD_LABEL = {k: t for k, t, *_ in FIELDS + PART_FIELDS}
 FIELD_LABEL.update(heights_m='heights', clearance_matters='clearance matters', include_current='current height',
                    frame_shape='frame shape', clamp_bolt='clamp bolt')
-HEIGHT_COLS = (('h', 'Lens centres above the mount surface, m'), ('Top', 'The camera\'s top above the ground, m'),
-               ('Clear', 'Against the clearance limit'), ('Hidden', 'Ground neither lens sees round the mast, m²'),
-               ('Out to', 'The farthest ground distance of the view limit, m'),
-               ('Mode', 'The mast\'s first bending mode, Hz'), ('1 g', 'The top\'s deflection under 1 g, mm'),
+HEIGHT_COLS = (('h m', 'Lens centres above the mount surface, m'),
+               ('Top m', 'The camera\'s top above the ground, m'),
+               ('Clear m', 'Against the clearance limit: the room left under it, m'),
+               ('Hidden m²', 'Ground neither lens sees round the mast, m²'),
+               ('Out to m', 'The farthest ground distance of the view limit, m'),
+               ('Mode Hz', 'The mast\'s first bending mode, Hz'), ('1 g mm', 'The top\'s deflection under 1 g, mm'),
                ('Seen by', 'Rig cameras that see the mast or the camera body'))
 AZ_COLS = (('Direction', 'About the mast: 0 ahead, 90 to the left'), ('Elevation', 'The lowest elevation either lens '
                                                                                   'sees there, °'),
@@ -328,7 +330,14 @@ class Mast360Page(PageBase):
         return 'Putting the 360 camera at each height and tracing its view…'
 
     def compute(self, snapshot, engine, progress, cancel):
-        return MS.run(snapshot, None, settings=MS.settings_of(snapshot), progress=progress, cancel=cancel)
+        res = MS.run(snapshot, None, settings=MS.settings_of(snapshot), progress=progress, cancel=cancel)
+        if res is None and not cancel():         # not cancelled: say why (the page said "Cancelled")
+            mesh = getattr(snapshot.vehicle, 'mesh', None)
+            if mesh is None or mesh.n_tris == 0:
+                raise ValueError('Nothing to study: the project has no vehicle body.')
+            raise ValueError('No height leaves room for the mast under the camera body: set taller heights, or less '
+                             'body above the lenses.')
+        return res
 
     def describe(self, res):
         rec = res.recommendation

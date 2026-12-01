@@ -362,6 +362,9 @@ class RecordingPage(SyncPage):
             i = grid.rowCount()
             grid.addWidget(a, i, 0)
             grid.addWidget(f, i, 1)
+            if key == 'write_mb_s':                 # the platform's drives' figure is often an assumption: say so
+                self.write_tag = label('', muted=True, small=True)
+                grid.addWidget(self.write_tag, i, 2)
             self.fields[key] = (f, scale)
         ll.addLayout(grid)
         lay.addWidget(w)
@@ -416,6 +419,11 @@ class RecordingPage(SyncPage):
         st['raw_bpp'] = self.ctx.store.project.ecu.bpp
         for key, (f, scale) in self.fields.items():
             f.set_value(st[key] * scale)       # leaves a field the user is typing in alone
+        src = RB.write_source(self.ctx.store.project)
+        tag = getattr(self, 'write_tag', None)
+        if tag is not None:
+            tag.setText('assumed' if src.startswith('assumed') else '')
+            tag.setToolTip('' if src == 'set' else 'From the compute platform: ' + src)
         self.cam_fmt.set_value(st['camera_format'])
         self.lidar_fmt.set_value(st['lidar_format'])
         self.radars.blockSignals(True)

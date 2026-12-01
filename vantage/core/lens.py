@@ -10,12 +10,12 @@ the Jacobian and the exporters use the same terms; all zero (the default) is the
 radial part only: the tangential terms are not a function of θ.
 
 The built-in library holds e-con Systems' automotive / GMSL2 / FPD-Link camera modules whose figures could be read on
-e-con's own public product pages (see LIBRARY_NOTE): each module and lens carries a `note` naming the page and the date
-it was read, and a figure e-con does not state is left as not given (0 or ''), never filled with a guess. e-con's
-public pages state each lens's field of view but not its focal length: a built-in lens's focal length is then derived
-from the stated FOV (the base projection that fits them best), and Kannala-Brandt terms are fitted so the model
-reproduces the stated FOV (fit_kb_to_fov). The FOV is a measurement e-con publishes; the focal length and the
-distortion curve between the stated angles are a model.
+e-con's own public product pages and datasheets (see LIBRARY_NOTE): each module and lens carries a `note` naming the
+source and the date it was read, and a figure e-con does not state is left as not given (0 or ''), never filled with a
+guess. e-con's public pages state each lens's field of view but mostly not its focal length: where no datasheet states
+it (all but the STURDeCAM31's H05R2 and H03R2) a built-in lens's focal length is derived from the stated FOV (the base
+projection that fits them best), and Kannala-Brandt terms are fitted so the model reproduces the stated FOV
+(fit_kb_to_fov). The FOV is a measurement e-con publishes; the distortion curve between the stated angles is a model.
 """
 from __future__ import annotations
 
@@ -201,8 +201,22 @@ class Module:
 
     @staticmethod
     def from_dict(d):
-        """Tolerant: older projects lack the newer fields (they take the defaults) and junk in them is dropped."""
+        """Tolerant: older projects lack the newer fields (they take the defaults) and junk in them is dropped. An image
+        size or pixel pitch that is not a positive number raises ValueError naming the module (every figure of the
+        camera follows from them; 0 divided by zero deep in a study)."""
         d = dict(d)
+        for k in ('width_px', 'height_px', 'pixel_um'):
+            if k in d:
+                v = d[k]
+                if isinstance(v, bool) or not (_f(v, -1.0) > 0) or (k != 'pixel_um' and _f(v) != int(_f(v))):
+                    raise ValueError(f'Module {d.get("id", "")!r}: {k} must be a positive '
+                                     f'{"number" if k == "pixel_um" else "whole number"}, not {v!r}')
+                if type(v) not in ((int, float) if k == 'pixel_um' else (int,)):    # (a number stays as written)
+                    d[k] = float(_f(v)) if k == 'pixel_um' else int(_f(v))
+        if 'fps' in d:                          # junk (NaN, negative, not a number): the dataclass's default
+            v = d['fps']
+            f = -1.0 if isinstance(v, bool) else _f(v, -1.0)
+            d['fps'] = (v if type(v) in (int, float) else f) if f >= 0 else 30.0
         modes = [SensorMode.from_dict(x) for x in (d.get('modes') if isinstance(d.get('modes'), list) else [])]
         d['modes'] = [m for m in modes if m is not None]
         d['window'] = _nums(d.get('window'), 5, ())
@@ -282,13 +296,30 @@ class Lens:
 
     @staticmethod
     def from_dict(d):
+        """Tolerant of older files (the newer fields take their defaults) and of junk in the figures a hand-edited
+        file can hold: lists of the wrong length or with text in them take their defaults, a measured sample that is
+        not a pair of numbers is dropped, a pixel aspect that is not a positive number is 1 (as resolve() always read
+        0). A focal length that is not a positive number raises ValueError naming the lens (no default would be
+        honest, and 0 put every ray at the image centre)."""
         d = dict(d)
-        for k in ('kb', 'sheet_fov', 'pp_offset_px'):
+        for k, n, default in (('kb', 4, (0.0, 0.0, 0.0, 0.0)), ('sheet_fov', None, (0.0, 0.0, 0.0)),
+                              ('pp_offset_px', 2, (0.0, 0.0))):
             if k in d:
-                d[k] = tuple(d[k])
+                d[k] = _nums(d[k], n, default)
+        if 'focal_mm' in d:
+            v = d['focal_mm']
+            if isinstance(v, bool) or not (_f(v, -1.0) > 0):
+                raise ValueError(f'Lens {d.get("id", "")!r}: focal_mm must be a positive number, not {v!r}')
+            d['focal_mm'] = float(v)
+        if 'aspect' in d:
+            d['aspect'] = _f(d['aspect'], 1.0) if _f(d['aspect'], 1.0) > 0 else 1.0
+        if 'max_half_deg' in d:
+            d['max_half_deg'] = max(0.0, _f(d['max_half_deg']))
         if d.get('focus_far_m') is None:
             d['focus_far_m'] = math.inf
-        d['measured'] = [tuple(p) for p in d.get('measured', [])]
+        meas = d.get('measured', [])
+        d['measured'] = [tuple(p) for p in (meas if isinstance(meas, (list, tuple)) else [])
+                         if len(_nums(p, 2)) == 2]
         d['note'] = d.get('note') if isinstance(d.get('note'), str) else ''
         d['radtan'] = _nums(d.get('radtan'), 5, RADTAN0)
         d['maker'] = d.get('maker').strip() if isinstance(d.get('maker'), str) else ''
@@ -422,16 +453,61 @@ def theta_of_r(r, f, projection, kb=(0, 0, 0, 0), radial=None):
     if projection == 'orthographic':
         return np.arcsin(np.clip(x, -1, 1))
     if projection == 'kannala_brandt':
-        t = np.array(x, float, copy=True)
+        # on the rising part of the curve only: a fitted or calibrated curve can fold back (r falls again past its
+        # top, kb_top), and there Newton's method could land on the falling branch or wander for an r past the top
+        top = kb_top(kb)
+        t = np.clip(np.array(x, float, copy=True), 0.0, top)
         for i in range(40):                 # Newton until converged (a strongly bent wide-angle fit needs ~20 steps)
             g = r_of_theta(t, 1.0, projection, kb) - x
             d = dr_dtheta(t, 1.0, projection, kb)
             t = t - g / np.where(np.abs(d) < 1e-9, 1e-9, d)
-            t = np.clip(t, 0, math.pi)
+            t = np.clip(t, 0, top)
             if i >= 11 and not np.any(np.abs(g) > 1e-15):
                 break
+        # a point Newton left short (an r past the top: no ray reaches it): bisection on the rising part, which
+        # gives the top for such an r, as _radial_inverse does for a rectilinear lens
+        bad = np.abs(r_of_theta(t, 1.0, projection, kb) - x) > 1e-12 * (1 + np.abs(x))
+        if np.any(bad):
+            lo, hi = np.zeros_like(t), np.full_like(t, top)
+            for _ in range(64):
+                mid = 0.5 * (lo + hi)
+                below = r_of_theta(mid, 1.0, projection, kb) < x
+                lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
+            t = np.where(bad, 0.5 * (lo + hi), t)
         return t
     raise ValueError(projection)
+
+
+_KB_TOPS = None
+
+
+def kb_top(kb) -> float:
+    """θ (radians, at most π) where a Kannala-Brandt curve r(θ) = θ·(1 + k1θ² + k2θ⁴ + k3θ⁶ + k4θ⁸) stops rising (π when
+    it rises all the way there). Past it two rays would share a pixel, so the model is not used beyond it: resolve()
+    ends the image half a degree before it and theta_of_r inverts the rising part only. Remembered per curve."""
+    global _KB_TOPS
+    key = tuple(float(v) for v in kb)
+    if _KB_TOPS is None:
+        from .cache import ResultCache
+        _KB_TOPS = ResultCache(256, 'lens kb_top')
+    hit = _KB_TOPS.get(key)
+    if hit is not None:
+        return hit
+    t = np.linspace(0.0, math.pi, 4097)[1:]
+    bad = np.flatnonzero(dr_dtheta(t, 1.0, 'kannala_brandt', key) <= 0)
+    if not len(bad):
+        top = math.pi
+    else:                                   # the first sample past the top: bisect the slope's sign change before it
+        lo, hi = (float(t[bad[0] - 1]) if bad[0] else 0.0), float(t[bad[0]])
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            if float(dr_dtheta(mid, 1.0, 'kannala_brandt', key)) > 0:
+                lo = mid
+            else:
+                hi = mid
+        top = lo
+    _KB_TOPS.put(key, top)
+    return top
 
 
 # ---------------------------------------------------------------- radial and tangential terms (rectilinear)
@@ -652,6 +728,12 @@ class Intrinsics:
             return np.stack([xn / n, yn / n, 1.0 / n], axis=-1), theta
         r = np.hypot(x, y)
         theta = theta_of_r(r, self.f_mm, self.projection, self.kb)
+        if self.projection == 'kannala_brandt':
+            # a pixel past the top of the curve (a calibration or fit that folds back inside the sensor): no ray
+            # reaches it, so it comes back past max_theta as the distorted rectilinear lens's do (it held some ray
+            # inside the field until 0.11, one that projects elsewhere)
+            miss = np.abs(r_of_theta(theta, self.f_mm, self.projection, self.kb) - r) > 1e-9 * (self.f_mm + r)
+            theta = np.where(miss, np.maximum(theta, self.max_theta + 1e-6), theta)
         s = np.where(r > 1e-12, np.sin(theta) / np.where(r > 1e-12, r, 1.0), 0.0)
         d = np.stack([x * s, y * s, np.cos(theta)], axis=-1)
         return d, theta
@@ -732,6 +814,10 @@ def resolve(module: Module, lens: Lens) -> Intrinsics:
             lim = radial_limit(radial_of(radtan))                    # at the top itself the magnification is zero)
             if math.isfinite(lim):
                 max_half = min(max_half, math.degrees(math.atan(lim)) - 0.5)
+    elif proj == 'kannala_brandt':      # likewise before a Kannala-Brandt curve folds back (a unit calibration's terms
+        top = kb_top(kb)                # can, inside the library lens's image circle); no built-in lens is cut by it
+        if top < math.pi:
+            max_half = min(max_half, math.degrees(top) - 0.5)
     win = _window(module)
     if win:     # a mode's view (core.sensor_modes): the principal point, stated on the full frame, seen in the window
         W, H, x0, y0, s = win
@@ -829,13 +915,15 @@ CHECKED = '2026-10-24'             # when e-con's pages were read for the figure
 VENDOR_CHECKED = '2026-11-04'      # when the other makers' pages (and e-con's newer ones) were read
 _E = 'https://www.e-consystems.com'
 LIBRARY_NOTE = (
-    'Built-in modules: e-con Systems camera modules, with the figures e-con states on its public product pages '
-    f'(read {CHECKED}; each entry names its page). A figure e-con does not state is left as not given (0 or blank) '
-    'and the app says so where it needs one (a power budget counts it 0 W and lists it). e-con states each lens\'s field of view but not '
-    'its focal length or aperture: the focal length is derived from the stated FOV with the base projection that fits '
-    'it best, and the distortion terms are fitted so the model reproduces the stated FOV within 0.5°. The resolution '
-    'between the stated angles, the centre resolution and the image circle are therefore modelled, not measured; a '
-    'unit calibration (Calibrate…) replaces them with your camera\'s own.')
+    'Built-in modules: e-con Systems camera modules first, with the figures e-con states on its public product pages '
+    f'and datasheets (read {CHECKED}; each entry names its source), then other makers\' (VENDOR_NOTE). A figure the '
+    'source does not state is left as not given (0 or blank) and the app says so where it needs one (a power budget '
+    'counts it 0 W and lists it). e-con\'s pages state each lens\'s field of view but mostly not its focal length or '
+    'aperture: where a datasheet states them (the STURDeCAM31\'s H05R2 and H03R2 lenses) they are used, otherwise the '
+    'focal length is derived from the stated FOV with the base projection that fits it best. No e-con datasheet gives '
+    'a distortion table, so the distortion terms are fitted so the model reproduces the stated FOV within 0.5°. The '
+    'resolution between the stated angles, the centre resolution and the image circle are therefore modelled, not '
+    'measured; a unit calibration (Calibrate…) replaces them with your camera\'s own.')
 
 
 def _module(mid, name, sensor, res, pixel_um, fmt, fps, *, shutter, dr_db, temp, size, urls, extra='', weight=0.0,

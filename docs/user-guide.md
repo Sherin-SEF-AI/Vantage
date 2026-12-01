@@ -369,7 +369,7 @@ It also scores the domain gap between your rig and nuScenes, KITTI or Tesla's ca
 
 ### Camera library
 
-**Where:** the Library panel; **Camera ▸ Change lens**; **Camera ▸ Edit module…**. There are 36 real modules with 52 lenses: 22 from e-con Systems (STURDeCAM, NileCAM, NeduCAM), and Leopard Imaging, D3 Embedded and Sekonix GMSL cameras, the nuScenes and KITTI cameras with their lenses, Blackfly S and LUCID Triton. Each has the figures from its maker's public pages and the date they were read; a figure the maker does not state is listed as not given. You can add your own modules: rectilinear, equidistant, equisolid, stereographic or measured Kannala–Brandt, imported from JSON, CSV or OpenCV YAML.
+**Where:** the Library panel; **Camera ▸ Change lens**; **Camera ▸ Edit module…**. There are 36 real modules with 51 lenses: 22 from e-con Systems (STURDeCAM, NileCAM, NeduCAM), and Leopard Imaging, D3 Embedded and Sekonix GMSL cameras, the nuScenes and KITTI cameras with their lenses, Blackfly S and LUCID Triton. Each has the figures from its maker's public pages and the date they were read; a figure the maker does not state is listed as not given. You can add your own modules: rectilinear, equidistant, equisolid, stereographic or measured Kannala–Brandt, imported from JSON, CSV or OpenCV YAML.
 
 > **Example.** To try a narrow lens ahead, select `F` and use **Camera ▸ Change lens** to switch from the STURDeCAM31 H05R2 (128.7° horizontal) to the H03R2 (54.0°). The perception range ahead grows and the ground near the bumper is lost. Undo, or keep it as a variant. [Reference](https://sherin-sef-ai.github.io/Vantage/docs.html#camera-library)
 
@@ -518,7 +518,7 @@ vantage rig.vantage --thermo-vib drift/   # exit 2 when a mount resonates in the
 
 ### Weather and night
 
-**Where:** **Analysis ▸ Weather and night…**. The conditions are clear, overcast, night (unlit or lit), light or heavy rain, fog and snow, each with figures you can edit. **Answers:** the range per object, camera, lidar and radar against clear weather. Picking a condition works the perception range out for it at once. While one condition stays picked, a study that takes more than a couple of seconds waits for **Run** after an edit, and its status line says that what it shows is stale.
+**Where:** **Analysis ▸ Weather and night…**. The conditions are clear, overcast, night (unlit or lit), light or heavy rain, fog and snow, each with figures you can edit. **Traffic** (right or left; on the Perception range page's weather section) says which side the traffic keeps to: the low beam's cut-off rises on the kerb side, the Thermal cameras at night page puts its pedestrian on that kerb and the wipers' default drive side follows it (left-hand traffic: right-hand drive). **Answers:** the range per object, camera, lidar and radar against clear weather. Picking a condition works the perception range out for it at once. While one condition stays picked, a study that takes more than a couple of seconds waits for **Run** after an edit, and its status line says that what it shows is stale.
 
 ```bash
 vantage rig.vantage --weather weather.json                          # every condition compared
@@ -618,7 +618,7 @@ vantage rig.vantage --isp isp/   # exit 2 when a seam keeps a critical step afte
 
 ### Materials, glass and wipers
 
-**Where:** **Analysis ▸ Materials, glass and wipers**. **Answers:** what each radar looks through (two-way loss, derated range, multipath risk), which cameras are behind glass and whether the wipers clear their view. `--materials materials.json` exits 2 when a radar looks into metal over half its field. [Reference](https://sherin-sef-ai.github.io/Vantage/docs.html#materials)
+**Where:** **Analysis ▸ Materials, glass and wipers**. **Answers:** what each radar looks through (two-way loss, derated range, multipath risk), which cameras are behind glass and whether the wipers clear their view. The wipers' drive side (LHD or RHD) is the one you choose; until you do it follows the project's traffic side (left-hand traffic: right-hand drive), and with no traffic side set it is left-hand drive, marked assumed. `--materials materials.json` exits 2 when a radar looks into metal over half its field. [Reference](https://sherin-sef-ai.github.io/Vantage/docs.html#materials)
 
 ### Mount brackets
 
@@ -695,6 +695,52 @@ vantage rig.vantage --suggest-simulations 4
 **Where:** **Analysis ▸ 360 video stitch…** (after Motion and shutter). For a rig that records a 360 video: wide cameras round the car stitched into an equirectangular panorama (azimuth across, elevation up and down). The page runs by itself: a panorama map of how many cameras see each direction (red none, amber one, green two or more, darker where the body, a rig part or a housing hides it) or of the best camera's pixels per degree against the panorama's, a table of the cameras and one of the seams. Its settings: which cameras are stitched (by default the cameras of one lens whose axes spread round the car, so the narrow cameras and a 360 camera on a mast stay out), the panorama's width (5760 px is 16 px per degree) and centre (the cameras' centroid unless you set it), where the stitcher sets its seams (far, or a distance) and a nearer distance to compare, the distances of the seam table, the standing object (1.7 m by 0.5 m, a person), whether the car blocks, the off-axis angles of the sampling and the sky limit you need. Also `--stitch360 stitch.json` (`--stitch360-width`, `--stitch360-cameras`, `--stitch360-stitch-m`), the export **360 video stitch** and the assistant's `get_stitch360`. **Answers:** per camera the half field of view across, up and down and to the corner (from the lens model, or the camera's own calibration when it has one) and the px/deg along and across a line through the image centre at chosen angles off the axis, with where it falls under the panorama's; round the horizon which cameras see each azimuth, the overlap at each seam, the degrees seen by two, and any gap (an Issue); per azimuth the top and bottom of what any camera sees, the lowest sky limit and the highest road limit; the share of the sphere seen by one and by two cameras, free and with the car blocking; per seam the baseline across the line of sight, the error at the join in panorama pixels at each distance, where it drops under a pixel, whether a near point falls into the gap (lost) or into both images (doubled), and from how far one camera sees a standing person at the seam whole.
 
 > **Example.** Four STURDeCAM31 cameras with the H05R2 lens on a roof frame at 1.58 m (front, left, rear, right): half field of view 64.46° across, 49.57° up and down, 85.07° to the corner; 15.24 px/deg on the axis, so a 5760 px panorama (16 px/deg) is a little wider than the cameras resolve (about 5590 px matches). The horizon has no gap and 155.8° of it is seen by two cameras; the sky limit drops to +36.1° beside the car and the road limit rises to −44.7° behind it; 77.9 % of the sphere is seen (39.8 % by two), 71.2 % (27.2 %) with the body, a mast and the housings. A seam's join is 158 to 169 px out at 5 m and under a pixel only beyond about 790 to 850 m with the seams set far. [Reference](https://github.com/Sherin-SEF-AI/Vantage/blob/main/docs/stitch360.md)
+
+### Live stitched views: 360 panorama and 3D bowl views
+
+**What:** remap tables that stitch the cameras live, on the car, into a **360 panorama** (equirectangular: forward in
+the middle, the car's left to the left, the sky at the top) or into a **3D bowl view** (the bowl the images are
+projected onto, seen by a virtual camera, as an in-car screen shows it), besides the bird's-eye view. Each view is a
+table like the bird's-eye one: per output pixel and camera, where to sample and a weight. The panorama takes its
+cameras, centre and seams from the **360 video stitch** study, so its seams are the study's. With a vehicle body it is
+projected onto the bowl (the floor round the car, then the wall; the sphere at the study's seam distance above the
+rim), so the ground near the car joins across the seams; `surface: sphere` uses the study's seam distance
+everywhere. Where the body hides a direction from every camera, a roof rig's panorama shows the roof as the best camera sees it;
+a body-mounted rig's centre is inside the car, so that region (the car's flanks, the floor under it) is painted dark
+grey instead. A bowl view's virtual camera
+orbits the body centre: `top` looks straight down, `front`, `rear`, `left` and `right` sit on that side, and the four
+corners (`front_left` …) look down at 35°; a custom pose and field of view are allowed, pinhole or fisheye. The car (the vehicle mesh with its rig parts, in the parts' colours with dark glass, smoothly
+shaded) is drawn over the body so the view has no hole. **Settings:** the views are saved with the project
+(`analysis.stitch_views`; by default a 3840-wide panorama, the top view and the four corners). **Export:**
+**360 panorama remap tables** and **3D bowl view remap tables** write one folder per view (`<view>.json`, `.npz`,
+`.txt`, per camera `<tag>_map.bin` and `<tag>_weight.bin`, `body_mask.bin`, a bowl view's `car.png`) with the
+stitchers in `stitcher/`: `view_stitch.py` (Python and OpenCV: still frames, V4L2, GStreamer or RTSP sources, several
+views from one capture, exposure balancing, a video per view) and `bev_stitch.cpp --tables` (C++). Large: a 3840-wide
+panorama of four cameras is about 300 MB of tables. **Command line:** `--stitch-frames DIR --view pano|bowl:PRESET|bev
+--out FILE` stitches still frames into a view. The assistant's tool `stitch_views` builds a view and stitches the
+synthetic parking scene into it (coverage, seams, body and empty pixels, times). [Method](stitch360.md#stitching-the-panorama-live)
+
+**In the window** (`ui/stitchview.py`): **Analysis ▸ 360 video stitch ▸ Stitched preview** stitches camera images into
+one view at a time: the 360 panorama, a bowl view (top, front, rear, left, right, the four corners) or the bird's-eye
+view, from the synthetic parking scene, the installation check's captures or the project's live streams. Its controls:
+the panorama's width and **Projection** (*Bowl*: the floor and wall round the car, so the ground near it lines up;
+*Sphere*: the 360 study's seam distance, shown beside it), the bowl view's field of view, **Balance exposure**, **Look
+around** (drag to turn a pinhole view cut from the panorama, wheel to zoom; off: the flat panorama with its seams
+marked), **Fit** or **1:1** with wheel zoom and drag to pan. A line under the image gives what the tables cover, show
+as the body and leave empty, the seams (camera pairs and azimuths), the build time and the stitch time (and the frame
+rate when live). The window builds a panorama at most 1920 px wide and a bowl view at most 1280 px; the tables are
+built as a job (in the job list, with Cancel), again when the design or a calibration changes, and a result for a
+design that changed meanwhile is dropped. Every choice is one undo step saved with the project
+(`analysis.stitch_views`); a view whose settings you change is among the views **File ▸ Export** writes. **Save
+image…** writes the stitched view as PNG; **Export tables…** writes the view shown, at its saved size, with the
+reference stitchers. **Calibrate ▸ Live rig ▸ Stitched** shows the same view from the frames the page receives (their
+640 px previews), at most 10 a second and fewer when a stitch takes longer; a stream that drops or stalls is greyed in
+the view and named under it. The 3D bowl (**Camera views**) shares the bowl shape, the images and the viewpoints with
+the bowl views, and takes **Live streams** as a source too.
+
+**On the phone:** the calibration coach's **Results** pane has a **Stitched** card when at least two cameras have a
+live stream: the panorama, the top and corner bowl views or the bird's-eye view, stitched on the Jetson at most 5
+times a second, to check the seams beside the car after applying a calibration. [Coach](auto-calibration.md#from-a-phone-the-calibration-coach)
 
 ### 360 camera mast
 
@@ -991,7 +1037,9 @@ HD (IMX646) and GenX320 with their makers' figures. Analysis ▸ Event cameras r
 camera and runs an event model on it (ESIM with v2e's noise, the stated latency at each pixel's illuminance, the
 readout's cap): the event rate, the data rate in EVT 2.0, 2.1 and 3.0 and whether the camera's link keeps up; how
 sharply it places a moving edge where the RGB cameras smear it; and a tunnel exit with a stopped car ahead, where an RGB
-camera's exposure has to catch up. A variant without an event camera gets a virtual one beside its front camera. In
+camera's exposure has to catch up. A variant without an event camera gets a virtual one beside its front camera. The
+study runs when the page first shows; with its default settings it takes about half a minute, so after an edit the
+result is marked out of date and **Run** brings it up to date (a run under 8 seconds still follows edits by itself). In
 CARLA an event camera records with the simulator's DVS camera, beside a reference view the model runs on, so each drive
 says how far the simulator and the model agree.
 
@@ -1269,7 +1317,7 @@ vantage --mcp --read-only --save-consent            # make it your standing choi
 
 A tool that is not allowed is left out of the list Claude sees, and a call to it answers with an ordinary error that says how you allow it. A standing choice saved with `--save-consent` is held by the Vantage window itself for every client, whatever flags that client's server was started with; the stricter of the two always holds. The same standing choice is in **File ▸ Preferences ▸ Claude (MCP)**: a **Read-only** switch, a box per group with what the group does, and a line saying what is in force (your choice and this window's own flags; a server started with `--read-only`, `--allow` or `--deny` is stricter still, and `vantage --mcp --show-consent` shows what it holds). It is stored when you press OK, and a running server sees it within seconds. A read-only server with no window open needs its project on the command line (`--mcp-project FILE`), since opening another one is not a read.
 
-**Fewer tools in the list.** By default the server lists 102 tools instead of all 133: the 31 tools that only read one study's stored result with no options of their own (`get_power_budget`, `get_sync_plan`, `get_clock_tree` …) are read through one, `get_studies` (`study: "power_budget"`; `study: "list"` names them all). Each of them still works when called by its own name, so existing client set-ups and recorded sessions keep working. `vantage --mcp --tools all` (or `VANTAGE_MCP_TOOLS=all`) lists every tool as before.
+**Fewer tools in the list.** By default the server lists 103 tools instead of all 134: the 31 tools that only read one study's stored result with no options of their own (`get_power_budget`, `get_sync_plan`, `get_clock_tree` …) are read through one, `get_studies` (`study: "power_budget"`; `study: "list"` names them all). Each of them still works when called by its own name, so existing client set-ups and recorded sessions keep working. `vantage --mcp --tools all` (or `VANTAGE_MCP_TOOLS=all`) lists every tool as before.
 
 **Long results come in pages.** A list that is longer than a page (issues, blind regions, validation checks, the camera library, the design log, recordings, lab versions, the lines of a project diff, the undo history) returns `total` and `next_cursor`; passing `next_cursor` back as `cursor` gives the next page, and `limit` sets the page size. A result that is too long as a whole says so and names a cursor for `read_more`, which returns all of it piece by piece. Nothing is cut without saying how to read the rest.
 

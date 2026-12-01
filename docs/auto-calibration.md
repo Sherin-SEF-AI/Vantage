@@ -67,7 +67,9 @@ Enough: its `ready` (8 keyframes, 60 % coverage, 3 corners, 20° pan and 10° ti
 10 keyframes. A pan keeps features only, no frames.
 
 Collection also stops at the time limit (live sources, 60 s), at the end of the source, or when the user stops it;
-then what was kept is solved. `workers` (2) cameras run at once on worker threads; the page's run is one job of the
+then what was kept is solved. A live stream that drops after delivering frames (a GMSL link, a network camera) is
+opened again, up to three times while the time limit allows; one that never delivers ends the camera's collection at
+once with the reason. `workers` (2) cameras run at once on worker threads; the page's run is one job of the
 window's job manager and Cancel stops all of it.
 
 ## Held-out check
@@ -139,6 +141,17 @@ it opens the coach, a web app in Vantage's look that installs to the home screen
   text, as the desktop page shows them. *Apply* stores the accepted results on their cameras as one undo step, saved to
   the project file at once (the file is backed up as `NAME.vantage.bak` the first time); *Undo* takes it back;
   *Download files* gives the JSON, OpenCV and ROS camera_info YAML and the Kalibr camchain as a zip.
+- **Stitched** (on the Results pane, when at least two cameras have a live stream in the project): the streams
+  stitched into one view, to check beside the car that the seams line up after applying: the 360 panorama, the top
+  bowl view, the four corner bowl views or the bird's-eye view (`/api/stitch/VIEW.mjpg`, `vantage/coach/stitched.py`,
+  with the tables of `core.stitch_views`). Ground lines, kerbs and parked cars should run straight across a seam; a
+  step near the car is a pose or a lens to look at again. The server reads the streams' 640 px previews (never the
+  full frames), stitches at most 5 frames a second at most 1280 px wide and builds a view's tables once per design
+  (again after *Apply* or *Undo*). One view at a time: the one asked for last. A stream that drops or stalls is greyed
+  in the view and named under it. It stops when no phone has watched it for 12 s, when a calibration starts (refused
+  while one runs: both would open the same cameras) and when a camera's *Show the camera* preview starts (and stops
+  that preview when it is asked for itself). The view's size and surface are the project's saved views
+  (`analysis.stitch_views`) narrowed to the phone's.
 - **Board:** the ChArUco board drawn on the tablet's own screen, every square a whole number of its pixels, with the
   square size from the screen's diagonal (or the length of N squares measured with a ruler), the distances to hold
   the camera at, and a warning when the screen is small for the lens (`core.screen_board`). *Use for calibration*
@@ -148,7 +161,7 @@ it opens the coach, a web app in Vantage's look that installs to the home screen
 The cameras never leave the machine they are wired to: the server reads their frames (`auto_calib.Session`, its
 `on_frame` preview hook) and sends the phone JPEG previews (MJPEG) and the state (server-sent events). Nothing commands
 the cameras or other hardware. Pairing: a random token in the QR code's address sets a cookie (HttpOnly,
-SameSite=Strict, 30 days); every `/api/` request needs it. A project open in a Vantage window is refused (the coach
+SameSite=Strict, 30 days); every `/api/` request needs it. The request log never shows the token (`/pair?t=***`). A project open in a Vantage window is refused (the coach
 writes the file). The pose (installation check) and stitcher methods stay on the desktop page.
 
 Plain HTTP works for the coach, but a phone installs the page as an app, keeps it offline and keeps the screen on only
@@ -173,6 +186,8 @@ within 6 px of the truth, RMS about 0.25–0.3 px, held-out about 0.24 px agains
 ## Assumed or untested
 
 - Live streams from real cameras (the Jetson's are down): the stream path is exercised with the synthetic source only.
+  The coach's stitched view is tested with a stand-in for the streams (tests/test_r20_s2_coach.py); its cost on the
+  Orin is not measured (about 12 ms a stitch on the development laptop for the bird's-eye view, 15 ms for a panorama).
 - The decision thresholds are heuristics from synthetic footage; real footage may need them adjusted.
 - The installation check needs a recording and a vehicle body; the tool runs it as the As-built page does and is
   tested here only for the decision and the pose apply.

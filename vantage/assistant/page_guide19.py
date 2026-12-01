@@ -7,8 +7,9 @@ from __future__ import annotations
 def guides(G, Need, Next, NEED_CAMERAS, NEED_LIDAR):
     return [
         G('stitch360', '360 video stitch',
-          'What wide cameras give a 360 video: the horizon and sphere seen by one and by two cameras, the sky and '
-          'road limits, px/deg against the panorama\'s, and the error at each seam by distance.',
+          'What wide cameras give a 360 video: the sphere seen by one and by two cameras, the sky and road limits, '
+          'px/deg against the panorama\'s, and the seam error by distance; Stitched preview shows the scene, the '
+          'captures or the live streams stitched.',
           needs=(NEED_CAMERAS,), result='result', module='stitch360', settings='stitch360', stale='stale',
           run='b_run', run_text='Run', auto=True, export='b_export', before=('viewports', 'resolution'),
           after=(Next('resolution', 'What the same pixels resolve on the ground.'),

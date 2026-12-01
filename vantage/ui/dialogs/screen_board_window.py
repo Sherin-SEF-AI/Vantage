@@ -125,7 +125,7 @@ class ScreenBoardDialog(VDialog):
         self.hint.setText('Esc closes the board')
         b_close = button('Close')
         b_close.clicked.connect(self.reject)
-        self.b_show = button('Show full screen', None, 'monitor')
+        self.b_show = button('Show full screen', None, 'maximise')
         self.b_show.clicked.connect(self.show_board)
         self.b_use = button('Use this board', 'primary')
         self.b_use.clicked.connect(self.use_board)

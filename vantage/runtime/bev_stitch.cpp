@@ -2,16 +2,22 @@
 // Copyright 2026 Sherin Joseph Roy. Licensed under the Apache License 2.0 (LICENSE in this folder), unlike the
 // rest of Vantage (GPL-3.0-or-later): embed it in proprietary and production code freely.
 //
-// Vantage reference bird's-eye stitcher. C++17, no dependencies; OpenMP when available.
+// Vantage reference stitcher. C++17, no dependencies; OpenMP when available.
 //
-// Loads the remap tables Vantage exports (bev_lut.txt, <tag>_map.bin, <tag>_weight.bin, body_mask.bin) and stitches
-// one frame per camera into the bird's-eye view, optionally balancing the cameras' exposure from the ground they share
-// first. It is the reference to check a production pipeline (NPP, VPI, CUDA, GL) against: its output matches
-// Vantage's own stitcher to within a grey level. The vbev namespace is the part to embed in a capture loop.
+// Loads the remap tables Vantage exports (a manifest: bev_lut.txt, or <view>.txt for a 360 panorama or a 3D bowl
+// view; <tag>_map.bin, <tag>_weight.bin, body_mask.bin) and stitches one frame per camera into that view, optionally
+// balancing the cameras' exposure from the pixels they share first. It is the reference to check a production
+// pipeline (NPP, VPI, CUDA, GL) against: its output matches Vantage's own stitcher to within a grey level. The vbev
+// namespace is the part to embed in a capture loop.
 //
 //   g++ -O3 -std=c++17 -fopenmp bev_stitch.cpp -o bev_stitch          (or: cmake -B build && cmake --build build)
 //   ./bev_stitch ..  out.ppm  F.ppm R.ppm ML.ppm MR.ppm QL.ppm QR.ppm   frames in manifest order, binary PGM/PPM
 //   ./bev_stitch ..  out.ppm  --frames captures/ --balance --bench 200
+//   ./bev_stitch --tables ../pano  pano.ppm  --frames captures/        any view's folder (or its manifest)
+//
+// The body (body_mask.bin) is painted a flat colour where no camera is weighted (the bird's-eye view, a bowl view)
+// and shown as a camera sees it where one is (a roof rig's panorama), unless the manifest says "paint_body 1" (a
+// panorama whose centre is inside the car); --paint-body and --no-paint-body decide instead.
 
 #include <algorithm>
 #include <array>
@@ -21,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -45,9 +52,11 @@ struct Camera {
 
 struct Lut {
     int width = 0, height = 0;
-    double resolution = 0;                // metres per output pixel
+    double resolution = 0;                // metres per output pixel (the bird's-eye view; 0 for other views)
+    std::string kind = "bev", name;       // "bev", "pano" or "bowl" (a view's manifest says), and the view's name
+    bool paint_body = false;              // the manifest's default: paint all of the body (a panorama from inside)
     std::vector<Camera> cams;
-    std::vector<uint8_t> body;            // width * height, 1 under the vehicle
+    std::vector<uint8_t> body;            // width * height, 1 = the vehicle
 };
 
 using Gains = std::vector<std::array<float, 3>>;
@@ -71,11 +80,39 @@ static std::vector<T> read_array(const std::string& path, size_t n) {
     return v;
 }
 
-// bev_lut.txt: "width W", "height H", "resolution R", "camera TAG MAP WEIGHT SENSOR_W SENSOR_H" ..., "body FILE"
-inline Lut load(const std::string& dir) {
+// The manifest of a table folder: bev_lut.txt, else <folder name>.txt, else the .txt that starts "# vantage."; a
+// path to a manifest is taken as it is.
+inline std::string manifest(const std::string& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::is_regular_file(path, ec)) return path;
+    const fs::path dir(path);
+    const fs::path name = fs::path(path).filename().empty() ? fs::path(path).parent_path().filename()
+                                                            : fs::path(path).filename();
+    for (const fs::path& p : {dir / "bev_lut.txt", dir / (name.string() + ".txt")})
+        if (fs::is_regular_file(p, ec)) return p.string();
+    std::vector<std::string> found;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file() || e.path().extension() != ".txt") continue;
+        std::ifstream f(e.path());
+        std::string first;
+        std::getline(f, first);
+        if (first.rfind("# vantage.", 0) == 0) found.push_back(e.path().string());
+    }
+    if (found.size() == 1) return found[0];
+    throw std::runtime_error(path + (found.empty() ? ": no remap-table manifest (bev_lut.txt or <view>.txt)"
+                                                   : ": several manifests; give one of them"));
+}
+
+// bev_lut.txt or <view>.txt: "width W", "height H", "resolution R", "kind K", "name N",
+// "camera TAG MAP WEIGHT SENSOR_W SENSOR_H" ..., "body FILE" (other lines, e.g. "car car.png", are skipped)
+inline Lut load(const std::string& path) {
     Lut L;
-    std::ifstream f(dir + "/bev_lut.txt");
-    if (!f) throw std::runtime_error("cannot open " + dir + "/bev_lut.txt");
+    const std::string man = manifest(path);
+    const std::string dir = std::filesystem::path(man).parent_path().string().empty()
+                                ? std::string(".") : std::filesystem::path(man).parent_path().string();
+    std::ifstream f(man);
+    if (!f) throw std::runtime_error("cannot open " + man);
     struct Entry { std::string tag, map, weight; int sw = 0, sh = 0; };
     std::vector<Entry> entries;
     std::string line, body;
@@ -87,10 +124,13 @@ inline Lut load(const std::string& dir) {
         if (key == "width") s >> L.width;
         else if (key == "height") s >> L.height;
         else if (key == "resolution") s >> L.resolution;
+        else if (key == "kind") s >> L.kind;
+        else if (key == "name") s >> L.name;
+        else if (key == "paint_body") { int v = 0; s >> v; L.paint_body = v != 0; }
         else if (key == "camera") { Entry e; s >> e.tag >> e.map >> e.weight >> e.sw >> e.sh; entries.push_back(e); }
         else if (key == "body") s >> body;
     }
-    if (L.width <= 0 || L.height <= 0 || entries.empty()) throw std::runtime_error("incomplete bev_lut.txt");
+    if (L.width <= 0 || L.height <= 0 || entries.empty()) throw std::runtime_error("incomplete manifest " + man);
     const size_t n = size_t(L.width) * L.height;
     for (const Entry& e : entries) {
         Camera c;
@@ -245,8 +285,10 @@ inline Gains estimate_gains(const Lut& L, const std::vector<Image>& frames, floa
     return g;
 }
 
-// out = sum_c weight_c * gain_c * frame_c(map_c) / sum_c weight_c; body and uncovered ground get flat colours.
-inline void stitch(const Lut& L, const std::vector<Image>& frames, const Gains* gains, Image& out) {
+// out = sum_c weight_c * gain_c * frame_c(map_c) / sum_c weight_c; flat colours where no camera is weighted (the body,
+// what no camera sees) and, with paint_body, on all of the body.
+inline void stitch(const Lut& L, const std::vector<Image>& frames, const Gains* gains, Image& out,
+                   bool paint_body = false) {
     check_frames(L, frames);
     out.w = L.width;
     out.h = L.height;
@@ -264,7 +306,7 @@ inline void stitch(const Lut& L, const std::vector<Image>& frames, const Gains* 
 #endif
     for (long long p = 0; p < n; ++p) {
         uint8_t* o = &out.px[size_t(p) * 3];
-        if (L.body[p]) { std::memcpy(o, BODY_RGB, 3); continue; }
+        if (paint_body && L.body[p]) { std::memcpy(o, BODY_RGB, 3); continue; }
         float acc[3] = {0.f, 0.f, 0.f};
         int wsum = 0;
         for (int c = 0; c < nc; ++c) {
@@ -277,7 +319,7 @@ inline void stitch(const Lut& L, const std::vector<Image>& frames, const Gains* 
             for (int k = 0; k < 3; ++k) acc[k] += w * s[k] * (gains ? (*gains)[c][k] : 1.f);
             wsum += w;
         }
-        if (!wsum) { std::memcpy(o, EMPTY_RGB, 3); continue; }
+        if (!wsum) { std::memcpy(o, L.body[p] ? BODY_RGB : EMPTY_RGB, 3); continue; }
         for (int k = 0; k < 3; ++k) o[k] = uint8_t(std::min(255.f, std::max(0.f, acc[k] / wsum)));
     }
 }
@@ -289,24 +331,33 @@ static bool exists(const std::string& p) { std::ifstream f(p); return bool(f); }
 
 int main(int argc, char** argv) {
     std::vector<std::string> pos;
-    std::string frames_dir;
-    bool balance = false;
+    std::string frames_dir, tables;
+    bool balance = false, help = false;
+    int paint_body = -1;                                      // -1: as the manifest says
     int bench = 0;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--balance") balance = true;
+        else if (a == "--paint-body") paint_body = 1;
+        else if (a == "--no-paint-body") paint_body = 0;
         else if (a == "--bench" && i + 1 < argc) bench = std::atoi(argv[++i]);
         else if (a == "--frames" && i + 1 < argc) frames_dir = argv[++i];
-        else if (a == "-h" || a == "--help") { pos.clear(); break; }
+        else if (a == "--tables" && i + 1 < argc) tables = argv[++i];
+        else if (a == "-h" || a == "--help") help = true;
         else pos.push_back(a);
     }
-    if (pos.size() < 2) {
+    if (!tables.empty()) pos.insert(pos.begin(), tables);      // --tables DIR OUT ... = the old DIR OUT ...
+    if (help || pos.size() < 2) {
         std::cerr << "usage: bev_stitch LUT_DIR OUT.ppm (FRAME... | --frames DIR) [--balance] [--bench N]\n"
-                     "  frames: binary PGM or PPM, one per camera in bev_lut.txt order (or DIR/<tag>.ppm|.pgm)\n";
+                     "       bev_stitch --tables DIR|MANIFEST OUT.ppm (FRAME... | --frames DIR) [--balance] "
+                     "[--paint-body|--no-paint-body] [--bench N]\n"
+                     "  tables: a bird's-eye (bev_lut.txt), 360 panorama or bowl view (<view>.txt) folder\n"
+                     "  frames: binary PGM or PPM, one per camera in the manifest's order (or DIR/<tag>.ppm|.pgm)\n";
         return 2;
     }
     try {
         const vbev::Lut L = vbev::load(pos[0]);
+        const bool paint = paint_body < 0 ? L.paint_body : paint_body == 1;
         std::vector<vbev::Image> frames;
         if (!frames_dir.empty()) {
             for (const auto& c : L.cams) {
@@ -324,10 +375,10 @@ int main(int argc, char** argv) {
                 std::printf("gain %-6s %.4f %.4f %.4f\n", L.cams[c].tag.c_str(), g[c][0], g[c][1], g[c][2]);
         }
         vbev::Image out;
-        vbev::stitch(L, frames, balance ? &g : nullptr, out);
+        vbev::stitch(L, frames, balance ? &g : nullptr, out, paint);
         if (bench > 0) {
             auto t0 = std::chrono::steady_clock::now();
-            for (int i = 0; i < bench; ++i) vbev::stitch(L, frames, balance ? &g : nullptr, out);
+            for (int i = 0; i < bench; ++i) vbev::stitch(L, frames, balance ? &g : nullptr, out, paint);
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / bench;
             std::printf("stitch %d x %d from %zu cameras: %.2f ms per frame\n", L.width, L.height, L.cams.size(), ms);
         }

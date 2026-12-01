@@ -654,6 +654,7 @@ class _Types:
     def __init__(self, texts: dict, parent: '_Types | None' = None):
         self.texts, self.parent = texts, parent
         self._specs, self._enc, self._dec = {}, {}, {}
+        self._building = set()          # codecs being generated: a type reached again through arrays is recursive
 
     def has(self, t: str) -> bool:
         return t in self.texts or (self.parent is not None and self.parent.has(t))
@@ -696,22 +697,35 @@ class _Types:
         key = (t, endian, top)
         fn = self._dec.get(key)
         if fn is None:
-            g = _DecGen(self, endian, 8 if top else 1)
-            g.stack_root = t
-            expr = g.struct(t)
-            g.flush()
-            fn = self._dec[key] = g.build('decode', 'b, p', f'{expr}, p')
+            # (a bag's own definitions are outside input: A holding B[] holding A[] would recurse without end)
+            if ('dec', t, endian) in self._building:
+                raise ValueError(f'{t} contains itself')
+            self._building.add(('dec', t, endian))
+            try:
+                g = _DecGen(self, endian, 8 if top else 1)
+                g.stack_root = t
+                expr = g.struct(t)
+                g.flush()
+                fn = self._dec[key] = g.build('decode', 'b, p', f'{expr}, p')
+            finally:
+                self._building.discard(('dec', t, endian))
         return fn
 
     def encoder(self, t, top=True):
         key = (t, top)
         fn = self._enc.get(key)
         if fn is None:
-            g = _EncGen(self, '<', 8 if top else 1)
-            g.stack_root = t
-            g.struct(t, 'm')
-            g.flush()
-            fn = self._enc[key] = g.build('encode', 'o, m', 'o')
+            if ('enc', t) in self._building:
+                raise ValueError(f'{t} contains itself')
+            self._building.add(('enc', t))
+            try:
+                g = _EncGen(self, '<', 8 if top else 1)
+                g.stack_root = t
+                g.struct(t, 'm')
+                g.flush()
+                fn = self._enc[key] = g.build('encode', 'o, m', 'o')
+            finally:
+                self._building.discard(('enc', t))
         return fn
 
     def encode(self, t: str, msg) -> bytearray:

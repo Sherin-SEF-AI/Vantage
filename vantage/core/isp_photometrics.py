@@ -87,6 +87,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .cache import ResultCache, design_key
 from .lens import dr_dtheta, r_of_theta, resolve
 from .mathutil import BODY_TO_OPTICAL, rot_zyx
 
@@ -451,10 +452,31 @@ def _pixel_grid(intr, w, h):
     return U.ravel(), V.ravel(), d, th
 
 
+_MASKS = ResultCache(12, 'isp masks')     # (design, camera, margin, size) -> mask: an edit of the ISP settings (the
+                                          # metering, the scenes …) used to trace every camera's mask again (seconds)
+
+
 def camera_mask(project, engine, cam, margin_deg=2.0, w=None, h=None, vg=None) -> np.ndarray:
-    """(h, w) uint8 mask classes of a camera's image (sensor resolution by default) through its lens model."""
+    """(h, w) uint8 mask classes of a camera's image (sensor resolution by default) through its lens model. Kept per
+    design (core.cache.design_key: the cameras, their modules and lenses, the body, the rig and the housings), camera,
+    margin and size: the same inputs give the same mask, so it is traced once."""
     intr = resolve(project.module_for(cam), project.lens_for(cam))
     w, h = int(w or intr.width), int(h or intr.height)
+    try:
+        key = (design_key(project, project.variant), cam.uid, round(float(margin_deg), 6), w, h, vg is None,
+               engine is None)
+    except Exception:                                    # noqa: BLE001 — a design too odd to key: traced every time
+        key = None
+    hit = _MASKS.get(key) if key is not None else None
+    if hit is not None:
+        return hit.copy()
+    out = _trace_mask(engine, cam, intr, margin_deg, w, h, vg)
+    if key is not None:
+        _MASKS.put(key, out.copy())
+    return out
+
+
+def _trace_mask(engine, cam, intr, margin_deg, w, h, vg) -> np.ndarray:
     _, W2O = _cam_frames(cam)
     cube = _cube(engine, cam.pos(), vg)
     out = np.empty(w * h, np.uint8)

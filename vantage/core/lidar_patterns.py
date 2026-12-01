@@ -978,6 +978,8 @@ def _lidar_row(sensor, model, st: LidarPatternSettings, stop) -> tuple:
     cloud = {}
     for name, T in (('frame', p.frame_s), ('second', p.frame_s * max(p.interlace, 1) if p.kind != 'rosette' else 1.0)):
         D = np.concatenate([pattern_directions(model, a, b)[0] for a, b in _chunks(0.0, T)] or [np.zeros((0, 3))])
+        if name == 'frame':                                      # the frame's own count, before the picture's thinning
+            row['frame_points'] = int(len(D))
         if len(D) > 60000:                                       # a picture needs no more (evenly thinned)
             D = D[np.linspace(0, len(D) - 1, 60000).astype(int)]
         cloud[name] = np.stack([np.degrees(np.arctan2(D[:, 1], D[:, 0])),

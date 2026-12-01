@@ -314,6 +314,8 @@ class ComparePage(QWidget):
         rres = self.results.get(self.ref_uid)
         self.ref_lbl.setText(f'reference: {ref.name if ref else "—"} · ROI {p.roi.distance:.1f} m · {p.analysis.cell_m * 100:.0f} cm cells · double-click a row to set')
         self.b_active.setText(f'Make {ref.name if ref else "reference"} active')
+        # (the reference is often the active variant already: then there is nothing to make active)
+        self.b_active.setEnabled(ref is not None and ref.uid != p.active_uid)
         self.table.setRowCount(len(p.variants))
         crit = []
         for i, v in enumerate(p.variants):

@@ -96,6 +96,8 @@ For each visible lidar:
   that does not repeat, also after one second.
 - **Coverage**: the share of the field's cells (`coverage_cell_deg`, 0.2°) holding a point after each of `frames`
   frames. Cells are azimuth × elevation, or the deflection plane inside the circle for a rosette.
+- **Points per frame** (`frame_points`): the generated points of one frame. The page's picture of the frame draws at
+  most 60 000 of them, evenly thinned, and says so.
 
 Nothing of the vehicle is tested in between here: Lidar and radar coverage does that.
 

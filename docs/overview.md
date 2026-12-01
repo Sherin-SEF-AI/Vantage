@@ -232,7 +232,7 @@ Rig parts are exported:
 
 ### 5.3 Camera modules and lenses
 
-**The library** holds 36 camera modules and 52 lenses, every one a real product:
+**The library** holds 36 camera modules and 51 lenses, every one a real product:
 
 - **e-con Systems** (22 modules):
   - **STURDeCAM** automotive cameras: 20, 21, 25, 29, 31, 31FSH (with a heated fisheye), 34, 39, 57, 81, 84 and 88;
@@ -1191,8 +1191,8 @@ How firmly the planned calibration will pin every sensor, before anything is cap
 - **Save frames** writes the images and `rig_health.json`;
 - **Check installation** hands the frames to the installation check.
 
-**Passwords** in stream URLs are never stored in projects. They go to a private `stream-credentials.json` and are shown
-as `***`.
+**Passwords** in stream URLs (also a URL inside a GStreamer pipeline) are never stored in projects. They go to a private
+`stream-credentials.json` and are shown as `***`.
 
 **Calibration coach**: a second mode of the Live rig page (also **Calibrate ▸ Calibration coach…**).
 While a technician holds a checkerboard in front of one live camera, the coach keeps each sharp, new view and adds up
@@ -1832,7 +1832,7 @@ on a Claude subscription, reads and changes rig designs. Add it once with
   General ▸ Claude).
 - **With no window open**, Claude works on a `.vantage` file. It is analysed as the app does it and saved after each
   change, with the original kept as `.bak`.
-- **Tools (133; 102 listed by default).** The 31 tools that only read one study's stored result are read through
+- **Tools (134; 103 listed by default).** The 31 tools that only read one study's stored result are read through
   `get_studies` and stay callable by name; `--tools all` lists every tool.
 - **What Claude may use** is the user's choice: `--read-only` offers only the tools that read, and `--allow` and
   `--deny` choose among five groups (read, simulate, edit, run, export). `--save-consent` makes it the standing

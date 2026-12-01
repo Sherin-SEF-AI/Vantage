@@ -577,6 +577,33 @@ def placement_of(project, variant, st: Mast360Settings) -> dict:
     return out
 
 
+def clashes(project, variant, pl: dict, top_z: float) -> list:
+    """The variant's visible lidars, radars, GNSS antennas and IMUs whose housing (core.sensors.body_box) the mast's
+    tube runs through between its mount surface and top_z: in plan the housing comes within the tube's radius of the
+    mast's axis and its height range meets the tube's. [{'uid', 'tag', 'model', 'gap_m'}] (gap_m < 0: overlap)."""
+    from . import sensors as S
+    r = float(pl['tube_od_mm']) / 2000.0
+    x, y, z0 = float(pl['x_m']), float(pl['y_m']), float(pl['base_z_m'])
+    corners = np.array([[i, j, k] for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)], float)
+    out = []
+    for s in variant.sensors:
+        if not s.visible:
+            continue
+        m = project.sensor_model_for(s)
+        c, half, R, rnd = S.body_box(s, m)
+        zs = (c + (corners * half) @ R.T)[:, 2]
+        if zs.max() <= z0 + 1e-3 or zs.min() >= top_z:
+            continue
+        q = (np.array([x, y, c[2]]) - c) @ R                 # the axis at the housing's middle, in its own frame
+        if rnd:
+            gap = math.hypot(q[0], q[1]) - half[0] - r
+        else:
+            gap = math.hypot(max(abs(q[0]) - half[0], 0.0), max(abs(q[1]) - half[1], 0.0)) - r
+        if gap < 0:
+            out.append({'uid': s.uid, 'tag': s.tag, 'model': f'{m.vendor} {m.name}'.strip(), 'gap_m': round(gap, 4)})
+    return out
+
+
 def heights_of(st: Mast360Settings, pl: dict, rec_h) -> list:
     below = pl['body_mm'][1] / 1000.0 - pl['body_above_m']
     hs = set(round(h, 4) for h in st.heights_m)
@@ -671,6 +698,12 @@ def _run(project, st: Mast360Settings, v, progress, stop) -> Mast360Result | Non
         maps[f'{h:g}'] = hidden
     if not rows:
         return None
+    # the mast standing in a sensor (the default place, over the cameras' centre, is where a roof lidar sits too)
+    pl['clashes'] = clashes(q, vq, pl, pl['base_z_m'] + max(r['h_m'] for r in rows))
+    if pl['clashes'] and pl.get('current_h_m') is None:
+        notes.append(f'Placed here, at ({pl["x_m"]:.2f}, {pl["y_m"]:.2f}), the mast would run through '
+                     + ', '.join(f'{c["tag"]} ({c["model"]})' for c in pl['clashes'])
+                     + ': set Mast at x / y first, or move the sensor.')
     prog(1.0, 'done')
     res = Mast360Result(st, v.name, v.uid, pl, rows, maps, grid, body_box, rec, notes=notes)
     res.recommendation = _reasons(res)
@@ -985,6 +1018,9 @@ def _findings(res: Mast360Result) -> list:
     r = res.at(cur)
     u = pl.get('unit') or {}
     where = (pl['x_m'], pl['y_m'])
+    for c in pl.get('clashes') or []:
+        _f(out, 'serious', 'clash', f'The 360 mast at ({where[0]:.2f}, {where[1]:.2f}) runs through {c["tag"]} '
+           f'({c["model"]}): move the mast or the sensor.', [c['uid']], where, c['tag'])
     if r is None:
         return out
     if r['clearance']['over']:

@@ -251,11 +251,18 @@ def edge_dry_run(tc, faults=None, seconds=None, variant=None, **_):
         if not isinstance(f, dict) or f.get('kind') not in KINDS:
             return {'error': f'a fault is {{kind: {"|".join(KINDS)}, camera, at_s, …}}'}
         fl.append(dict(f))
-    res = ED.dry_run(tc.project, None, fl or None, variant=v, seconds=float(seconds or 12.0), cancel=_cancel(tc))
+    if not any(c.visible for c in v.cameras):
+        return {'error': 'no visible camera in the variant: nothing for the watchdog to watch'}
+    try:
+        res = ED.dry_run(tc.project, None, fl or None, variant=v, seconds=float(seconds or 12.0), cancel=_cancel(tc))
+    except ValueError as e:                     # the watchdog's configuration refused (e.g. no camera it can watch)
+        return {'error': str(e)}
     if res is None:
         return {'error': 'cancelled'}
     out = ED.summary(res)
-    out['recording'] = 'synthetic drive' if not out.get('recording') else 'the recording'
+    # the drive is always synthetic here (its description says how long, how fast); a path would be the user's
+    rec = str(out.get('recording') or '')
+    out['recording'] = rec if rec.startswith('synthetic') else ('the recording' if rec else 'synthetic drive')
     return _scrub_paths(out)
 
 

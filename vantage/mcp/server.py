@@ -10,7 +10,7 @@ window, to the project file (file mode: analysed here, saved after each change, 
 
 What it offers (MCP 2024-11-05 to 2025-11-25):
 
-- tools: about ninety listed by default and some thirty more callable (vantage.mcp.service: the compact profile
+- tools: about a hundred listed by default and some thirty more callable (vantage.mcp.service: the compact profile
   reads plain study results through get_studies; --tools all lists every one), annotated (read-only, destructive,
   idempotent), with structured content for every JSON result and pictures where a tool draws one; --read-only,
   --allow and --deny (vantage.mcp.consent) choose what a client may use; long lists are paged (cursor, limit,
@@ -114,6 +114,11 @@ class Router:
         why = SV.refused(name, args)               # the user's consent (mcp/consent.py): before anything is done,
         if why:                                    # for the window, the file, open_project and the job tools alike
             return SV.text({'error': why, 'changed': 'nothing'}, True)
+        if (name == 'open_project' or name in JOB_TOOLS) and name in SV.BY_NAME:
+            # the tools run here are checked against their schemas as the session checks its own (null: not given)
+            problems = SV.validate_native(SV.BY_NAME[name], {k: v for k, v in args.items() if v is not None})
+            if problems:
+                return SV.text({'error': 'the input does not match the tool: ' + '; '.join(problems[:6])}, True)
         if name == 'open_project':
             out = self.open(args)
             return SV.text(out, 'error' in out)
@@ -411,9 +416,18 @@ class Server:
         mid, method, params = msg.get('id'), msg.get('method'), msg.get('params') or {}
         if 'method' not in msg:                   # a response to something we sent (we send no requests): ignore
             return None
+        if not isinstance(params, dict) or isinstance(mid, (dict, list)):
+            # by-position params (a list) or an id that is not a string or number: nothing here reads them, and
+            # reading them as an object took the whole server down
+            if mid is None or isinstance(mid, (dict, list)):
+                return None if mid is None else {'jsonrpc': '2.0', 'id': None,
+                                                 'error': {'code': -32600, 'message': 'invalid request: the id must '
+                                                                                      'be a string or a number'}}
+            return {'jsonrpc': '2.0', 'id': mid, 'error': {'code': -32602, 'message': 'params: an object'}}
         if mid is None:                           # a notification: nothing to answer
             if method == 'notifications/cancelled':
-                ev = self.inflight.get(params.get('requestId'))
+                rid = params.get('requestId')
+                ev = self.inflight.get(rid) if isinstance(rid, (str, int, float)) else None
                 if ev is not None:
                     ev.set()
             return None
@@ -437,6 +451,8 @@ class Server:
                 result = self._tools_list()
             elif method == 'tools/call':
                 name, args = params.get('name', ''), params.get('arguments') or {}
+                if not isinstance(name, str):
+                    raise ValueError('name: the tool\'s name, a string')
                 self._threaded(mid, lambda ev: self._run_tool(name, args, ev), token, name)
                 return None
             elif method == 'resources/list':
@@ -492,7 +508,12 @@ class Server:
                 self.send({'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': 'parse error'}})
                 continue
             for m in (msg if isinstance(msg, list) else [msg]):
-                reply = self.handle(m)
+                try:
+                    reply = self.handle(m)
+                except Exception as e:             # noqa: BLE001 — one bad message never ends the server
+                    traceback.print_exc(file=sys.stderr)
+                    reply = {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32603,
+                                                                     'message': f'{type(e).__name__}: {e}'}}
                 if reply is not None:
                     self.send(reply)
         for th in list(self.threads):              # the input ended: answer what is still running first
@@ -548,6 +569,26 @@ def _consent_args(ap, args):
     return None
 
 
+def _painting_app():
+    """The Qt application a project file worked on here needs, made once on the main thread (Qt's rule; the tools run
+    on worker threads): the PDF documents and the figures of the exports are painted with Qt, as in batch mode, which
+    makes the same application with the same fonts. Its platform is offscreen whatever the environment says: the
+    server never opens a window or talks to a display. None when PyQt6 is not installed."""
+    try:
+        from PyQt6.QtWidgets import QApplication
+    except ImportError:
+        return None
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([sys.argv[0] if sys.argv else 'vantage', '-platform', 'offscreen'])
+    try:
+        from ..ui.theme import load_fonts
+        load_fonts()
+    except Exception:                               # noqa: BLE001 — the default fonts then; the exports still work
+        pass
+    return app
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog='vantage --mcp', description='Vantage MCP server (stdio)')
     ap.add_argument('--mcp', action='store_true', help=argparse.SUPPRESS)
@@ -587,5 +628,7 @@ def main(argv=None) -> int:
         sys.stdin.reconfigure(encoding='utf-8')
     except (AttributeError, ValueError):
         pass
+    # a file (file mode, or auto with no window open) is worked on in this process: its exports paint with Qt
+    app = _painting_app() if args.mode != 'live' else None      # noqa: F841  (kept alive while the server runs)
     Server(Router(args.project, args.mode), out).serve(sys.stdin)
     return 0

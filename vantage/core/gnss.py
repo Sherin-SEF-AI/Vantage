@@ -574,7 +574,11 @@ def _compute_sky(project, vg, s, st: GnssSettings, v) -> SkyView:
     skyline = np.where(blocked[0], edges[first_open], np.nan)
     # ---- each blocker
     near_m = st.near_m
-    for i, idn in enumerate(idents):
+    # a thing whose every ray a nearer one took (a housing in front of a body part met first) blocks nothing: left out
+    # (its nearest distance had no rays to take the minimum of: the study raised with several sensors close together)
+    used = [i for i in range(len(idents)) if (who == i).any()]
+    for i in used:
+        idn = idents[i]
         mine = who == i
         mine_above = mine & above[:, None]
         cols = np.flatnonzero(mine.any(0))
@@ -587,7 +591,7 @@ def _compute_sky(project, vg, s, st: GnssSettings, v) -> SkyView:
                    max_el=float(edges[rows.max() + 1]) if len(rows) else 0.0,
                    nearest_m=float(t[mine].min()), az_from=a_from, az_to=a_to,
                    near_el=float(edges[crow.max() + 1]) if len(crow) else None)
-    order = sorted(range(len(idents)), key=lambda i: (-idents[i]['share'], -idents[i]['share_all'], idents[i]['name']))
+    order = sorted(used, key=lambda i: (-idents[i]['share'], -idents[i]['share_all'], idents[i]['name']))
     remap = np.full(len(idents) + 1, -1, np.int32)
     for new, old in enumerate(order):
         remap[old] = new

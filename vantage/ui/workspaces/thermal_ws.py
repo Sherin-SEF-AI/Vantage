@@ -29,8 +29,9 @@ FIELDS = (
      'Contrast-to-noise (thermal) or signal-to-noise (visible) ratio a camera needs to detect the target (Rose\'s '
      'criterion: 5)'),
     ('lateral_m', 'Pedestrian at', 'm', 2, 0.25, 1.0,
-     'Where the target stands: this far to the left of each camera\'s axis (negative: to the right; −1.5 m is UN '
-     'R112\'s 50R/75R line, the kerb side of right-hand traffic)'),
+     'Where the target stands: this far to the left of each camera\'s axis (negative: to the right). Unless you set '
+     'it, the kerb side of the project\'s traffic (Perception ▸ Weather): −1.5 m, UN R112\'s 50R/75R line, in '
+     'right-hand traffic, +1.5 m in left-hand traffic'),
     ('skin_share', 'Exposed skin', '%', 0, 1.0, 100.0,
      'Share of the pedestrian\'s silhouette that is bare skin (face, hands): it is warmer than the clothing'),
     ('max_range_m', 'Ranges to', 'm', 0, 50.0, 1.0, 'The farthest range the study looks at'),
@@ -437,6 +438,10 @@ class ThermalPage(PageBase):
                                  '(ASTM D1535)')
         self.clothing.changed.connect(lambda k: self._set(f'{TH.CLOTHING_LABEL[k]} clothing', clothing=k))
         ll.addWidget(self.clothing)
+        ll.addWidget(label('Another model than the Perception page\'s weather table, whose night ranges differ: that '
+                           'one asks for a luminance floor and a lit share of the object straight ahead, this one for '
+                           'a photon budget (SNR) on a pedestrian on the kerb line.', muted=True, small=True,
+                           wrap=True))
         ll.addSpacing(6)
         ll.addWidget(label('Thermal cameras', bold=True))
         self.win_host = QWidget()
@@ -536,6 +541,9 @@ class ThermalPage(PageBase):
         if new == self.settings.to_dict():
             self._sync()
             return False
+        saved = getattr(self.ctx.store.project.analysis, 'thermal', None)
+        if not (isinstance(saved, dict) and 'lateral_m' in saved) and new['lateral_m'] == self.settings.lateral_m:
+            del new['lateral_m']                 # still the traffic side's default: not saved, so it keeps following it
         return self.edit_settings(new, f'Thermal cameras · {text}')
 
     def _set(self, text, **kw):

@@ -145,6 +145,36 @@ class WiperSettings:
         return s
 
 
+TRAFFIC_DRIVE = {'left': 'rhd', 'right': 'lhd'}       # keeping left, cars are right-hand drive (and the other way)
+DRIVE_ASSUMED = 'assumed: left-hand drive'
+
+
+def drive_default(project) -> tuple:
+    """(drive, where it comes from) for a project whose wiper settings save no drive side: the project's traffic side
+    when it states one (core.weather's 'traffic': left-hand traffic, right-hand drive), else left-hand drive,
+    assumed."""
+    wd = getattr(getattr(project, 'analysis', None), 'weather', None)
+    t = wd.get('traffic') if isinstance(wd, dict) else None
+    if isinstance(t, str) and t in TRAFFIC_DRIVE:
+        drive = TRAFFIC_DRIVE[t]
+        return drive, f'from the traffic side: {t}-hand traffic, {DRIVE_LABEL[drive].lower()}'
+    return 'lhd', DRIVE_ASSUMED
+
+
+def settings_for(project, d=None) -> tuple:
+    """(WiperSettings, the drive side's source) of the materials settings' wipers dict d (default the project's). A
+    saved drive side is kept ('set'); with none saved it is drive_default()'s, so an old project keeps what it saved
+    and a project that never chose follows its traffic side."""
+    if d is None:
+        md = getattr(getattr(project, 'analysis', None), 'materials', None)
+        d = md.get('wipers') if isinstance(md, dict) else None
+    st = WiperSettings.from_dict(d)
+    if isinstance(d, dict) and d.get('drive') in DRIVES:
+        return st, 'set'
+    st.drive, src = drive_default(project)
+    return st, src
+
+
 # =========================================================================== the windscreen
 @dataclass
 class Windscreen:
@@ -271,6 +301,7 @@ class WiperResult:
     wiped_share: float           # of the glass's (plane) area
     cameras: list                # per camera behind the windscreen: dict
     findings: list
+    drive_source: str = 'set'    # where settings.drive came from (settings_for): 'set', the traffic side, assumed
 
 
 def wiped_mask(ws: Windscreen, arms) -> np.ndarray:
@@ -421,7 +452,8 @@ def summary(res: WiperResult) -> dict:
     ws = res.windscreen
     return {'windscreen': None if ws is None else {'width_m': round(ws.width_m, 3), 'height_m': round(ws.height_m, 3),
                                                      'incline_deg': round(ws.incline_deg, 1), 'source': ws.source},
-            'layout': res.settings.layout, 'drive': res.settings.drive, 'arms': res.arms_source,
+            'layout': res.settings.layout, 'drive': res.settings.drive, 'drive_source': res.drive_source,
+            'arms': res.arms_source,
             'wiped_share': round(res.wiped_share, 4),
             'cameras': [{'tag': c['tag'], 'wiped_share': round(c['share_wiped'], 4),
                          'unwiped_dirt': c['dirt_unwiped']['class'] if c['dirt_unwiped'] else None}
@@ -431,7 +463,7 @@ def summary(res: WiperResult) -> dict:
 def to_doc(res: WiperResult) -> dict:
     ws = res.windscreen
     r = lambda x, nd=4: None if x is None else round(float(x), nd)          # noqa: E731
-    return {'settings': res.settings.to_dict(), 'assumptions': ASSUMPTIONS,
+    return {'settings': res.settings.to_dict(), 'drive_source': res.drive_source, 'assumptions': ASSUMPTIONS,
             'glass_coordinates': 'w across (positive to the vehicle\'s left), h up the glass from the middle of its '
                                  'bottom edge, metres, in the plane fitted to the windscreen',
             'windscreen': None if ws is None else {

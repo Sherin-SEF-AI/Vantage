@@ -29,6 +29,13 @@ if JETSON:
 if _os.name == 'nt':
     _os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 
+# OpenCV opens an OpenCL context the first time one of its image functions runs (cv2.resize, cv2.remap, …), although
+# Vantage never hands it a UMat: on an NVIDIA card that is about 260 MiB of GPU memory held by every Vantage process
+# (the window, the batch command, the MCP server, the coach, each test), memory a training job or CARLA on the same GPU
+# needs. Off, unless VANTAGE_OPENCL=1 asks for the detection page's OpenCL back end; set before anything imports cv2.
+if _os.environ.get('VANTAGE_OPENCL', '').strip() != '1':
+    _os.environ.setdefault('OPENCV_OPENCL_RUNTIME', 'disabled')
+
 # PyTorch's CUDA wheels for aarch64 (cu130) carry sm_80 code and call a Jetson Orin's sm_87 unsupported on first use.
 # On an AGX Orin (JetPack 7) the kernels run and match the CPU (`vantage --self-test` checks it on the machine: the gpu
 # line), so the warning only alarms; any other GPU's warning is kept.

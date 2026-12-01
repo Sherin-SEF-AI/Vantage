@@ -313,6 +313,7 @@ class RequirementsPage(QWidget):
         ev.addStretch(1)
         self.b_open = button('Open the study', 'ghost', 'external', 'Show the study this value comes from')
         self.b_open.clicked.connect(self.open_study)
+        self.b_open.setEnabled(False)               # until a requirement with a study behind it is selected
         ev.addWidget(self.b_open)
         rl.addLayout(ev)
         self.ev_head = label('Select a requirement to see where its value comes from.', muted=True, small=True,

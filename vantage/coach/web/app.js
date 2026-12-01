@@ -85,6 +85,7 @@ function apply(st) {
   renderCoach();
   renderActions();
   if (tab === 'results') renderResults();
+  else stopStitch();
   if (tab === 'settings') renderAbout();
   $('pip').hidden = !(S.summary && S.summary.accepted && S.summary.accepted.length && S.cameras.some((c) => c.row && c.row.state === 'solved'));
   if (S.message && S.message !== apply.lastMsg) { apply.lastMsg = S.message; if (S.message) toast(S.message); }
@@ -180,13 +181,19 @@ function renderCoach(force) {
   // meters
   const m = [];
   const isPan = r.method_used === 'pan' || live.pan_deg != null;
-  m.push(['Kept', `${live.kept || 0}`, live.enough]);
-  m.push(['Coverage', live.coverage_frac != null ? Math.round(live.coverage_frac * 100) + '<small>%</small>' : '—', live.coverage_frac >= 0.7]);
-  m.push(['Corners', live.corners != null ? `${live.corners}<small>/4</small>` : '—', live.corners >= 4]);
-  if (isPan) m.push(['Pan · tilt', live.pan_deg != null ? `${Math.round(live.pan_deg)}°<small>·</small>${Math.round(live.tilt_deg)}°` : '—', live.pan_deg >= 30 && live.tilt_deg >= 20]);
-  else m.push(['Lens pinned', live.worst_deg != null ? live.worst_deg.toFixed(2) + '<small>°</small>' : '—', !!live.locked]);
+  // each meter: its value and a small unit, built as nodes (the figures are the server's, but never parsed as HTML)
+  const num = (v) => (v == null || !Number.isFinite(+v) ? null : +v);
+  m.push(['Kept', [String(Math.round(num(live.kept) || 0))], live.enough]);
+  m.push(['Coverage', num(live.coverage_frac) != null ? [String(Math.round(num(live.coverage_frac) * 100)), '%'] : ['—'], live.coverage_frac >= 0.7]);
+  m.push(['Corners', num(live.corners) != null ? [String(num(live.corners)), '/4'] : ['—'], live.corners >= 4]);
+  if (isPan) m.push(['Pan · tilt', num(live.pan_deg) != null ? [`${Math.round(num(live.pan_deg))}°`, '·', `${Math.round(num(live.tilt_deg) || 0)}°`] : ['—'], live.pan_deg >= 30 && live.tilt_deg >= 20]);
+  else m.push(['Lens pinned', num(live.worst_deg) != null ? [num(live.worst_deg).toFixed(2), '°'] : ['—'], !!live.locked]);
   const mt = $('meters'); mt.replaceChildren();
-  for (const [k, v, ok] of m) { const d = el('div', 'meter' + (ok ? ' ok' : '')); d.append(el('div', 'k', k)); const vv = el('div', 'v'); vv.innerHTML = v; d.append(vv); mt.append(d); }
+  for (const [k, v, ok] of m) {
+    const d = el('div', 'meter' + (ok ? ' ok' : '')); d.append(el('div', 'k', k));
+    const vv = el('div', 'v'); v.forEach((t, i) => vv.append(i % 2 ? el('small', '', t) : document.createTextNode(t)));
+    d.append(vv); mt.append(d);
+  }
   $('bar').style.width = Math.round((r.frac || 0) * 100) + '%';
   // the plan form (left alone while it is being edited)
   const busy = S.run.running;
@@ -299,7 +306,14 @@ $('btn-peek').onclick = () => act('/api/preview', { tag: cur });
 $('f-source').onchange = (e) => act('/api/plan', { tag: cur, source: e.target.value });
 $('f-unit').onchange = (e) => act('/api/plan', { tag: cur, unit_id: e.target.value });
 $('live').onload = () => { $('viewer').classList.add('has-frame'); };
-$('live').onerror = () => { $('viewer').classList.remove('has-frame'); };
+// a view that broke (the network dropped, the server restarted) is opened again a few seconds later
+let viewRetry = 0;
+$('live').onerror = () => {
+  $('viewer').classList.remove('has-frame');
+  const t = streamTag;
+  clearTimeout(viewRetry);
+  viewRetry = setTimeout(() => { if (t && streamTag === t && document.visibilityState === 'visible') { streamTag = ''; renderCoach(); } }, 3000);
+};
 window.addEventListener('resize', () => { const c = camOf(cur); if (c) drawGrid((c.row || {}).live || {}, c); });
 
 // ------------------------------------------------------------------ results pane
@@ -353,7 +367,76 @@ function renderResults() {
     if (!S.applied.length && !S.undo) { ab.hidden = false; ul.replaceChildren(el('li', '', 'Nothing applied yet.')); }
     row.append(a);
   }
+  renderStitch();
 }
+
+// ------------------------------------------------------------------ the stitched view (on the results pane)
+// The live streams stitched into one view by the server (/api/stitch/VIEW.mjpg). It is opened only while this card
+// shows and no calibration runs (both read the same cameras); the server stops it a few seconds after nobody watches.
+let stitchSrc = '';
+let stitchRetry = 0;
+function stitchView() {
+  const st = S && S.stitch;
+  const ids = st ? st.views.map((v) => v.id) : [];
+  const v = store.get('stitchView', 'pano');
+  return ids.includes(v) ? v : (ids[0] || '');
+}
+function stopStitch() {
+  if (!stitchSrc) return;
+  stitchSrc = '';
+  clearTimeout(stitchRetry);
+  $('st-img').removeAttribute('src');
+  $('st-viewer').classList.remove('has-frame');
+}
+function renderStitch() {
+  const st = S.stitch, box = $('stitch-box');
+  box.hidden = !(st && st.available);
+  if (box.hidden) { stopStitch(); return; }
+  const sel = $('st-view');
+  if (sel.options.length !== st.views.length) {
+    sel.replaceChildren();
+    for (const v of st.views) sel.append(Object.assign(el('option', '', v.text), { value: v.id }));
+  }
+  const view = stitchView();
+  if (document.activeElement !== sel) sel.value = view;
+  $('st-note').textContent = st.note || '';
+  const empty = $('st-empty');
+  if (S.run.running) {
+    stopStitch();
+    empty.textContent = 'Paused while a calibration runs: it reads the same cameras.';
+  } else {
+    if (!stitchSrc && !$('st-viewer').classList.contains('has-frame')) empty.textContent = 'Starting the stitched view…';
+    const want = '/api/stitch/' + encodeURIComponent(view) + '.mjpg';
+    if (stitchSrc !== want && document.visibilityState === 'visible') {
+      stitchSrc = want;
+      $('st-viewer').classList.remove('has-frame');
+      $('st-img').src = want + '?v=' + Date.now();
+    }
+  }
+  // the figures: the rate, the stitch time, the tables' build time, the streams missing (greyed in the view)
+  const f = $('st-figs'); f.replaceChildren();
+  const num = (x) => (x == null || !Number.isFinite(+x) ? null : +x);
+  const parts = [];
+  if (st.view === view && num(st.fps) != null) parts.push(`${num(st.fps).toFixed(1)} fps of ${st.hz} at most`);
+  if (st.view === view && num(st.ms) != null) parts.push(`stitch ${Math.round(num(st.ms))} ms`);
+  if (num(st.build_s) != null) parts.push(`tables built in ${num(st.build_s).toFixed(1)} s`);
+  if (st.size && st.view === view) parts.push(`${st.size[0]} × ${st.size[1]} px`);
+  if (parts.length) f.append(el('div', '', parts.join(' · ')));
+  f.append(el('div', '', 'Live streams: ' + (st.live || []).join(', ')));
+  if (st.view === view && st.missing && st.missing.length) f.append(el('div', 'warn', 'No frame from ' + st.missing.join(', ') + ' (greyed)'));
+  if (st.error) f.append(el('div', 'warn', st.error));
+}
+$('st-view').onchange = (e) => { store.set('stitchView', e.target.value); stopStitch(); renderStitch(); };
+$('st-img').onload = () => { $('st-viewer').classList.add('has-frame'); };
+$('st-img').onerror = () => {
+  // refused (a run started, the streams are gone) or the network dropped: try again a few seconds later
+  $('st-viewer').classList.remove('has-frame');
+  const t = stitchSrc;
+  stitchSrc = '';
+  clearTimeout(stitchRetry);
+  stitchRetry = setTimeout(() => { if (tab === 'results' && S && !stitchSrc && document.visibilityState === 'visible') renderStitch(); }, 3000);
+  if (t) $('st-empty').textContent = 'The stitched view is not available now: trying again…';
+};
 
 // ------------------------------------------------------------------ board pane
 let boardInfo = null;
@@ -466,6 +549,7 @@ function showTab(t) {
   tab = t;
   for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.tab === t);
   for (const p of ['coach', 'results', 'board', 'settings']) $('pane-' + p).hidden = p !== t;
+  if (t !== 'results') stopStitch();
   $('cams').hidden = !(t === 'coach' || t === 'results');
   if (!S) return;
   if (t === 'results') renderResults();
@@ -494,7 +578,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     keepAwake(S && S.run.running);
     if (streamTag) { const t = streamTag; streamTag = ''; const c = camOf(t); if (c) renderCoach(true); }   // reopen the view
-  }
+    if (tab === 'results' && S) renderStitch();
+  } else stopStitch();
 });
 $('pair-retry').onclick = () => { document.body.classList.remove('pairing'); $('pane-pair').hidden = true; connect(); };
 

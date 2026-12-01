@@ -50,7 +50,9 @@ port, and their sum is checked against that port.
 **Storage.** Each unit records what is connected to it: its cameras by port, its lidars and radars, and on the first
 unit the GNSS/IMU/CAN extra and any camera without a port. The unit's write rate is its NVMe slots × the sustained
 write per drive. The recording budget's sustained write is the sum over the units until you type your own figure
-there; a typed figure is shared between the units in proportion to their own.
+there; a typed figure is shared between the units in proportion to their own. A unit's disks are judged by the
+recording budget's rule: what it records × the write headroom (1.3×) must fit the write rate; the links' 80 % margin
+is not put on top of the headroom, so one disk has one verdict on both pages.
 
 **Power.** The power budget's compute figure is the first unit's top power mode until you type your own; every
 further unit is a load of its own (`compute:2` …) at its platform's figure, in the enclosure with the first.

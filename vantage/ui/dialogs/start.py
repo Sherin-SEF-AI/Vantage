@@ -7,13 +7,13 @@ import time
 from PyQt6.QtCore import Qt, QRectF, QPointF, QSize
 from PyQt6.QtGui import QPainter, QPixmap, QFont, QPen, QColor
 from PyQt6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                             QStyledItemDelegate, QStyle, QPushButton, QFileDialog, QFrame)
+                             QStyledItemDelegate, QStyle, QPushButton, QFileDialog, QFrame, QScrollArea, QSizePolicy)
 
 from ...core.project import read_thumbnail
 from ...core.loaders import SUPPORTED_EXTS
 from .. import icons
 from ..theme import THEME, sans, mono
-from ..widgets import label, hline, vline, fix_height
+from ..widgets import Note, label, hline, vline, fix_height
 
 def _templates():
     """The start window's templates: the measured Tigor, then the vehicle library's real vehicles."""
@@ -27,6 +27,14 @@ def _templates():
 
 
 TEMPLATES = _templates()
+
+
+def _is_project_dir(path) -> bool:
+    """A project saved as a folder (name.vantage.d, core.project_dir)."""
+    if not path or not os.path.isdir(path):
+        return False
+    from ...core import project_dir as PD
+    return PD.is_project_dir(path)
 
 
 class RecentDelegate(QStyledItemDelegate):
@@ -121,11 +129,14 @@ class StartWindow(QDialog):
         self.list.setMouseTracking(True)
         self.list.itemActivated.connect(self._open_item)
         self.list.itemDoubleClicked.connect(self._open_item)
-        ll.addWidget(self.list, 1)
+        # the empty state goes where the list would be, at the top (under an empty list it sat at the window's foot)
         self.empty = label('No recent projects yet. Open the Tata Tigor EV sample from the templates on the right, or open a .vantage file.',
                            muted=True, wrap=True)
         self.empty.setContentsMargins(20, 10, 20, 10)
         ll.addWidget(self.empty)
+        ll.addWidget(self.list, 1)
+        self._spacer = QWidget()                    # takes the list's place while it is hidden
+        ll.addWidget(self._spacer, 1)
         body.addWidget(left, 65)
         body.addWidget(vline())
         right = QWidget()
@@ -142,6 +153,12 @@ class StartWindow(QDialog):
         rl.addSpacing(14)
         rl.addWidget(label('New from template', ink2=True))
         rl.addWidget(hline())
+        # the templates scroll: fourteen rows of 48 px made the window 1163 px tall, taller than a 1366 x 768 or a
+        # 1920 x 1080 screen, so its foot and the last templates were off the screen
+        tbox = QWidget()
+        tl = QVBoxLayout(tbox)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(0)
         for key, name, meta, cams, ic in TEMPLATES:
             row = QPushButton()
             row.setProperty('role', 'ghost')
@@ -155,20 +172,30 @@ class StartWindow(QDialog):
             col = QVBoxLayout()
             col.setSpacing(0)
             col.addWidget(QLabel(name))
-            col.addWidget(label(meta, muted=True))
+            m = label(meta, muted=True)
+            m.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # cut at the column's edge
+            col.addWidget(m)
             c = label(cams, mono_=True, ink2=True)
             rlay.addWidget(i)
             rlay.addLayout(col, 1)
             rlay.addWidget(c)
-            for w in (i, c):
+            for w in (i, c, m):
                 w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            row.setToolTip(f'{name} · {meta} · {cams}')     # the whole line, where the column is too narrow for it
             row.clicked.connect(lambda _=False, k=key: self._done('template', k))
-            rl.addWidget(row)
-            rl.addWidget(hline())
-        rl.addWidget(label('Templates bring the vehicle\'s stated dimensions on its family\'s body, mount zones and a '
-                           'camera preset. For its real shape, download its 3D model from the Library\'s Vehicles (where '
-                           'one is listed) or use Vehicle ▸ Replace model.', muted=True, wrap=True))
-        rl.addStretch(1)
+            tl.addWidget(row)
+            tl.addWidget(hline())
+        tl.addStretch(1)
+        self.templates = QScrollArea()
+        self.templates.setWidgetResizable(True)
+        self.templates.setFrameShape(QFrame.Shape.NoFrame)
+        self.templates.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.templates.setWidget(tbox)
+        self.templates.setMinimumHeight(3 * 49)
+        rl.addWidget(self.templates, 1)
+        rl.addWidget(Note('Templates bring the vehicle\'s stated dimensions on its family\'s body, mount zones and a '
+                          'camera preset. For its real shape, download its 3D model from the Library\'s Vehicles (where '
+                          'one is listed) or use Vehicle ▸ Replace model.', muted=True))
         body.addWidget(right, 35)
         lay.addLayout(body, 1)
         lay.addWidget(hline())
@@ -186,6 +213,16 @@ class StartWindow(QDialog):
         QShortcut(QKeySequence('Ctrl+N'), self, lambda: self._done('new', None))
         QShortcut(QKeySequence('Ctrl+O'), self, self._open_file)
         self._fill()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._fit_screen()
+
+    def _fit_screen(self, margin=16):
+        """Never taller or wider than the screen it opens on (1200 x 760 is more than a 1366 x 768 screen less its
+        panel), and fully on it: the dialogs' own fit (VDialog.fit_screen only uses QWidget calls)."""
+        from .base import VDialog
+        VDialog.fit_screen(self, margin)
 
     def _big(self, ic, text, sc, primary=False):
         b = QPushButton()
@@ -229,7 +266,15 @@ class StartWindow(QDialog):
             it = QListWidgetItem()
             it.setData(Qt.ItemDataRole.UserRole, {'name': name, 'meta': meta, 'path': path, 'when': when, 'thumb': pm})
             self.list.addItem(it)
-        self.empty.setVisible(self.list.count() == 0)
+        none = self.list.count() == 0
+        self.empty.setVisible(none)
+        if none and q:
+            self.empty.setText(f'No recent project matches “{self.filter.text()}”.')
+        elif none:
+            self.empty.setText('No recent projects yet. Open the Tata Tigor EV sample from the templates on the right, '
+                               'or open a .vantage file.')
+        self.list.setVisible(not none)
+        self._spacer.setVisible(none)
 
     def _open_item(self, it):
         self._done('open', it.data(Qt.ItemDataRole.UserRole)['path'])
@@ -245,8 +290,9 @@ class StartWindow(QDialog):
         self.accept()
 
     def _prefs(self):
+        from .base import run_modal
         from .misc import PreferencesDialog
-        PreferencesDialog(None, self, settings=self.settings).exec()
+        run_modal(PreferencesDialog(None, self, settings=self.settings))
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -255,7 +301,7 @@ class StartWindow(QDialog):
     def dropEvent(self, e):
         for u in e.mimeData().urls():
             p = u.toLocalFile()
-            if p.endswith('.vantage'):
+            if p.endswith('.vantage') or _is_project_dir(p):
                 self._done('open', p)
                 return
             if os.path.splitext(p)[1].lower() in SUPPORTED_EXTS:

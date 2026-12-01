@@ -4,8 +4,9 @@ Batch mode (every analysis, study, export and check without a window, with its e
 
 ## Starting the window
 
-`vantage` alone opens the start window; `vantage project.vantage` opens a project. These options apply to the window
-(the details of each system are in [install.md](install.md)):
+`vantage` alone opens the start window; `vantage project.vantage` (or a project folder, `name.vantage.d`) opens a
+project, and a file that cannot be read is named in a message before a blank project opens. These options apply to the
+window (the details of each system are in [install.md](install.md)):
 
 | Option | What it does |
 |---|---|
@@ -13,11 +14,11 @@ Batch mode (every analysis, study, export and check without a window, with its e
 | `--template ID` | start from a template: `tigor` or a vehicle-library id such as `renault_zoe_ph1` (also in batch mode) |
 | `--no-start` | skip the start window |
 | `--theme dark\|light\|system`, `--scale 1.15` | the colours and the size of the interface |
-| `--software-3d` | draw the 3D view with QPainter instead of OpenGL (`VANTAGE_SOFTWARE_3D=1` does the same) |
+| `--software-3d` | draw the 3D view with QPainter instead of OpenGL (`VANTAGE_SOFTWARE_3D=1` and Preferences ▸ Renderer do the same) |
 | `--install-guide` | open straight on Calibrate ▸ Install guide, full screen ([install-guide.md](install-guide.md)) |
 | `--self-test` | check this installation without a window; ends with `self-test passed` |
 | `--install-desktop`, `--desktop-shortcut`, `--uninstall-desktop` | Linux, for a checkout or a pip install: add Vantage to the app menu with the `.vantage` file type, also put a launcher on the desktop, or remove both |
-| `--version`, `--help` | the version; every option with a line of help |
+| `--version`, `--help` | the version; every option with a line of help, and the other modes (`--mcp`, `--coach-server`, `--lab-server`, `--edge`, `vantage diff`), each with a `--help` of its own |
 
 ## Batch mode (no window)
 
@@ -159,13 +160,16 @@ that runs that kind into `OUT_DIR/step-<n>-<kind>` (default: the plan's folder i
 provenance naming the plan (a perception-study step runs its study headless; `--save` keeps what a fleet-twin watch
 step adds); CARLA steps need a server already running, as `--carla-run` does. A modifier without its
 option is refused.
-`--export` without `--formats` writes the quick formats and leaves out these 38, which are slow, large or for a
+`--export` without `--formats` writes the quick formats and leaves out these 40, which are slow, large or for a
 research stack (name them in `--formats` to write them):
 - documents: `calib_coach`, `diff_optim`, `experiment`, `sim_campaign`, `detection_quality` (minutes, tens of MB),
   `log_replay`, `rig_perception`, `redrive`, `foundation_range`, `robust_perception`, `design_options`, `perf_model`,
   `event_cameras`, `traffic_occlusion` (a few seconds: every scene is a perception run), `mast360` (a few seconds
   per mast height, and the printable parts), `stitch360` (the 360 video stitch study), `camera_labels` (the A4 label
   sheet: print it once, when the units are fitted);
+- surround view: `pano_lut` and `bowl_view_lut` (round 20: the live 360 panorama's and the 3D bowl views' remap
+  tables, one folder per view in the project's settings with the reference stitchers; a 3840-wide panorama is hundreds
+  of MB);
 - simulation: `sim_rig` (the CARLA rig);
 - research: `plucker_rays`, `occupancy_density`, `rectify_maps`, `rectify_canonical`, `rig_gap`, `stress_test`,
   `gsplat_bridge`, `perception_records`, `foxglove_mcap`, `fmcw`, `neural_replay`, `usd_rig`;
@@ -176,8 +180,9 @@ The campaign, detection-quality and perception-record formats export what is on 
 checks, the recordings' cached detections) and drive nothing.
 Captures are matched to cameras by tag in the file name (`F.png`, `cam_QR.jpg`, `ML-capture.tif`); imported
 calibrations by the camera name or ROS topic in the file, the file name, or the serial number. Exit code: 0 fine, 1 a
-usage error, said on stderr (an unknown format, variant or project; a modifier without its option; with `--diff`, 1
-means the projects differ, so check stderr there), 2 an option value argparse refuses (an unknown `--frame`), or the
+usage error, said on stderr (an unknown format, variant, template or project, a project file that cannot be read, a
+number given as `nan` or `inf`; a modifier without its option; with `--diff`, 1 means the projects differ, so check
+stderr there), 2 an option value argparse refuses (an unknown `--frame`), or the
 plan has critical issues (with `--analyse` or `--export`; with `--recording-budget`, the recorder or a sensor's link
 cannot keep up; with `--power-budget`, the DC-DC converter or a fuse is over its rating; with `--gnss`, an antenna has no
 sky; with `--brackets`, a camera cannot take a printed bracket as planned; with `--suspension`, a load case lifts a wheel
@@ -195,7 +200,8 @@ beyond the tolerance; with `--fleet`, a sensor needs re-mounting in its vehicle'
 re-mounted or its pose is not determined; with `--clock-tree`, lidar points land further off than the limit in 95 % of
 frames or the grandmaster cannot hold UTC within the time budget), 4 a lens calibration failed or an
 imported calibration matched no camera (or did not fit it), or a fleet record, drive log, as-built recording, suspension data file or lidar calibration capture could not be read or the
-sample dataset not written (or the `--experiment` spec cannot be read or does not fit the project, or `--reproduce`
+sample dataset not written, or an output could not be written or an input read (a path that is a file, a folder
+without permission, a full disk: said in one line) (or the `--experiment` spec cannot be read or does not fit the project, or `--reproduce`
 cannot try the result, or `--calib-coach` has no visible camera or, in lidar mode, no camera–lidar pair, or `--refine-from` names no
 variant, or the `--online-calib` drive cannot be read or no camera has a topic in it), 5 with `--check` a must requirement fails or cannot be evaluated, 6 with `--reproduce` the
 result does not reproduce or with `--validate` a check of the models fails, 7 with `--carla-run`, `--carla-live`,
@@ -204,7 +210,8 @@ with `--carla-traffic sumo` or `--sumo-net`, SUMO is not in CARLA's Python) (2 w
 `--carla-rig` or `--carla-run` when the variant has nothing to simulate or a `--carla-*` option does not fit it, or
 its cameras would render more than the bridge's 200 Mpx a frame; with
 `--ground-truth-summary` when the drive has no ground truth; with `--detection-quality` when there is no recording with
-ground truth to evaluate; with `--campaign` when the design has nothing to drive or names a sensor the variant lacks;
+ground truth to evaluate; with `--campaign` when the design has nothing to drive, names a sensor the variant lacks
+or a variant it drives has nothing to simulate;
 with `--critical-carla` when no target can be stood in CARLA or no drive is found; 3 with `--carla-live` when rig health
 finds a camera faulty and with `--critical-carla` when a camera view disagrees with the study; 3 with `--log-replay` when the
 reconstruction does not validate, 4 when its drive cannot be read), 8 with
@@ -260,6 +267,7 @@ The perception, design and fleet options (each also on its page; a modifier with
 | `--traffic-occlusion [OUT.json\|DIR]` (`--traffic-scenes ID[,ID…]`, `--traffic-speed KMH`) | traffic occlusion: fixed traffic scenes around the car (`car_ahead`, `truck_alongside`, `bus_at_junction`, `parked_cars`, `stop_and_go`, and the project's own neighbours) as occluders in the cube maps; per scene the ground still seen, the range per class and sector against the empty road, and what each camera and lidar keeps ([method](traffic-occlusion.md)); `--traffic-scenes` runs only those scenes, `--traffic-speed` sets the car ahead's gap (speed × time gap); a DIR gets the JSON, two CSVs (scenes, cameras) and a PNG map per scene | 3 a scene gives a finding (a class's range below its required range, or more than the stated share of the ROI or of a sector's required region lost), 2 no vehicle body, no visible camera or an unknown scene |
 | `--extent-occlusion [OUT.json]` | extent occlusion: the perception range computed both ways, objects hidden by their centre (the default) and by their extent (at least half of a grid of samples over the object in view, the pixel height of its visible part), side by side per class, with the sectors that change and the time each way takes ([method](extent-occlusion.md)); the project's setting is not changed | 3 a sector check passes one way and not the other, 2 no visible camera |
 | `--stitch360 [OUT.json\|DIR]` (`--stitch360-width PX`, `--stitch360-cameras TAG[,TAG…]`, `--stitch360-stitch-m M`) | the 360 video stitch: per camera the half field of view and the px/deg radial and tangential off axis against the panorama's (width / 360), the horizon seen by one and by two cameras, gaps, the sky and road limits per azimuth, the sphere seen with and without the body, rig parts and housings blocking, and per seam the error at the join at each distance with the seams set far and near, where it drops under 1 px and from how far one camera sees a standing person whole ([method](stitch360.md)); a DIR gets the JSON, four CSVs (cameras, seams, horizon, up and down) and two PNG panorama maps | 3 an azimuth of the horizon no stitched camera sees, 2 no visible camera |
+| `--stitch-frames DIR` (`--view pano\|pano:WIDTH\|bev\|bowl:PRESET`, `--out FILE`) | still frames (DIR/`<tag>.png`, `.jpg` …, one per camera, matched by tag or file-safe name) stitched into a view from the design's remap tables, exposure gains balanced: `pano` the 360 equirectangular panorama (3840 wide, or WIDTH, 1024 to 7680; the 360 stitch study's cameras, centre and seams), `bowl:PRESET` the 3D bowl seen by a virtual camera (`top`, `front`, `rear`, `left`, `right`, `front_left`, `front_right`, `rear_left`, `rear_right`; 1280 × 720, the car drawn over the body) or `bev` the bird's-eye view ([method](stitch360.md#stitching-the-panorama-live)); writes FILE (default `<view>.png`) and prints its path, the share covered, body and empty and the times | 4 no frame matches a camera, an unknown view or an unusable output, 2 no visible camera |
 | `--mast360 [OUT.json\|DIR]` (`--mast360-heights H[,H…]`, `--mast360-clearance M`, `--mast360-at X,Y,Z`) | the 360 camera mast: for each mast height (lens centres above the mount surface; default 0.3, 0.5, 0.8 m, the unit's own and the recommended one) the camera's top against the clearance limit, per azimuth the lowest elevation the two lenses see with the ground distance and what blocks it, the ground hidden round the mast, the rig cameras that see the mast or the camera body, the mast's first bending mode and 1 g deflection, the GNSS sky it blocks, and the recommended height with its reasons ([method](mast360.md)); `--mast360-at` studies the mast at another place without changing the project (without a 360 unit it stands over the other cameras, on their rig's plane when that is a roof rig, else on the roof); a DIR gets the JSON, a CSV of the limits, a PNG of the maps and the printable parts (STL and their notes) | 3 the unit's top is over the clearance limit or a rig camera sees the mast, 2 no vehicle body |
 | `--sensor-modes [OUT.json]` (`--sensor-modes-try TAG=ID[,TAG=ID…]`) | sensor modes: per camera the mode it records in (the full frame or a crop such as the STURDeCAM31's `1080`, 1920 × 1080), its image size, the window on the full frame, the vertical field in the mode against the full frame from the lens model, and the modes' issues; `--sensor-modes-try F=1080,R=full` evaluates those modes on a copy | 3 a unit calibration fits neither its camera's mode nor its full frame, 2 an unknown camera or mode |
 | `--jetson-script PATH` | the read-only Jetson check script (a folder gets `vantage-jetson-check.sh`): run it on the Jetson as a normal user; it loads no module, sends nothing on the camera bus, starts no stream, uses no network and writes only its own output folder (`report.json`, `report.txt`). Needs no project ([method](jetson-check.md)) | 4 it cannot be written |
@@ -384,10 +392,10 @@ Claude Desktop takes the same command in `claude_desktop_config.json` under `mcp
   `--save-consent` (and by `vantage.mcp.session.set_consent`). The window checks it for every call made in it, and
   the server checks it together with its own flags: the stricter holds in every respect. `vantage_status` returns
   what is in force (`access`).
-- **Tool profiles.** `compact` (the default) lists 102 of the 133 tools: the 31 readers of one study's result that take no
+- **Tool profiles.** `compact` (the default) lists 103 of the 134 tools: the 31 readers of one study's result that take no
   option of their own (or only `variant`, `cursor`, `limit`) are read with `get_studies(study="<name>")`, which
   returns exactly what `get_<name>` returns; `get_studies(study="list")` lists every study with a reader, its page
-  and its arguments. `all` lists all 133. A hidden tool stays callable by name in both, `vantage://study/<name>`
+  and its arguments. `all` lists all 134. A hidden tool stays callable by name in both, `vantage://study/<name>`
   is unchanged, and the server's prompts name whatever the profile lists.
 - **Paging.** A list-shaped result takes `cursor` and `limit` and returns `total` and `next_cursor` (null on the
   last page), in a fixed order: `get_issues`, `find_blind_regions`, `list_validation_checks`, `get_camera_library`,
@@ -432,7 +440,9 @@ Claude Desktop takes the same command in `claude_desktop_config.json` under `mcp
   boxes), `get_object_visibility` (for an object at a ground point: per camera its pixels, the share of it in view
   and the verdicts by its centre and by its extent), `get_stitch360` (round 19: what the wide cameras give a 360 video: the horizon,
   the sky and road limits and the sphere seen by one and by two cameras, px/deg against the panorama's, the
-  error at each seam by distance), `get_mast360` (round 19: the 360 camera on its mast per height: the clearance, the
+  error at each seam by distance), `stitch_views` (round 20: a live stitched view's remap tables built for the design,
+  the 360 panorama, a bowl view or the bird's-eye view, and the synthetic parking scene stitched into it: the share
+  covered, shown as the body and empty, the seams, the gains and the times; writes nothing), `get_mast360` (round 19: the 360 camera on its mast per height: the clearance, the
   view down per direction and what blocks it, the hidden ground, the rig cameras that see the mast, its bending mode,
   the GNSS sky, the recommended height), `check_jetson_report` (round 19: a Jetson check report read from a path in the
   allowed folders: the verdicts with their fixes, the cameras the driver saw and the ports against the plan; the
@@ -470,7 +480,7 @@ Claude Desktop takes the same command in `claude_desktop_config.json` under `mcp
   (`null` clears it). The description is checked ([its keys](lidar-scan-patterns.md)); a built-in library model is
   not changed: the pattern goes on a copy whose id the change names, for a sensor's `model_id`.
 
-**Beyond tools.** The server speaks MCP 2024-11-05 to 2025-11-25 (133 tools, 102 listed by default):
+**Beyond tools.** The server speaks MCP 2024-11-05 to 2025-11-25 (134 tools, 103 listed by default):
 - **Resources:** the project by URI, read through the tool that computes it, so always current:
   `vantage://status`, `vantage://overview`, `vantage://project-data`, `vantage://coverage`, `vantage://issues`,
   `vantage://seams`, `vantage://requirements`, `vantage://design-log`, `vantage://view/top.png` and more.
@@ -523,6 +533,9 @@ above:
 | `VANTAGE_GPU_LOCK` | a lock file held while a foundation model runs on the GPU, so that jobs sharing the GPU take turns |
 | `VANTAGE_TIGOR_PHOTOS` | the path of the sample's studio photo archive, which is not distributed with Vantage |
 | `VANTAGE_EDGE_MQTT_PASSWORD` | the edge watchdog's MQTT password, read from the service's environment so that it never sits in a file |
+| `VANTAGE_OPENCL=1` | let OpenCV use OpenCL (the Detection page's OpenCL back end). Without it Vantage keeps OpenCV's OpenCL off, because it otherwise opens a context of about 260 MB on the GPU in every Vantage process |
+| `VANTAGE_COACH_TOKEN` | the calibration coach's pairing token, as `--token` |
+| `VANTAGE_TS_EXE`, `VANTAGE_TS_SOCKET` | the calibration coach with `--tailscale`: the `tailscale` command to use and the socket of a `tailscaled` of its own (a userspace install), as `--ts-socket` |
 
 The automation command and `--on-change` receive `VANTAGE_PROJECT`, `VANTAGE_VARIANT`, `VANTAGE_EXPORT_DIR`,
 `VANTAGE_SUMMARY`, `VANTAGE_CHECK_EXIT` and the others listed on the website under

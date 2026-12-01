@@ -5,6 +5,8 @@ import os
 import tempfile
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# no OpenCL context on the GPU in tests (about 260 MiB per process on an NVIDIA card), whichever module imports cv2 first
+os.environ.setdefault('OPENCV_OPENCL_RUNTIME', 'disabled')
 # never read or write the user's real settings (~/.config/Vantage) from a test
 os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='vantage-test-cfg-')
 os.environ['XDG_DATA_HOME'] = tempfile.mkdtemp(prefix='vantage-test-data-')     # (downloaded models: never the user's)

@@ -698,7 +698,8 @@ def vehicle_geometry(project) -> dict:
     veh = project.vehicle
     wc = veh.wheel_centres or {}
     mesh = veh.mesh
-    key = (id(mesh), getattr(mesh, 'n_tris', 0), json.dumps(wc, sort_keys=True, default=float))
+    key = (id(mesh), getattr(mesh, 'n_tris', 0), json.dumps(wc, sort_keys=True, default=float),
+           tuple(p.role for p in getattr(mesh, 'parts', ())))     # (the wheel and body parts: roles edited in place)
     hit = _GEOM_CACHE.get(key)
     if hit is not None:
         return hit

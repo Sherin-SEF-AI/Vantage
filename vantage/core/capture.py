@@ -141,7 +141,7 @@ class GstPipe:
             self.proc = subprocess.Popen([gst, '-v', *gst_pipeline(spec, w)], stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, pass_fds=(w,),
                                          env=system_env(), text=True, errors='replace', bufsize=1)
-        except OSError:
+        except BaseException:               # gst-launch missing, or a pipeline shlex cannot split (a stray quote)
             os.close(r)
             raise
         finally:
@@ -217,27 +217,64 @@ class GstPipe:
                 p.wait(2.0)
 
 
-def _open(spec: str):
+def _open(spec: str, size=None):
+    """An opened capture for spec. size (w, h): the frame size to ask a V4L2 device for (the camera's module or
+    sensor mode). Without it OpenCV asks a device for 640 × 480 and the driver answers with whichever of its modes it
+    picks for that (e-con's STURDeCAM31 on a Jetson has two, 1920 × 1536 and a 1920 × 1080 crop); with it the driver
+    picks the mode the plan says. Streams and pipelines carry their own size."""
     import cv2
     from .credentials import resolve
     s = resolve(spec.strip())              # a password kept out of the project file is put back here
-    if s.isdigit():
-        return cv2.VideoCapture(int(s))
+    if s.isdigit() or s.startswith('/dev/video'):
+        cap = cv2.VideoCapture(int(s)) if s.isdigit() else cv2.VideoCapture(s, cv2.CAP_V4L2)
+        if size and cap is not None and cap.isOpened():
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(size[0]))
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(size[1]))
+        return cap
     if '!' in s:
         return cv2.VideoCapture(s, cv2.CAP_GSTREAMER) if opencv_has_gstreamer() else GstPipe(s)
-    if s.startswith('/dev/video'):
-        return cv2.VideoCapture(s, cv2.CAP_V4L2)
     return cv2.VideoCapture(s)
+
+
+def to_rgb(f: np.ndarray) -> np.ndarray:
+    """A frame as a capture back end hands it over -> RGB (or grey) uint8, as every consumer of a LiveSource expects.
+    BGR and BGRA as OpenCV delivers them; two channels as packed YUV 4:2:2 in UYVY order (the order e-con's GMSL2
+    cameras on a Jetson deliver, assumed for a back end that hands the raw pairs over); 16-bit and float frames scaled
+    by their type's range, as load_image does. ValueError for anything else."""
+    import cv2
+    f = np.asarray(f)
+    if f.dtype != np.uint8:
+        if np.issubdtype(f.dtype, np.integer):
+            f = (f.astype(np.float64) * (255.0 / np.iinfo(f.dtype).max)).round()
+        elif np.issubdtype(f.dtype, np.floating):
+            f = np.asarray(f, np.float64) * (255.0 if np.nanmax(f) <= 1.0 else 1.0)
+        else:
+            raise ValueError(f'frames of type {f.dtype} cannot be shown')
+        f = np.clip(np.nan_to_num(f), 0, 255).astype(np.uint8)
+    if f.ndim == 2 and min(f.shape) > 1:
+        return f
+    if f.ndim == 3:
+        ch = f.shape[2]
+        if ch == 1:
+            return f[:, :, 0]
+        if ch == 2:
+            return cv2.cvtColor(f, cv2.COLOR_YUV2RGB_UYVY)
+        if ch == 3:
+            return cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
+        if ch == 4:
+            return cv2.cvtColor(f, cv2.COLOR_BGRA2RGB)
+    raise ValueError(f'frames of shape {tuple(f.shape)} cannot be shown (not an image the back end decoded)')
 
 
 class LiveSource:
     """Background reader for one stream; latest() returns a copy of the newest RGB frame."""
 
-    def __init__(self, spec: str, on_frame=None):
+    def __init__(self, spec: str, on_frame=None, size=None):
         self.spec = spec
         self.error = ''
         self.frames = 0
         self.size = None
+        self.want_size = tuple(int(v) for v in size) if size else None    # asked of a V4L2 device (_open)
         self.stamp = 0.0               # time.monotonic() when the newest frame arrived
         self.on_frame = on_frame       # callable(frame, stamp), called on the reader thread for every frame
         self._frame = None
@@ -262,7 +299,7 @@ class LiveSource:
         stop = stop or self._stop
         import cv2
         try:
-            cap = _open(self.spec)
+            cap = _open(self.spec, self.want_size) if self.want_size else _open(self.spec)
         except Exception as e:
             self.error = mask(f'Cannot open {self.spec}: {e}')       # errors reach labels, reports and the assistant
             return
@@ -288,8 +325,12 @@ class LiveSource:
                     time.sleep(0.03)
                     continue
                 fails = 0
-                if f.ndim == 3:
-                    f = cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
+                try:
+                    f = to_rgb(f)
+                except (ValueError, cv2.error) as e:
+                    # said once on the page, not a reader that dies silently and is reconnected for ever
+                    self.error = mask(f'{self.spec}: {e}')
+                    break
                 if stop.is_set():
                     break
                 t = time.monotonic()

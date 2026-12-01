@@ -388,6 +388,8 @@ class AnalysisController(QObject):
     stale_changed = pyqtSignal(bool)
     _rerun = pyqtSignal()                  # from the worker: a run was asked for while it was busy
     _still_good = pyqtSignal(object, int)  # from the worker: (result, revision) the result holds for that revision too
+    _ran = pyqtSignal(object, int)         # from the worker: (result, project generation) -> finished
+    _side = pyqtSignal(str, object, int)   # from the worker: (kind, value, project generation) -> secondary
 
     def __init__(self, store: ProjectStore, parent=None):
         super().__init__(parent)
@@ -414,6 +416,8 @@ class AnalysisController(QObject):
         self.secondary.connect(self._on_secondary)
         self._rerun.connect(self._kick)        # queued into the main thread (a Python thread has no Qt timers)
         self._still_good.connect(self._on_still_good)
+        self._ran.connect(self._on_ran)        # the worker's results reach finished / secondary through these, on the
+        self._side.connect(self._on_side)      # main thread, only while their project is still the one open
         self._qlock = threading.Lock()
 
     def request(self, force=False):
@@ -465,24 +469,41 @@ class AnalysisController(QObject):
         self._gen += 1
         gen = self._gen
         project = self.store.project.snapshot()
+        pgen = self.store.generation
         if not full:                    # the coverage inputs are as they were: the result holds, the issues may not
-            threading.Thread(target=self._run, args=(project, gen, self.store.revision, self.result, dict(self.mounts)),
-                             daemon=True).start()
+            threading.Thread(target=self._run, args=(project, gen, self.store.revision, self.result, dict(self.mounts),
+                                                     pgen), daemon=True).start()
             return
         self.runs += 1
         self.started.emit()
-        threading.Thread(target=self._run, args=(project, gen, self.store.revision), daemon=True).start()
+        threading.Thread(target=self._run, args=(project, gen, self.store.revision, None, None, pgen),
+                         daemon=True).start()
 
-    def _run(self, project, gen, revision=0, held=None, mounts=None):
+    def _on_ran(self, res, generation):
+        """A worker's result, on the main thread: announced unless another project was opened while it ran (it would
+        draw the old project's coverage, mounts and issues over the new one until the new run ends)."""
+        if generation == self.store.generation:
+            self.finished.emit(res)
+
+    def _on_side(self, kind, val, generation):
+        if generation == self.store.generation:
+            self.secondary.emit(kind, val)
+
+    def _run(self, project, gen, revision=0, held=None, mounts=None, generation=None):
         """A coverage analysis and what follows it; with `held` (the result that still holds) only what follows it
-        that a study's settings can change: the Issues list and the risk-weighted coverage it reads."""
+        that a study's settings can change: the Issues list and the risk-weighted coverage it reads. `generation` is
+        the store's project generation when it started: what it finds is dropped once another project is open."""
+        pgen = self.store.generation if generation is None else generation
+
+        def secondary(kind, val):
+            self._side.emit(kind, val, pgen)
         try:
             if held is None:
                 with self._lock:
                     res = self.engine.analyse(project)
                 if res is not None:
                     res.revision = revision
-                self.finished.emit(res)
+                self._ran.emit(res, pgen)
                 if res is None:
                     return
                 vg = self.engine.vg
@@ -492,31 +513,31 @@ class AnalysisController(QObject):
                         mounts[c.uid] = rules.mount_info(project, c, vg)
                     except Exception:                    # noqa: BLE001 — that camera has no mount figures: logged
                         logging.getLogger(__name__).warning('mount figures of camera %s failed', c.tag, exc_info=True)
-                self.secondary.emit('mounts', mounts)
+                secondary('mounts', mounts)
             else:
                 res = held
                 with self._lock:
                     vg = self.engine.vehicle_geom(project)      # the geometry in use on this thread (found, not built)
                 self._still_good.emit(res, revision)
             issues = rules.collect_issues(project, res, vg, mounts, self.engine)
-            self.secondary.emit('issues', issues)
+            secondary('issues', issues)
             if project.targets and held is None:
                 from ..core.targets import evaluate_targets
                 with self._lock:
-                    self.secondary.emit('targets', evaluate_targets(self.engine, project))
+                    secondary('targets', evaluate_targets(self.engine, project))
             if not self._pending and held is None:
                 from ..core.tolerance import worst_single_camera
                 with self._lock:
                     w = worst_single_camera(self.engine, project, project.analysis.tol_deg, project.analysis.tol_mm / 1000.0,
                                             cell=max(project.analysis.cell_m, 0.05))
-                self.secondary.emit('worst', (gen, w))
+                secondary('worst', (gen, w))
             if not self._pending:                 # risk-weighted coverage (~1 s) for the Issues list, cached on the design
                 from ..core import risk_coverage as RC
                 if RC.wants_prime(project):
                     with self._lock:
                         got = RC.prime(project, self.engine, cancel=lambda: self._pending)
                     if got is not None and not self._pending:
-                        self.secondary.emit('issues', RC.merge_issues(issues, project, vg))
+                        secondary('issues', RC.merge_issues(issues, project, vg))
         except Exception as e:
             if _closed(e):              # the window closed while this run was finishing
                 return

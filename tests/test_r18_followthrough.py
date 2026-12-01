@@ -967,8 +967,9 @@ def test_failures_that_change_a_result_are_logged(monkeypatch, caplog):
     def boom(*a, **k):
         raise RuntimeError('made to fail')
     p = samples.tigor_sample_project()
-    # the dirt scores: empty as before, but no longer without a word
-    monkeypatch.setattr(EXP, 'run', boom)
+    # the dirt scores: empty as before, but no longer without a word (round 20: worked out by exposure.dirt_scores,
+    # the dirt alone, rather than the whole exposure study)
+    monkeypatch.setattr(EXP, 'dirt_scores', boom)
     with caplog.at_level(logging.WARNING):
         assert CL.dirt_scores(p) == {}
     rec = [r for r in caplog.records if 'dirt score' in r.getMessage()]

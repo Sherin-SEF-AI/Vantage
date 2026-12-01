@@ -395,6 +395,11 @@ def _campaign(project, args) -> int:
         print('campaign: nothing to drive as designed' if not errors else
               'campaign: the design names what the variant does not have', file=sys.stderr)
         return 2
+    for uid in dict.fromkeys(d['variant_uid'] for d in pl.drives):     # as --carla-run: a rig to drive (2)
+        var = project.variant_by_uid(uid)
+        if var is not None and not any(k in ('camera', 'lidar', 'radar') for k in SC.sensor_kinds(var).values()):
+            print(f'campaign: nothing to simulate: {var.name} has no visible camera, lidar or radar', file=sys.stderr)
+            return 2
     if 'evaluate' in phases and 'detection' in st.evaluators:
         from .core import detection as DT
         from .core import detection_eval as DE

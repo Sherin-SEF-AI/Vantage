@@ -86,7 +86,8 @@ finds the plan's coverage does not hold, or the online self-calibration finds a 
 or the clock tree study finds lidar points landing further off than its limit
 in 95 % of frames or a grandmaster that cannot hold UTC within the time budget, and 4 when a lens calibration fails,
 an imported calibration matches no camera, a fleet record, a drive log, an as-built check's recording, a suspension
-data file or a lidar calibration's captures cannot be read or the sample dataset cannot be written (or the
+data file or a lidar calibration's captures cannot be read or the sample dataset cannot be written, or any output
+cannot be written or input read (a path that is a file, no permission, a full disk: one line, no traceback) (or the
 calibration coach has no visible camera or, in lidar mode, no camera–lidar pair, or --refine-from names no variant,
 or the online self-calibration's drive cannot be read or no camera has a topic in it),
 and 5 when, with --check, a must requirement fails or cannot be evaluated.
@@ -102,8 +103,9 @@ its cameras would render more than the bridge's 200 Mpx a frame; with --carla-ru
 run fails, or SUMO traffic is asked for and SUMO is not in CARLA's Python. With --carla-live: 3 when rig health finds
 a camera faulty. With --ground-truth-summary: 2 when the drive has no ground truth. With --detection-quality: 2 when there is nothing to evaluate (no recording, or one without ground
 truth), 8 when the detector model is missing or does not verify (or its download failed). With --campaign: 2 when the
-design has nothing to drive or names a sensor the variant lacks, 8 when its detection check needs the detector model
-and it is missing, 9 when a drive failed or is still to do (run it again: what is done is reused). With
+design has nothing to drive, names a sensor the variant lacks or drives a variant with nothing to simulate, 8
+when its detection check needs the detector model and it is missing, 9 when a drive failed or is still to do (run
+it again: what is done is reused). With
 --critical-carla: 3 when a camera view disagrees with the study (each printed with why), 2 when there is nothing to
 compare (no target can be stood in CARLA, no drive in --critical-carla-drives). With --log-replay: 3 when the
 reconstruction does not validate (held-out PSNR under analysis.splat.min_psnr_db), 4 when the drive cannot be read. With --run-plan: 10 when the project
@@ -160,7 +162,7 @@ from .batch14 import (  # noqa: F401
     _suggest_simulations, _foundation_range, _robust_perception, _risk_coverage, _fleet_vehicle, _fleet_twin_online,
     _fleet_twin_settings, _fleet_twin, _fleet_twin_watch,
 )
-from .batch_args import parser, _GOES_WITH, _given, _modifiers, add_arguments, wanted  # noqa: F401
+from .batch_args import parser, _GOES_WITH, _given, _modifiers, _numbers, add_arguments, wanted  # noqa: F401
 from .batch_reproduce import (  # noqa: F401
     _PRODUCERS, _NEVER, _IN_OUT, _CannotReproduce, _find, _is_json, _reproduction, _doc_in,
 )
@@ -174,6 +176,13 @@ def run(args) -> int:
     PV.begin_batch(args, parser())
     try:
         return reproduce(args) if getattr(args, 'reproduce', None) else _run(args)
+    except OSError as e:
+        # a file or folder that cannot be written or read where the option does not say so itself (an output path
+        # that is a file, a folder without permission, a full disk): one line and 4 (an input not read or an output
+        # not written), never a traceback
+        where = ' → '.join(str(x) for x in (e.filename, e.filename2) if x)
+        print(f'vantage: {e.strerror or e}' + (f': {where}' if where else ''), file=sys.stderr)
+        return 4
     finally:
         PV.end_batch()
 
@@ -184,6 +193,7 @@ def _run(args) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     from .ui.theme import load_fonts
     load_fonts()
+    _numbers(args)                  # nan, inf or a negative trial count: said before anything runs
     if args.watch:
         from .core import automation as AU
         return AU.watch_cli(args)

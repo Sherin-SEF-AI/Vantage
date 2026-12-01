@@ -42,6 +42,9 @@ FORMAT_LABEL = {'.txt': 'text', '.md': 'Markdown', '.markdown': 'Markdown', '.pd
                 '.html': 'HTML', '.htm': 'HTML'}
 MAX_BYTES = 60 * 1024 * 1024
 MAX_SENTENCES = 5000
+# what one compressed part may expand to: a DOCX's document.xml, a PDF stream. A file under MAX_BYTES can otherwise
+# inflate to many gigabytes (a decompression bomb) and take the computer's memory with it
+MAX_INFLATED = 64 * 1024 * 1024
 LIMITS = ('Reads the text layer only: a scanned PDF page (an image) needs OCR, which Vantage does not do, and is '
           'named as unread. PDF text comes out in the order the file draws it (two columns may interleave); DOCX '
           'headers, footers, comments and text boxes are not read. Page numbers of a DOCX are those Word last '
@@ -295,8 +298,15 @@ def docx_paragraphs(data: bytes) -> tuple[list, list]:
     import xml.etree.ElementTree as ET
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
-        xml = z.read('word/document.xml')
-    except (zipfile.BadZipFile, KeyError) as e:
+        info = z.getinfo('word/document.xml')
+        if info.file_size > MAX_INFLATED:
+            return [], [f'The document\'s text is {info.file_size / 1e6:.0f} MB unpacked, over the '
+                        f'{MAX_INFLATED / 1e6:.0f} MB limit: not read.']
+        with z.open(info) as fh:
+            xml = fh.read(MAX_INFLATED + 1)         # (the size the zip states may be false)
+        if len(xml) > MAX_INFLATED:
+            return [], [f'The document\'s text unpacks to more than {MAX_INFLATED / 1e6:.0f} MB: not read.']
+    except (zipfile.BadZipFile, KeyError, OSError, EOFError, zlib.error, NotImplementedError) as e:
         return [], [f'Not a Word document (no word/document.xml): {e}']
     try:
         root = ET.fromstring(xml)
@@ -456,7 +466,7 @@ class _Pdf:
             d = self.dict_of(body)
             if re.search(rb'/Type\s*/ObjStm', d):
                 raw = self.stream(num)
-                if raw is None:
+                if not isinstance(raw, bytes):             # unreadable, a filter not decoded here, or too large
                     continue
                 nn = self._int(d, b'N') or 0
                 first = self._int(d, b'First') or 0
@@ -521,13 +531,13 @@ class _Pdf:
         for f in filters:
             f = f.decode()
             if f in ('FlateDecode', 'Fl'):
-                try:
-                    raw = zlib.decompress(raw)
+                z = zlib.decompressobj()
+                try:                                       # (a stream cut short gives what it decodes)
+                    raw = z.decompress(raw, MAX_INFLATED)
                 except zlib.error:
-                    try:
-                        raw = zlib.decompressobj().decompress(raw)
-                    except zlib.error:
-                        return None
+                    return None
+                if z.unconsumed_tail:                      # it would inflate beyond the limit: not read
+                    return ('too_large', f)
                 pred = re.search(rb'/Predictor\s+(\d+)', d)
                 if pred and int(pred.group(1)) >= 10:
                     cols = re.search(rb'/Columns\s+(\d+)', d)
@@ -823,16 +833,22 @@ def pdf_paragraphs_builtin(data: bytes) -> tuple[list, list, int]:
         if mt:
             refs = [int(x) for x in re.findall(rb'(\d+)\s+\d+\s+R', mt.group(1))]
         streams, bad = [], ''
+        big = False
         for r in refs:
             s = pdf.stream(r)
-            if isinstance(s, tuple):
+            if isinstance(s, tuple) and s[0] == 'too_large':
+                big = True
+            elif isinstance(s, tuple):
                 bad = s[1]
             elif s is not None:
                 streams.append(s)
         paras, undecodable = _page_text(pdf, streams, _page_fonts(pdf, d))
         if paras:
             out += [(pno, t) for t in paras]
-        if bad:
+        if big:
+            problems.append(f'Page {pno}: a content stream unpacks to more than {MAX_INFLATED / 1e6:.0f} MB: not '
+                            'read.')
+        elif bad:
             problems.append(f'Page {pno}: a content stream uses the {bad} filter, which this reader does not decode.')
         elif undecodable and not paras:
             problems.append(f'Page {pno}: its text uses a font without a ToUnicode map: the glyphs cannot be read '

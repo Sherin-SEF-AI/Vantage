@@ -360,7 +360,7 @@ class BracketsPage(QWidget):
         tl.setContentsMargins(8, 6, 8, 6)
         tl.setSpacing(4)
         tl.addWidget(label('Cameras', bold=True))
-        self.table = _table(['Camera', 'Mount', 'Status', 'Standoff'])
+        self.table = _table(['Camera', 'Mount', 'Status', 'Standoff mm'])
         self.table.setToolTip('Standoff: the optical centre\'s distance from the surface under it, mm (and what a '
                               'printed bracket needs, where more)')
         hh = self.table.horizontalHeader()

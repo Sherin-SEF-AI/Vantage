@@ -39,7 +39,7 @@ class Settings:
     @staticmethod
     def from_dict(d: dict | None) -> 'Settings':
         s = Settings()
-        for k, v in (d or {}).items():
+        for k, v in (d if isinstance(d, dict) else {}).items():
             if k in Settings.__dataclass_fields__:
                 try:
                     v = float(v)

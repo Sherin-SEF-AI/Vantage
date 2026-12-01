@@ -1385,6 +1385,8 @@ def read_file(path: str, project=None, origin=None) -> dict:
             doc = json.loads(text)
         except json.JSONDecodeError as e:
             err = f'not valid JSON ({e})'
+        except RecursionError:                          # nested deeper than the parser's stack: not a record
+            err = 'not a record (its JSON is nested too deeply)'
     if doc is None and ext != '.json':
         try:
             import yaml

@@ -552,7 +552,9 @@ def dry_run(project, recording=None, faults=None, settings: EdgeSettings | None 
     cfg['alerts']['http']['port'] = 0
     cfg['alerts']['log']['path'] = ''
     if recording is None:
-        box = body_box(project) if project is not None else None
+        # a project without a vehicle body (none imported yet) drives without one: the knock check's body cue is off
+        box = body_box(project) if project is not None and getattr(project.vehicle, 'mesh', None) is not None \
+            and len(project.vehicle.mesh.vertices) else None
         rec = synthetic_drive(cfg, seconds, fps, speed_kmh, width, seed, box)
         where = f'synthetic drive ({seconds:g} s at {speed_kmh:g} km/h, {fps:g} fps, {width} px wide)'
     else:

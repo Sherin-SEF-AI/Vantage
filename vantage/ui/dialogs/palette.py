@@ -42,7 +42,7 @@ class PaletteDelegate(QStyledItemDelegate):
 
     def sizeHint(self, opt, idx):
         d = idx.data(Qt.ItemDataRole.UserRole)
-        return QSize(opt.rect.width(), 24 if d and d.get('header') else 27)
+        return QSize(opt.rect.width(), THEME.px(24) if d and d.get('header') else THEME.px(27))
 
     def paint(self, p, opt, idx):
         d = idx.data(Qt.ItemDataRole.UserRole)
@@ -67,26 +67,40 @@ class PaletteDelegate(QStyledItemDelegate):
             x += 20
         q = self.palette.query().lower()
         text = d['text']
+        # the columns from the right, measured in the fonts as scaled (a fixed 120 px for the shortcut ran the
+        # category into it at 150 %): the shortcut, the category, then the command and its detail, cut to what is left
+        p.setFont(mono(11))
+        sc_w = self.palette.shortcut_w
+        p.setFont(sans(11))
+        cat = d.get('cat', '')
+        cat_right = r.right() - 14 - (sc_w + 16 if sc_w else 0)
+        cat_w = p.fontMetrics().horizontalAdvance(cat)
+        room = max(cat_right - cat_w - 12 - x, 40)
+        base = THEME.px(5)
         p.setFont(sans(12))
         fm = p.fontMetrics()
+        shown = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(room))
         # bold the matched prefix
-        if q and text.lower().startswith(q):
+        if q and shown == text and text.lower().startswith(q):
             p.setFont(sans(12, QFont.Weight.DemiBold))
             p.setPen(THEME.color('ink'))
-            p.drawText(QPointF(x, cy + 5), text[:len(q)])
+            p.drawText(QPointF(x, cy + base), text[:len(q)])
             w = p.fontMetrics().horizontalAdvance(text[:len(q)])
             p.setFont(sans(12))
-            p.drawText(QPointF(x + w, cy + 5), text[len(q):])
+            p.drawText(QPointF(x + w, cy + base), text[len(q):])
         else:
             p.setPen(THEME.color('ink'))
-            p.drawText(QPointF(x, cy + 5), text)
-        if d.get('detail'):
+            p.drawText(QPointF(x, cy + base), shown)
+        left = room - fm.horizontalAdvance(shown) - 8
+        if d.get('detail') and left > 20:
             p.setFont(mono(11))
             p.setPen(THEME.color('ink2'))
-            p.drawText(QPointF(x + fm.horizontalAdvance(text) + 8, cy + 5), d['detail'])
+            p.drawText(QPointF(x + fm.horizontalAdvance(shown) + 8, cy + base),
+                       p.fontMetrics().elidedText(d['detail'], Qt.TextElideMode.ElideRight, int(left)))
         p.setFont(sans(11))
         p.setPen(THEME.color('muted'))
-        p.drawText(QRectF(r.left(), r.top(), r.width() - 120, r.height()), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, d.get('cat', ''))
+        p.drawText(QRectF(r.left(), r.top(), cat_right - r.left(), r.height()),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, cat)
         if d.get('shortcut'):
             p.setFont(mono(11))
             p.drawText(QRectF(r.left(), r.top(), r.width() - 14, r.height()), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, d['shortcut'])
@@ -98,7 +112,7 @@ class CommandPalette(QDialog):
         self.ctx = ctx
         self.win = window
         self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        self.setFixedWidth(660)
+        self.setFixedWidth(THEME.px(660))               # wider with the UI scale, like its text
         self.setObjectName('card')
         lay = QVBoxLayout(self)
         lay.setContentsMargins(1, 1, 1, 1)
@@ -109,7 +123,8 @@ class CommandPalette(QDialog):
         ic = QLabel()
         ic.setPixmap(icons.pixmap('search', THEME.tok['ink2'], 16))
         self.edit = QLineEdit()
-        self.edit.setStyleSheet('QLineEdit { border: none; background: transparent; font-size: 13px; }')
+        self.edit.setStyleSheet('QLineEdit { border: none; background: transparent; '
+                                f'font-size: {THEME.px(13)}px; }}')      # (13 px at any UI scale before)
         self.edit.setPlaceholderText('Type a command or an object name')
         hint = label('↑ ↓ move · Enter run · Tab scope', muted=True, small=True)
         h.addWidget(ic)
@@ -119,7 +134,7 @@ class CommandPalette(QDialog):
         lay.addWidget(hline())
         self.list = QListWidget()
         self.list.setItemDelegate(PaletteDelegate(self))
-        self.list.setFixedHeight(380)
+        self.list.setFixedHeight(THEME.px(380))
         self.list.itemActivated.connect(self.run)
         self.list.itemClicked.connect(self.run)
         lay.addWidget(self.list)
@@ -127,12 +142,20 @@ class CommandPalette(QDialog):
         self.edit.textChanged.connect(self.fill)
         self.edit.installEventFilter(self)
         self.items = self._collect()
+        from PyQt6.QtGui import QFontMetrics
+        fm = QFontMetrics(mono(11))                     # the shortcut column: as wide as the longest shortcut
+        self.shortcut_w = max((fm.horizontalAdvance(it.get('shortcut') or '') for it in self.items), default=0)
         self.edit.setText(prefix.replace('obj ', ''))
         if prefix.startswith('obj'):
             self.scope = 'objects'
         self.fill()
         g = window.geometry()
         self.move(g.center().x() - self.width() // 2, g.top() + 90)
+        scr = window.screen()
+        if scr is not None:                             # on the screen, whatever the window's size and place
+            a = scr.availableGeometry()
+            self.move(min(max(self.x(), a.left()), max(a.left(), a.right() - self.width())),
+                      min(max(self.y(), a.top()), max(a.top(), a.bottom() - self.sizeHint().height())))
 
     def query(self):
         return self.edit.text().strip()

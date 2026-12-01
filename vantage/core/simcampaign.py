@@ -692,7 +692,7 @@ def _read_json(path):
     try:
         with open(path, encoding='utf-8') as fh:
             return json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):        # (nested past the JSON parser's stack)
         return None
 
 

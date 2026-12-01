@@ -221,14 +221,40 @@ def read_kitti_rig(folder, velo_height_m=KITTI_VELO_HEIGHT_M, name=None) -> Rig:
     return Rig(name or f'KITTI calibration · {os.path.basename(os.path.abspath(folder))}', cams, 'kitti', False)
 
 
+CALIB_MAX_BYTES = 64_000_000     # a calibration file larger than this is not one (nuScenes' full table is ~3 MB)
+
+
+def _read_checked(read, folder, names, what, **kw) -> Rig:
+    """read(folder) for a folder the user chose: a file too large to be a calibration is refused before it is read,
+    and a file that is not what it should be (a key missing, text where a number belongs) raises ValueError saying
+    which, not a bare KeyError; a folder with no camera in it raises too (there would be nothing to compare)."""
+    for n in names:
+        f = os.path.join(folder, n)
+        if os.path.isfile(f) and os.path.getsize(f) > CALIB_MAX_BYTES:
+            raise ValueError(f'{n} is {os.path.getsize(f) / 1e6:.0f} MB, larger than a calibration file '
+                             f'({CALIB_MAX_BYTES / 1e6:.0f} MB at most): not read.')
+    try:
+        rig = read(folder, **kw)
+    except KeyError as e:
+        raise ValueError(f'{what}: {e} is missing') from e
+    except (IndexError, TypeError, ValueError, AttributeError, UnicodeDecodeError, np.linalg.LinAlgError) as e:
+        raise ValueError(f'{what} could not be read: {e}') from e
+    if not rig.cams:
+        raise ValueError(f'{what} holds no camera')
+    return rig
+
+
 def load_rig(path, **kw) -> Rig:
-    """A rig from a calibration folder: nuScenes (calibrated_sensor.json) or KITTI (calib_cam_to_cam.txt)."""
+    """A rig from a calibration folder: nuScenes (calibrated_sensor.json) or KITTI (calib_cam_to_cam.txt). A folder
+    whose files cannot be read as one raises ValueError saying why (FileNotFoundError when it holds neither)."""
     for sub in ('', 'nuscenes', 'kitti'):
         d = os.path.join(path, sub)
         if os.path.exists(os.path.join(d, 'calibrated_sensor.json')):
-            return read_nuscenes_rig(d, **kw)
+            return _read_checked(read_nuscenes_rig, d, ('calibrated_sensor.json', 'sensor.json'),
+                                 'The nuScenes calibration', **kw)
         if os.path.exists(os.path.join(d, 'calib_cam_to_cam.txt')):
-            return read_kitti_rig(d, **kw)
+            return _read_checked(read_kitti_rig, d, ('calib_cam_to_cam.txt', 'calib_velo_to_cam.txt',
+                                                     'calib_cams_to_vehicle.txt'), 'The KITTI calibration', **kw)
     raise FileNotFoundError(f'no nuScenes or KITTI calibration in {path}')
 
 

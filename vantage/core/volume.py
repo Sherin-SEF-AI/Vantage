@@ -41,7 +41,7 @@ class VolumeSettings:
 
     @staticmethod
     def from_dict(d):
-        d = d or {}
+        d = d if isinstance(d, dict) else {}
         s = VolumeSettings()
         for k in ('height', 'dz', 'cell'):
             try:

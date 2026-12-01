@@ -79,17 +79,18 @@ class _Ctx:
         self.grid = engine.roi_grid(project, cell)
         self.engine = engine
         g = self.grid
-        self.P = g.points(0.0)[g.roi]
+        self.P = g.points(0.0)[g.roi] if g is not None else np.zeros((0, 3))     # (no vehicle: no ground to judge)
         self.xy = self.P[:, :2]
-        self.a = g.cell ** 2
-        self.cams = [c for c in variant.cameras if c.visible]
+        self.a = g.cell ** 2 if g is not None else cell ** 2
+        self.cams = [c for c in variant.cameras if c.visible] if g is not None else []
         self.intr = {c.uid: resolve(project.module_for(c), project.lens_for(c)) for c in self.cams}
         self.cube = {c.uid: engine.cube(c.pos()) for c in self.cams}
         self.nom = {}
         for c in self.cams:
             vis, dens, _, _ = eval_points(self.P, c, self.intr[c.uid], self.cube[c.uid])
             self.nom[c.uid] = (vis, dens)
-        self.centre = ((g.xs[g.body.any(axis=0)].min() + g.xs[g.body.any(axis=0)].max()) / 2, 0.0) if g.body.any() else (0, 0)
+        self.centre = ((g.xs[g.body.any(axis=0)].min() + g.xs[g.body.any(axis=0)].max()) / 2, 0.0) \
+            if g is not None and g.body.any() else (0, 0)
         ang = np.arctan2(self.xy[:, 1] - self.centre[1], self.xy[:, 0] - self.centre[0])
         self.ang = ang
         self.nominal_seams = self.seam_angles({u: v for u, v in self.nom.items()})
@@ -254,6 +255,8 @@ def worst_single_camera(engine: Engine, project: Project, tol_deg=5.0, tol_m=0.1
     body surface (horizontal tangent). Returns (blind m2, camera uid, perturbation)."""
     ctx = _Ctx(engine, project, cell)
     worst = (0.0, '', None)
+    if ctx.grid is None:                    # no vehicle (a blank project): nothing to slide along, no ground to judge
+        return worst
     mesh = engine.vg.occ_mesh
     for c in ctx.cams:
         trials = []

@@ -186,7 +186,20 @@ class TopologyView(QWidget):
             return x[n.id]
         for r in kids.get('', []):
             place(r)
-        self.boxes = {nid: QRectF(x[nid] - bw / 2, 8 + depth[nid] * gap_y, bw, bh) for nid in x}
+        # a node above the leaves takes the room its row leaves it (up to 118 px), so "Time server", "Switch" and
+        # the compute's name read in full where the leaves' width cut them to a few letters; a row never overlaps
+        rows = {}
+        for nid in x:
+            rows.setdefault(depth[nid], []).append(nid)
+        w = {}
+        for ids in rows.values():
+            ids.sort(key=lambda i: x[i])
+            for k, nid in enumerate(ids):
+                room = min(x[nid] - x[ids[k - 1]] if k else math.inf,
+                           x[ids[k + 1]] - x[nid] if k + 1 < len(ids) else math.inf,
+                           2 * (x[nid] - 8), 2 * (W - 8 - x[nid]))
+                w[nid] = max(bw, min(118.0, room - 6))
+        self.boxes = {nid: QRectF(x[nid] - w[nid] / 2, 8 + depth[nid] * gap_y, w[nid], bh) for nid in x}
 
     def _figure(self, n):
         res = self.res

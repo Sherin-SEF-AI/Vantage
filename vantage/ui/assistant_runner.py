@@ -360,19 +360,27 @@ class PlanRunner(QObject):
             box = {}
 
             def start():
+                # on a snapshot with a shared engine, in a thread: a study format or a research bridge takes seconds
+                # to minutes, which held the window (and the analysis lock) still while it ran
                 an = self.ctx.analysis
+                snap, res = p.snapshot(), an.result
                 opts = ex.ExportOptions(out_dir=out, frame=settings['frame'], units=settings['units'],
-                                        angles=settings['angles'], issues=list(an.issues), engine=an.engine)
-                try:
-                    with an._lock:
-                        box['paths'] = ex.export(settings['formats'], p, an.result, opts)
-                except Exception as e:                      # noqa: BLE001 (shown)
-                    return False, f'The export failed: {e}'
-                p.add_log('export', f'{len(box["paths"])} files to {out} (Copilot plan {self.id})')
+                                        angles=settings['angles'], issues=list(an.issues), engine=an.engine.share())
+
+                def work():
+                    try:
+                        box['paths'] = ex.export(settings['formats'], snap, res, opts)
+                    except Exception as e:                  # noqa: BLE001 (shown)
+                        box['error'] = f'The export failed: {e}'
+                        box['paths'] = []
+                threading.Thread(target=work, daemon=True, name='copilot-export').start()
                 return True, ''
 
             def result():
+                if box.get('error'):
+                    return False, box['error'], {}, '', []
                 paths = box.get('paths') or []
+                p.add_log('export', f'{len(paths)} files to {out} (Copilot plan {self.id})')
                 return bool(paths), f'{len(paths)} files written', {'files': [os.path.basename(x) for x in paths]}, \
                     out, [x for x in paths if x.endswith('.json')]
             return {'kind': kind, 'start': start, 'done': lambda: 'paths' in box, 'result': result}

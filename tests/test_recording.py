@@ -88,7 +88,7 @@ def test_lidar_packets_points_and_radars(p):
     assert rd2['mbps'] == 0.0 and (rd1['slot'], rd2['slot']) == (0, 1)                 # smartmicro states no rate
     assert 'not stated' in rd2['format']
     t = res.totals
-    assert t['uplink_mbps'] == pytest.approx(OS1_MBPS + 0.5)
+    assert t['uplink_mbps'] == pytest.approx(OS1_MBPS)      # round 20: RD1's CAN bus is not on the switch's uplink
     assert t['uplink_load'] == pytest.approx(t['uplink_mbps'] / 1e4)
     assert t['mbps'] == pytest.approx((6 * RAW_MBPS + OS1_MBPS + 0.5 + 2.0) * 1.03)
     # decoded clouds: 32 bytes a point; the link still carries the packets
@@ -281,7 +281,7 @@ def test_summary_doc_and_export(p, tmp_path):
     assert [r['tag'] for r in rows] == ['F', 'R', 'ML', 'MR', 'QL', 'QR', 'L1', 'RD1', 'total']
     assert float(rows[0]['data_mbit_s']) == pytest.approx(RAW_MBPS, abs=1e-3) and rows[0]['link'] == 'GMSL2'
     assert float(rows[-1]['data_mbit_s']) == pytest.approx(res.totals['mbps'], abs=1e-3)
-    assert float(rows[-1]['link_mbit_s']) == pytest.approx(OS1_MBPS + 0.5, abs=1e-3) and rows[-1]['link'] == 'uplink'
+    assert float(rows[-1]['link_mbit_s']) == pytest.approx(OS1_MBPS, abs=1e-3) and rows[-1]['link'] == 'uplink'
     assert [n for n, _ in RB.files(res, p)] == ['recording_budget.json', 'recording_budget.csv']
 
 

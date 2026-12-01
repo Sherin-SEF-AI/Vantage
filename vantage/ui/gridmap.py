@@ -101,6 +101,16 @@ class GridMap(ChartBase):
         self.update()
 
     # ------------------------------------------------------------------ geometry
+    def _drawable(self) -> bool:
+        """A grid with cells to draw: a study's grid of no cells (an empty region) or a cell of 0 divided by zero in
+        every paint and every pointer move."""
+        g = self.grid
+        try:
+            return (self.arr is not None and getattr(self.arr, 'size', 0) > 0 and g is not None and
+                    int(g['nx']) > 0 and int(g['ny']) > 0 and float(g['cell']) > 0)
+        except (KeyError, TypeError, ValueError):
+            return False
+
     def _legend_rows(self) -> int:
         if self.kind == 'classes':
             return len(self.legend)
@@ -131,7 +141,7 @@ class GridMap(ChartBase):
 
     def cell_at(self, pos):
         """(row, column) of the grid cell under a widget position, or None outside the grid."""
-        if self.grid is None:
+        if self.grid is None or not self._drawable():
             return None
         g = self.grid
         x, y = self.to_world(pos)
@@ -172,7 +182,7 @@ class GridMap(ChartBase):
     def paintEvent(self, e):
         p = QPainter(self)
         p.fillRect(self.rect(), THEME.color('panel'))
-        if self.grid is None or self.arr is None:
+        if self.grid is None or self.arr is None or not self._drawable():
             p.setPen(THEME.color('muted'))
             p.setFont(sans(11))
             p.drawText(QRectF(self.rect()).adjusted(12, 12, -12, -12),

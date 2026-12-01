@@ -30,10 +30,10 @@ from ..theme import THEME, STATUS, mono, sans
 from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, ToggleSwitch, button, fit_width, hline, hscroll, label
 
 CLASS_COLS = (('name', 'Object', None, 'The object class'),
-              ('height', 'Height', 2, 'Height of the object, m'),
-              ('width', 'Width', 2, 'Width of the object, m'),
+              ('height', 'Height m', 2, 'Height of the object, m'),
+              ('width', 'Width m', 2, 'Width of the object, m'),
               ('min_px', 'Min px', 0, 'The height in the image, in pixels, your detector needs to find the object'),
-              ('base', 'Raised', 2, 'Height of its bottom above the ground, m (a sign on a post)'))
+              ('base', 'Raised m', 2, 'Height of its bottom above the ground, m (a sign on a post)'))
 SHORT = {'front': 'Front', 'front-left': 'FL', 'left': 'Left', 'rear-left': 'RL', 'rear': 'Rear', 'rear-right': 'RR',
          'right': 'Right', 'front-right': 'FR'}
 
@@ -513,6 +513,18 @@ class PerceptionPage(QWidget):
             grid.addWidget(a, 1 + i // 2, (i % 2) * 2)
             grid.addWidget(f, 1 + i // 2, (i % 2) * 2 + 1)
             self.wx_fields[key] = f
+        # the traffic side was in the settings (the headlamp pattern reads it) but nowhere on a page
+        self.traffic = SegmentedControl([('right', 'Right'), ('left', 'Left')], 'right')
+        self.traffic.setToolTip('The side the traffic keeps to (India, the UK and Japan keep left): the low beam\'s '
+                                'cut-off rises on the kerb side, the thermal study\'s pedestrian stands on the kerb '
+                                'and the wipers\' default drive side follows (left-hand traffic: right-hand drive)')
+        self.traffic.changed.connect(self._set_traffic)
+        t = label('Traffic', ink2=True)
+        t.setFixedWidth(64)
+        t.setToolTip(self.traffic.toolTip())
+        row_t = 1 + (len(WX_FIELDS) + 1) // 2
+        grid.addWidget(t, row_t, 0)
+        grid.addWidget(self.traffic, row_t, 1)
         lay.addLayout(grid)
         self.wx_note = label('', muted=True, small=True, wrap=True)
         lay.addWidget(self.wx_note)
@@ -562,6 +574,16 @@ class PerceptionPage(QWidget):
             self._sync_weather()
         return done
 
+    def _set_traffic(self, side):
+        """The traffic side, for every condition (undoable)."""
+        if self._syncing:
+            return False
+        st = self._wst()
+        if side not in W.TRAFFIC or side == st.traffic:
+            return False
+        st.traffic = side
+        return self._store_weather(st, f'Weather · {side}-hand traffic')
+
     def _typical(self):
         st = self._wst()
         if st.condition in st.params:
@@ -581,6 +603,7 @@ class PerceptionPage(QWidget):
             editable = not c.clear
             self.light.set_value(c.light)
             self.beam.set_value(c.beam)
+            self.traffic.set_value(st.traffic)
             for key, f in self.wx_fields.items():
                 f.set_value(getattr(c, key))
                 f.setEnabled(editable)

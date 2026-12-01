@@ -68,14 +68,23 @@ class ChartBase(QWidget):
         self.update()
 
     def paint_title(self, p, right=''):
+        rt = right or self.subtitle
+        rw = 0.0
+        if rt:
+            p.setFont(sans(11))
+            rw = QFontMetricsF(p.font()).horizontalAdvance(rt)
         if self.title:
             p.setFont(sans(12, QFont.Weight.DemiBold))
             p.setPen(THEME.color('ink'))
-            p.drawText(QRectF(0, 0, self.width(), 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.title)
-        if right or self.subtitle:
+            # cut with … before the muted words on the right (in a narrow chart the two ran into each other, or the
+            # title was cut off at the edge)
+            room = self.width() - (rw + 10 if rt else 0)
+            title = QFontMetricsF(p.font()).elidedText(self.title, Qt.TextElideMode.ElideRight, max(room, 0.0))
+            p.drawText(QRectF(0, 0, self.width(), 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+        if rt:
             p.setFont(sans(11))
             p.setPen(THEME.color('muted'))
-            p.drawText(QRectF(0, 0, self.width(), 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, right or self.subtitle)
+            p.drawText(QRectF(0, 0, self.width(), 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, rt)
 
     def set_tip(self, anchor, value, *lines):
         self.tip = (QPointF(anchor), value, [t for t in lines if t])
@@ -475,10 +484,14 @@ class Histogram(ChartBase):
         if self.xlabel:
             p.setFont(sans(10))
             p.drawText(QRectF(r.left(), r.bottom() + 16, r.width(), 13), Qt.AlignmentFlag.AlignRight, self.xlabel)
-        # markers: a line each, labelled with name and value above the plot (staggered when close)
+        # markers: a line each, labelled with name and value inside the top of the plot, beside the line (left of it
+        # near the right edge), a row lower when two would touch. They were stacked upwards above the plot, where
+        # close ones (P95, P99, max of a narrow spread) ran over each other and over the title row
         p.setFont(sans(10))
         fm = p.fontMetrics()
         placed = []
+        bg = THEME.color('panel')
+        bg.setAlphaF(0.85)
         for x, lab, dashed in sorted(self.markers, key=lambda m: m[0]):
             if not np.isfinite(x):
                 continue
@@ -490,14 +503,17 @@ class Histogram(ChartBase):
             p.setPen(pen)
             p.drawLine(QPointF(xx, r.top() - 2), QPointF(xx, r.bottom()))
             txt = f'{lab} {x:.3g}'
-            tw = fm.horizontalAdvance(txt)
-            tx = min(max(0.0, xx - tw / 2), self.width() - tw)
+            tw = fm.horizontalAdvance(txt) + 4
+            tx = xx + 3 if xx + 3 + tw <= r.right() else xx - 3 - tw
+            tx = max(r.left() + 1, tx)
             row = 0
-            while any(rw == row and not (tx > b + 4 or tx + tw < a - 4) for a, b, rw in placed):
+            while any(rw == row and not (tx > b + 2 or tx + tw < a - 2) for a, b, rw in placed):
                 row += 1
             placed.append((tx, tx + tw, row))
+            box = QRectF(tx, r.top() + 1 + 13 * row, tw, 12)
+            p.fillRect(box, bg)
             p.setPen(THEME.color('ink'))
-            p.drawText(QRectF(tx, r.top() - 15 - 12 * row, tw + 2, 12), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, txt)
         self.paint_tip(p)
         p.end()
 
@@ -535,25 +551,44 @@ class Tornado(ChartBase):
         self.left_label, self.right_label = left, right
         self.update()
 
+    TOP = 40                # px: the first row (one legend line above it)
+
+    def _top(self) -> float:
+        """Where the rows start: under the legend, which takes a second line when its two entries do not fit on one
+        (in a narrow chart they were written over each other)."""
+        fm = QFontMetricsF(sans(11))
+        cx = self.width() * 0.55
+        half = min(cx - 60, self.width() - cx - 20)          # as paintEvent lays them out: at the ends of the bars
+        need = fm.horizontalAdvance(self.left_label) + fm.horizontalAdvance(self.right_label) + 2 * 14 + 8
+        return self.TOP if need <= 2 * half else self.TOP + 14
+
     def paintEvent(self, e):
         p = QPainter(self)
         self.paint_title(p, 'Δ blind area, m²')
         if not self.rows:
             p.end()
             return
-        top = 40
-        n = min(len(self.rows), max(1, (self.height() - top - 10) // 20))
+        top = self._top()
+        n = min(len(self.rows), max(1, int(self.height() - top - 10) // 20))
         rows = self.rows[:n]
         vmax = max(max(abs(r[1]), abs(r[2])) for r in rows) or 1e-6
         cx = self.width() * 0.55
         half = min(cx - 60, self.width() - cx - 20)
         p.setFont(sans(11))
         p.setPen(THEME.color('ink2'))
-        p.fillRect(QRectF(cx - half, 24, 9, 9), QColor(THEME.tok['ink2']))
-        p.drawText(QPointF(cx - half + 14, 33), self.left_label)
-        fw = p.fontMetrics().horizontalAdvance(self.right_label)
-        p.fillRect(QRectF(cx + half - 9, 24, 9, 9), QColor(THEME.tok['muted']))
-        p.drawText(QPointF(cx + half - fw - 14, 33), self.right_label)
+        fw = p.fontMetrics().horizontalAdvance(self.left_label)
+        if top == self.TOP:             # one line: − at the left end of the bars, + at the right end
+            p.fillRect(QRectF(cx - half, 24, 9, 9), QColor(THEME.tok['ink2']))
+            p.drawText(QPointF(cx - half + 14, 33), self.left_label)
+            fw = p.fontMetrics().horizontalAdvance(self.right_label)
+            p.fillRect(QRectF(cx + half - 9, 24, 9, 9), QColor(THEME.tok['muted']))
+            p.drawText(QPointF(cx + half - fw - 14, 33), self.right_label)
+        else:                           # two lines, from the left edge
+            for k, (col, text) in enumerate(((THEME.tok['ink2'], self.left_label),
+                                             (THEME.tok['muted'], self.right_label))):
+                yy = 24 + 14 * k
+                p.fillRect(QRectF(4, yy, 9, 9), QColor(col))
+                p.drawText(QPointF(18, yy + 9), text)
         for i, (lab, m, pl) in enumerate(rows):
             y = top + i * 20
             if i == self.hover:
@@ -570,11 +605,12 @@ class Tornado(ChartBase):
         p.end()
 
     def mouseMoveEvent(self, e):
-        i = int((e.position().y() - 40) // 20)
-        self.hover = i if 0 <= i < len(self.rows) and e.position().y() >= 40 else None
+        top = self._top()
+        i = int((e.position().y() - top) // 20)
+        self.hover = i if 0 <= i < len(self.rows) and e.position().y() >= top else None
         if self.hover is not None:
             lab, m, pl = self.rows[i]
-            self.set_tip(QPointF(self.width() * 0.55, 40 + i * 20 + 10), f'{m:+.4f} / {pl:+.4f} m²', lab,
+            self.set_tip(QPointF(self.width() * 0.55, top + i * 20 + 10), f'{m:+.4f} / {pl:+.4f} m²', lab,
                          f'{self.left_label}  /  {self.right_label}')
         else:
             self.tip = None

@@ -212,7 +212,7 @@ class RigPerceptionSettings:
         if isinstance(b, str) and (b == 'lifted' or (b.startswith('external:') and BB.clean_name(b[9:]) == b[9:]
                                                      and b[9:])):
             s.backend = b
-        if d.get('model') in DT.MODELS:
+        if isinstance(d.get('model'), str) and d['model'] in DT.MODELS:     # (a list here would not hash)
             s.model = d['model']
         for k, opts in (('views', VIEW_MODES), ('instants', INSTANTS), ('cache', CACHE_MODES)):
             if d.get(k) in opts:
@@ -273,7 +273,7 @@ def _load_json(path):
     try:
         with open(path, encoding='utf-8') as fh:
             return json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):        # (nested past the JSON parser's stack)
         return None
 
 

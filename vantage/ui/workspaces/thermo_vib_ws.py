@@ -87,6 +87,9 @@ def device_color(d, i=0) -> QColor:
 
 
 # =========================================================================== a line chart with log axes
+Y_FLOOR = 1e-3                  # the least top of a linear y axis (its ticks then read 0 … 0.001)
+
+
 class LineChart(ChartBase):
     """Lines over a linear or logarithmic x and y, shaded x bands, horizontal and vertical marker lines, and a hover
     tooltip on the nearest point."""
@@ -129,7 +132,8 @@ class LineChart(ChartBase):
         else:
             fin = ys[np.isfinite(ys)]
             top = float(fin.max()) if len(fin) else 1.0
-            ticks = nice_ticks(max(top, 1e-9))
+            # a floor of 0.001 (°, mm, px): curves that all stay near 0 drew an axis of 1e-9 whose ticks all read "0"
+            ticks = nice_ticks(max(top, Y_FLOOR))
             y0, y1 = 0.0, ticks[-1]
         return x0, x1, y0, y1
 

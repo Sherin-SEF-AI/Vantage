@@ -412,8 +412,10 @@ class LidarPatternsPage(PageBase):
         if long is not None and len(long):
             box = (float(long[:, 0].min()), float(long[:, 0].max()), float(long[:, 1].min()), float(long[:, 1].max()))
         fr = cl.get('frame')
-        self.cloud_frame.set_data(fr, subtitle=f'{r["tag"]} · {len(fr) if fr is not None else 0:,} points '
-                                               f'· {pat["frame_s"] * 1000:.0f} ms', box=box)
+        drawn = len(fr) if fr is not None else 0
+        total = int(r.get('frame_points', drawn))           # the frame's points (the picture thins them to 60 000)
+        self.cloud_frame.set_data(fr, subtitle=f'{r["tag"]} · {total:,} points · {pat["frame_s"] * 1000:.0f} ms'
+                                               + (f' ({drawn:,} drawn)' if drawn < total else ''), box=box)
         span = 1.0 if pat['kind'] == 'rosette' else pat['frame_s'] * max(pat.get('interlace') or 1, 1)
         self.cloud_long.set_data(long, subtitle=f'{span:g} s' + ('' if pat['repeats'] else ' · never repeats'),
                                  box=box)

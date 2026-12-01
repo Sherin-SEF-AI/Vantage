@@ -656,6 +656,9 @@ class DesignerPage(PageBase):
         st = self.settings
         n = sum(1 for r in st.requirements if r.get('accepted', True))
         self.b_run.setEnabled(not self.busy and n > 0)
+        if n == 0 and not self.busy and not self.reading and not self.status.text():
+            # Run stays off without requirements: say what turns it on, rather than leave a dead button
+            self.status.setText('No requirements yet: write a brief or add documents, then Read requirements.')
         self.b_cancel.setVisible(self.busy or self.reading)
         self.b_read.setEnabled(not self.reading and bool(st.brief.strip() or st.documents))
         self.b_export.setEnabled(self.result is not None and not self.busy)

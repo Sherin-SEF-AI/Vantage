@@ -23,7 +23,9 @@ from ..pagebase import PageBase, Section as S, study
 from ..theme import STATUS, THEME, mono, sans
 from ..widgets import ROW_H, ScrubSpinBox, SegmentedControl, StatusLine, button, label
 from ..widgets import Note, elided       # noqa: F401  (Note lived here: re-exported for the isp and robust pages)
+from ... import CPU_SLOWDOWN
 
+AUTO_MAX_S = 8.0 * CPU_SLOWDOWN       # follows edits by itself only while the last run took less than this
 # (group, key, label, unit, decimals, scrub step, shown / stored, tooltip)
 FIELDS = (
     ('Drive', 'speed_kmh', 'Speed', 'km/h', 0, 5.0, 1.0, 'Driving speed of the event-rate, blur and tunnel studies'),
@@ -63,14 +65,14 @@ FIELDS = (
 COLS = (('Camera', 'The event camera (a virtual one is marked *)'),
         ('Module', 'The event sensor'),
         ('Mev/s', 'Mean event rate over the rendered drive, million events per second (full sensor)'),
-        ('Peak', 'Busiest millisecond, Mev/s'),
+        ('Peak Mev/s', 'Busiest millisecond, Mev/s'),
         ('Mbit/s', 'Data rate in the chosen format'),
-        ('Link', 'Share of the camera\'s link the data fills, %'),
-        ('Dropped', 'Events the readout drops at its cap, %'),
-        ('Edge', 'A moving edge\'s placement spread from its events (10–90 %), px'),
-        ('Smear', 'The compared RGB camera\'s motion smear at its exposure, px'),
-        ('Tunnel ev', 'Time the event camera misses the stopped car while it is in view, ms'),
-        ('Tunnel RGB', 'Time the RGB camera\'s ISP output misses it (HDR signal in the tooltip), ms'))
+        ('Link %', 'Share of the camera\'s link the data fills, %'),
+        ('Dropped %', 'Events the readout drops at its cap, %'),
+        ('Edge px', 'A moving edge\'s placement spread from its events (10–90 %), px'),
+        ('Smear px', 'The compared RGB camera\'s motion smear at its exposure, px'),
+        ('Tunnel ev ms', 'Time the event camera misses the stopped car while it is in view, ms'),
+        ('Tunnel RGB ms', 'Time the RGB camera\'s ISP output misses it (HDR signal in the tooltip), ms'))
 VIEWS = (('tunnel', 'Tunnel exit'), ('rate', 'Event rate'))
 
 
@@ -337,6 +339,13 @@ class EventPage(PageBase):
     export_caption = 'Export the event camera study into'
     exported_text = 'Exported the event camera study to {folder}'
     split_sizes = (300, 560, 700)
+
+    @property
+    def auto(self) -> bool:
+        """Runs by itself when the page first shows; after an edit only while a run is quick. The default study (a
+        rendered drive and a tunnel exit) takes half a minute: it ran again after every camera edit while the page
+        showed. Now the badge marks the result out of date and Run brings it up to date."""
+        return self.result is None or self.result.metrics.get('seconds', 99) < AUTO_MAX_S
 
     def init_state(self):
         self.sel_uid = ''

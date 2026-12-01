@@ -302,6 +302,13 @@ class Outliner(QTreeWidget):
         c = self.ctx.store.cam(uid)
         if c and name and name != c.name:
             self.ctx.store.edit('variant', lambda p: setattr(p.variant.cam(uid), 'name', name), f'Renamed {c.tag} to {name}')
+        elif c and it.text(0) != c.name:
+            # an emptied name is not taken: the row shows the camera's name again (it stayed blank until a rebuild)
+            self._block = True
+            try:
+                it.setText(0, c.name)
+            finally:
+                self._block = False
 
     def mousePressEvent(self, e):
         it = self.itemAt(e.position().toPoint())

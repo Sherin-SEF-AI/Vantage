@@ -174,9 +174,24 @@ class Shell:
             os.close(self.fd)
         except OSError:
             pass
-        try:
-            os.waitpid(self.pid, os.WNOHANG)
-        except ChildProcessError:
+        # reap it: a shell (or Claude Code) needs a moment after the hang-up, and one not waited for stays a zombie
+        # process until the app quits, one per closed or restarted terminal
+        import time
+        end = time.monotonic() + 0.5
+        while True:
+            try:
+                pid, _ = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if pid:
+                return
+            if time.monotonic() > end:
+                break
+            time.sleep(0.01)
+        try:                                        # it ignores the hang-up: end it
+            os.kill(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+        except (OSError, ChildProcessError):
             pass
 
 

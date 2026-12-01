@@ -19,6 +19,9 @@ from ..widgets import ScrubSpinBox, SegmentedControl, ToggleSwitch, label
 from .framing_ws import FrameView, fill, findings_box, set_findings, table
 
 FRAMES = 16                    # animation frames per cycle
+RUN_TEXT = 'Run the modal analysis of the frame (Analysis ▸ Frame builds it from the rig).'
+EMPTY_TEXT = ('Nothing on the roof to analyse: the frame (Analysis ▸ Frame) is empty. Add the rig parts and '
+              'the sensors on the roof, then run again.')
 # key, label, unit, decimals, step, tip
 FIELDS = (
     ('mesh_mm', 'Element size', 'mm', 0, 5.0, 'Element length along the members (smaller: more accurate, slower)'),
@@ -64,7 +67,7 @@ class FEAPage(PageBase):
         cw.setObjectName('panel')
         cl = QVBoxLayout(cw)
         cl.setContentsMargins(8, 6, 8, 8)
-        self.view = FrameView(message='Run the modal analysis of the frame (Analysis ▸ Frame builds it from the rig).')
+        self.view = FrameView(message=RUN_TEXT)
         self.view.render_image = self._render
         self.view.setMinimumSize(max(self.view.minimumWidth(), 320), max(self.view.minimumHeight(), 240))
         cl.addWidget(self.view, 1)
@@ -205,6 +208,8 @@ class FEAPage(PageBase):
         return FE.run(snapshot, progress=lambda f, *_: progress(f), cancel=cancel, convergence=conv, wind=wind)
 
     def describe(self, res):
+        if not res.modes and not res.stats.get('dofs'):            # no frame: "0 modes, 0 DOFs" said nothing
+            return f'{res.variant}: no frame to analyse'
         return f'{res.variant}: {len(res.modes)} modes, {res.stats.get("dofs", 0):,} DOFs · {res.seconds:.1f} s'
 
     def _done(self, gen, key, variant, res):
@@ -215,6 +220,9 @@ class FEAPage(PageBase):
 
     # ------------------------------------------------------------------ views
     def show_result(self, res):
+        empty = res is not None and not res.modes and not res.stats.get('dofs')
+        why = next((f['message'] for f in res.findings if f.get('kind') == 'empty'), EMPTY_TEXT) if empty else ''
+        self.view.message = why or RUN_TEXT                       # the view said "Run …" after a run of no frame
         if res is None:
             for t in (self.t_modes, self.t_dev, self.t_jit, self.t_beam, self.t_wind):
                 t.setRowCount(0)

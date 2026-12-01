@@ -242,7 +242,8 @@ ASSUMPTIONS = (
     'road\'s lower emissivity at grazing angles. A range is what the camera resolves: an upper bound for a trained '
     'detector.')
 LIMITS_TEXT = ('Ranges are along each camera\'s heading, to a pedestrian standing lateral_m to its left (negative: '
-               'to its right, the kerb side of right-hand traffic, R112\'s 50R and 75R line).')
+               'to its right). Unless set, lateral_m is the kerb side of the project\'s traffic: −1.5 m (R112\'s 50R '
+               'and 75R line) in right-hand traffic, +1.5 m in left-hand traffic.')
 
 PARAM_KEYS = ('band_um', 'detector', 'netd_mk', 'netd_f_number', 'netd_scene_k', 'netd_fps', 'netd_note',
               'frame_rates_hz', 'export_fps_hz', 'shutterless', 'heated_window', 'time_constant_ms', 'source',
@@ -567,7 +568,7 @@ def clean_condition(base: ThermalCondition, d) -> ThermalCondition:
         kw[k] = 0.0 if k == 'visibility_m' and v <= 0 else min(max(v, 20.0 if k == 'visibility_m' else lo), hi)
     if d.get('sky') in ('clear', 'overcast'):
         kw['sky'] = d['sky']
-    if d.get('fog') in FOGS:
+    if isinstance(d.get('fog'), str) and d['fog'] in FOGS:     # a list or dict would not hash
         kw['fog'] = d['fog']
     return replace(base, **kw)
 
@@ -587,7 +588,8 @@ class ThermalSettings:
     classes: list = field(default_factory=lambda: list(CLASSES))
     criteria: str = 'dri'              # dri | johnson
     snr_min: float = ROSE_K
-    lateral_m: float = -1.5            # where the pedestrian stands: to the camera axis's left (negative: right)
+    lateral_m: float = -1.5            # where the pedestrian stands: to the camera axis's left (negative: right);
+                                       # unsaved, settings_of() puts it on the kerb side of the project's traffic
     max_range_m: float = 1000.0
     samples: int = 360                 # ranges, log-spaced from 1 m
     skin_share: float = 0.10           # share of the pedestrian's silhouette that is exposed skin
@@ -612,11 +614,11 @@ class ThermalSettings:
         d = d if isinstance(d, dict) else {}
         c = d.get('conditions')
         if isinstance(c, (list, tuple)):
-            keep = {x for x in c if x in COND}
+            keep = {x for x in c if isinstance(x, str) and x in COND}     # a list or dict would not hash
             s.conditions = [x for x in COND_IDS if x in keep]
         k = d.get('classes')
         if isinstance(k, (list, tuple)):
-            keep = {x for x in k if x in CLASSES}
+            keep = {x for x in k if isinstance(x, str) and x in CLASSES}
             s.classes = [x for x in CLASSES if x in keep] or list(CLASSES)
         params = d.get('params')
         if isinstance(params, dict):
@@ -628,15 +630,16 @@ class ThermalSettings:
                     if diff:
                         out[cid] = diff
             s.params = out
-        if d.get('criteria') in CRITERIA:
+        if isinstance(d.get('criteria'), str) and d['criteria'] in CRITERIA:     # a list or dict would not hash
             s.criteria = d['criteria']
-        if d.get('clothing') in CLOTHING:
+        if isinstance(d.get('clothing'), str) and d['clothing'] in CLOTHING:
             s.clothing = d['clothing']
         if d.get('beam_model') in BEAM_MODELS:
             s.beam_model = d['beam_model']
         w = d.get('windows')
         if isinstance(w, dict):
-            s.windows = {str(u)[:40]: v for u, v in list(w.items())[:64] if v in WINDOWS and v != 'none'}
+            s.windows = {str(u)[:40]: v for u, v in list(w.items())[:64] if isinstance(v, str) and v in WINDOWS
+                         and v != 'none'}
         for key, (lo, hi) in LIMITS.items():
             if key in d:
                 v = _num(d[key])
@@ -659,8 +662,25 @@ class ThermalSettings:
         return munsell_reflectance(self.clothing_value or CLOTHING[self.clothing])
 
 
+KERB_M = 1.5                           # UN R112's 50R/75R line (50L/75L in left-hand traffic): the kerb side
+
+
+def kerb_lateral_m(traffic: str) -> float:
+    """The pedestrian's default place across each camera's axis: the kerb side of the traffic, R112's 50R/75R line
+    1.5 m to the right in right-hand traffic, mirrored (1.5 m to the left) in left-hand traffic."""
+    return KERB_M if traffic == 'left' else -KERB_M
+
+
 def settings_of(project) -> ThermalSettings:
-    return ThermalSettings.from_dict(getattr(getattr(project, 'analysis', None), 'thermal', None))
+    """The project's thermal settings. A pedestrian place nobody saved (lateral_m) follows the project's traffic side
+    (core.weather's traffic, as the headlamp pattern does): it stood on the right-hand-traffic kerb in left-hand traffic
+    too, where the low beam's cut-off rises on the other side. A saved place is kept as it is."""
+    d = getattr(getattr(project, 'analysis', None), 'thermal', None)
+    s = ThermalSettings.from_dict(d)
+    if not (isinstance(d, dict) and 'lateral_m' in d):
+        from . import weather as W
+        s.lateral_m = kerb_lateral_m(W.settings_of(project).traffic)
+    return s
 
 
 # =========================================================================== library

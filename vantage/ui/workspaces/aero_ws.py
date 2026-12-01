@@ -45,6 +45,8 @@ FIELDS = (
 # The vehicle figures that are worked out when their setting is 0: setting -> (key in the result's vehicle block, what
 # the tag beside the field says). The field shows the figure used, never the 0 that only means "work it out".
 AUTO = {'cd_base': ('cd', 'cd_source'), 'frontal_m2': ('area', 'area_source'), 'mass_kg': ('mass', 'mass_source')}
+# settings whose default is no vehicle's own figure: "assumed" beside the name until the user sets one
+ASSUMED = {'battery_kwh': 'battery_source'}
 
 
 class AeroPage(SyncPage):
@@ -134,7 +136,7 @@ class AeroPage(SyncPage):
             a = label(text, ink2=True)
             a.setToolTip(tip)
             i = grid.rowCount()
-            if key in AUTO:                         # "auto" beside the name, so the fields stay in one column
+            if key in AUTO or key in ASSUMED:       # "auto" beside the name, so the fields stay in one column
                 tag = self.auto_tags[key] = label('', muted=True, small=True)
                 box = QWidget()
                 hb = QHBoxLayout(box)
@@ -205,6 +207,10 @@ class AeroPage(SyncPage):
                 self.auto_tags[k].setText('auto' if auto else '')
                 self.auto_tags[k].setToolTip(f'Worked out, not entered: {veh[AUTO[k][1]]}. Type a value to set it; '
                                              '0 goes back to this.' if auto else '')
+            if k in ASSUMED:
+                src = veh.get(ASSUMED[k], 'set') if veh is not None else 'set'
+                self.auto_tags[k].setText('assumed' if src != 'set' else '')
+                self.auto_tags[k].setToolTip(src[0].upper() + src[1:] + '.' if src != 'set' else '')
             f.set_value(v)
         self.t_frame.blockSignals(True)
         self.t_frame.setChecked(st.use_frame)
@@ -226,7 +232,8 @@ class AeroPage(SyncPage):
         self.headline.setText(
             (f'At {hi["kmh"]:g} km/h the rig adds {hi["drag_n"]:.0f} N (CdA {hi["rig_cda_m2"]:.3f} m²) and '
              f'{hi["added_wh_km"]:.0f} Wh/km: {hi["range_loss_pct"]:.1f} % less range, {hi["range_km"]:.0f} → '
-             f'{hi["range_with_km"]:.0f} km on {st.battery_kwh:g} kWh. Car: Cd {res.vehicle["cd"]:.2f} × '
+             f'{hi["range_with_km"]:.0f} km on {st.battery_kwh:g} kWh{AE.battery_note(res.vehicle)}. Car: '
+             f'Cd {res.vehicle["cd"]:.2f} × '
              f'{res.vehicle["area"]:.2f} m², {res.vehicle["mass"]:.0f} kg; rig {res.rig_kg:.1f} kg.')
             if hi and res.elements else 'Nothing above the roof.')
         c = res.curve

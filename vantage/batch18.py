@@ -207,6 +207,19 @@ OPTIONS = (
     ('auto_calib_out', dict(metavar='DIR', help='with --auto-calib: write the report (JSON, PDF) and per camera '
                                                 'OpenCV YAML, ROS camera_info and a Kalibr camchain'),
      'auto_calib'),
+    # ---- round 20: stitch still frames into a view offline (core/stitch_views.py)
+    ('stitch_frames', dict(
+        metavar='DIR',
+        help='stitch still frames (DIR/<tag>.png, .jpg …, one per camera) into a view with the exposure gains '
+             'balanced, from the remap tables of the design (--view, default the 360 panorama); writes --out '
+             '(default <view>.png) and prints its path, the coverage and the times; exit 4 when no frame matches a '
+             'camera or the view or output is not usable, 2 with no visible camera'),
+     'vantage.core.stitch_views:batch'),
+    ('view', dict(metavar='VIEW', help='with --stitch-frames: pano (3840 wide), pano:WIDTH, bev, or bowl:PRESET '
+                                       '(top, front, rear, left, right, front_left, front_right, rear_left, '
+                                       'rear_right)'), 'stitch_frames'),
+    ('out', dict(metavar='FILE', help='with --stitch-frames: the stitched image (.png, .jpg, .bmp, .tif, .ppm)'),
+     'stitch_frames'),
 )
 
 

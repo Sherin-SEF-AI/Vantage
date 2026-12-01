@@ -68,6 +68,7 @@ def _diff_projects(s, a=None, b=None, cursor=None, limit=None, **_):
     """What b changes against a, by meaning (core.project_dir.diff); either may be path@REV of a git repository;
     without a, the project Claude works on; without b, a's working copy (a must then be path@REV)."""
     import os
+    import zipfile
     from ..core import project_dir as PD
 
     def load(spec):
@@ -93,6 +94,8 @@ def _diff_projects(s, a=None, b=None, cursor=None, limit=None, **_):
             pb, lb = s.project(), 'this project'
     except (PD.ProjectDirError, OSError, ValueError, KeyError) as e:
         return {'error': str(e)}
+    except zipfile.BadZipFile:                         # a damaged file, or another program's, named .vantage
+        return {'error': 'a file given is not a Vantage project (not a zip file)'}
     doc = PD.diff(pa, pb, la, lb)
     from ..assistant import paging as PG
     from ..assistant.agent import fence_untrusted     # the names in it come from the two project files: data

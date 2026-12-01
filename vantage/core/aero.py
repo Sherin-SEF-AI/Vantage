@@ -76,6 +76,8 @@ G = 9.80665
 FAMILY_CD = {'sedan': 0.30, 'hatch': 0.32, 'suv': 0.36, 'van': 0.38, 'truck': 0.60}
 CD_SOURCE = 'typical by body family (Hucho, Aerodynamics of Road Vehicles, 4th ed. 1998, ch. 4)'
 AREA_FACTOR = 0.84
+BATTERY_ASSUMED = ('assumed (40 kWh, no vehicle\'s figure: set the usable energy of yours; the range figures '
+                   'scale with it, the range loss in % does not)')
 CYL_SUB, CYL_SUPER, RE_CRISIS = 1.2, 0.3, (2e5, 5e5)
 K_AR = ((1.0, 0.63), (2.0, 0.68), (5.0, 0.74), (10.0, 0.82), (40.0, 0.98), (1e9, 1.0))
 RECT_2D = ((0.0, 2.0), (0.5, 2.3), (1.0, 2.0), (2.0, 1.6), (3.0, 1.3), (5.0, 1.0), (1e9, 1.0))
@@ -512,9 +514,17 @@ def vehicle_defaults(project, st: AeroSettings) -> dict:
     except Exception:                               # an unreadable suspension block: the typical kerb
         kerb, msrc = SU.TYP_KERB_KG, 'typical kerb + a 75 kg driver'
     mass = st.mass_kg if st.mass_kg > 0 else kerb + SU.OCCUPANT_KG
+    stored = getattr(getattr(project, 'analysis', None), 'aero', None)
+    batt_set = isinstance(stored, dict) and 'battery_kwh' in stored     # the default is no vehicle's: say so
     return {'family': fam, 'cd': cd, 'cd_source': 'set' if st.cd_base > 0 else SOURCES['cd_base'],
             'area': area, 'area_source': 'set' if st.frontal_m2 > 0 else SOURCES['area'], 'mass': mass,
-            'mass_source': 'set' if st.mass_kg > 0 else msrc, 'width': W, 'height': H}
+            'mass_source': 'set' if st.mass_kg > 0 else msrc, 'width': W, 'height': H,
+            'battery_kwh': st.battery_kwh, 'battery_source': 'set' if batt_set else BATTERY_ASSUMED}
+
+
+def battery_note(veh: dict) -> str:
+    """' (assumed)' after the battery's kWh in text while it is the default, not the vehicle's."""
+    return ' (assumed)' if (veh or {}).get('battery_source', 'set') != 'set' else ''
 
 
 def road_load(V, rho, cda, mass, crr) -> float:
@@ -766,7 +776,8 @@ def _findings(res: AeroResult) -> list:
     out.append(_finding('good', 'summary', f'The rig adds {hi["drag_n"]:.0f} N of drag at {hi["kmh"]:g} km/h '
                         f'(CdA {hi["rig_cda_m2"]:.3f} m² on the car\'s {res.vehicle["cda_m2"]:.2f} m²): '
                         f'{hi["range_loss_pct"]:.1f} % less range ({hi["range_km"]:.0f} → '
-                        f'{hi["range_with_km"]:.0f} km on {res.settings.battery_kwh:g} kWh).'))
+                        f'{hi["range_with_km"]:.0f} km on {res.settings.battery_kwh:g} kWh'
+                        f'{battery_note(res.vehicle)}).'))
     if hi['range_loss_pct'] > 10:
         out.append(_finding('warning', 'range', f'{hi["range_loss_pct"]:.0f} % range loss at {hi["kmh"]:g} km/h: '
                             'fairings, aero bars or a lower mast cut it.'))

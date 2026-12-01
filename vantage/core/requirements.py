@@ -2202,7 +2202,8 @@ class RequirementsSettings:
         s = RequirementsSettings()
         d = d if isinstance(d, dict) else {}
         taken = []
-        for raw in d.get('items') or []:
+        items = d.get('items')
+        for raw in items if isinstance(items, list) else []:       # (a hand-edited file: anything else is no items)
             it = clean_item(raw, taken=taken)
             if it is None:
                 continue

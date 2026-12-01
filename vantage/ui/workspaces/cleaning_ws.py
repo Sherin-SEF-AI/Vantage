@@ -253,7 +253,8 @@ class CleaningPage(PageBase):
     blurb = ('Washer and air nozzles and lens heaters on the cameras and lidars: what they cover, how often they '
              'clean, the tank over a shift, ice at speed, the power they add.')
     # what core.cleaning.cache_key reads (key() below is that key): the record of it
-    depends = {S.VARIANT, S.LIBRARY, S.ECU, study('exposure'), study('harness')}
+    depends = {S.VARIANT, S.LIBRARY, S.ECU, S.VEHICLE, S.RIG, study('exposure'), study('harness'),
+               study('materials')}
     study_id = 'cleaning'
     has_run = False             # cheap: it follows every edit while the page shows
     auto_delay_ms = AUTO_DELAY_MS
@@ -746,8 +747,8 @@ class CleaningPage(PageBase):
         self.power.setText(ptxt)
         _fill(self.t_harn, [[f'{h["device"]} {h["what"]}', h['from'], h['to'], f'{h["length_m"]:.2f}', h['route']]
                             for h in res.harness])
-        for f in res.findings:
-            w = StatusLine(f['severity'], f['message'])
+        for f in res.findings or [{'severity': 'good', 'message': 'Nothing to look at.'}]:   # (an empty list read as
+            w = StatusLine(f['severity'], f['message'])                                     # a missing section)
             self.find_lay.insertWidget(self.find_lay.count() - 1, w)
             self.findings.append(w)
 

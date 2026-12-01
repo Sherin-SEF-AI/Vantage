@@ -15,6 +15,9 @@ FILE = 'stream-credentials.json'
 _URL = re.compile(r'^(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<user>[^/@:\s]+)(?::(?P<pw>[^@/\s]*))?@(?P<host>[^/\s]+)(?P<rest>.*)$',
                   re.IGNORECASE)
 _IN_TEXT = re.compile(r'([a-z][a-z0-9+.-]*://[^/@:\s]+):[^@/\s]*@', re.IGNORECASE)
+# a URL inside other text: a GStreamer pipeline's `rtspsrc location=rtsp://user:pw@host:554/…` (quotes end it too)
+_EMBEDDED = re.compile(r'(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<user>[^/@:\s"\']+)(?::(?P<pw>[^@/\s"\']*))?@'
+                       r'(?P<host>[^/\s"\'!]+)', re.IGNORECASE)
 
 
 def _dir() -> str:
@@ -64,9 +67,25 @@ def split(url: str):
 
 
 def remember(url: str) -> str:
-    """The URL to save in a project: any password moves to the private store."""
+    """The URL to save in a project: any password moves to the private store. A stream that is not a URL itself (a
+    GStreamer pipeline with `rtspsrc location=rtsp://user:pw@host/…`) has the password of every URL in it moved
+    too."""
     clean, key, pw = split(url)
-    if key is not None and pw is not None:
+    if key is None:
+        found = {}
+
+        def strip(m):
+            if m['pw']:
+                found[f'{m["user"]}@{m["host"]}'.lower()] = m['pw']
+            return f'{m["scheme"]}{m["user"]}@{m["host"]}'
+        clean = _EMBEDDED.sub(strip, url or '') if '://' in (url or '') else url
+        if found:
+            d = _load()
+            if any(d.get(k) != v for k, v in found.items()):
+                d.update(found)
+                _save(d)
+        return clean
+    if pw is not None:
         d = _load()
         if d.get(key) != pw:
             d[key] = pw
@@ -75,9 +94,24 @@ def remember(url: str) -> str:
 
 
 def resolve(url: str) -> str:
-    """The URL to open: a stored password is put back when the URL names a user without one."""
+    """The URL to open: a stored password is put back when the URL names a user without one (in every URL of a
+    pipeline too, as remember took them out)."""
     m = _URL.match((url or '').strip())
-    if not m or m['pw']:
+    if not m:
+        if '://' not in (url or '') or '@' not in url:
+            return url
+        store = None
+
+        def put(e):
+            nonlocal store
+            if e['pw']:
+                return e.group(0)
+            if store is None:
+                store = _load()
+            pw = store.get(f'{e["user"]}@{e["host"]}'.lower())
+            return f'{e["scheme"]}{e["user"]}:{pw}@{e["host"]}' if pw else e.group(0)
+        return _EMBEDDED.sub(put, url)
+    if m['pw']:
         return url
     pw = _load().get(f'{m["user"]}@{m["host"]}'.lower())
     if not pw:

@@ -6,16 +6,22 @@ sampling, whether the body, rig parts and housings block, the sphere's sampling 
 the panorama map (how many cameras see each direction, or the best camera's pixels per degree against the
 panorama's), the summary and the findings. Right: every camera (field of view, sampling, horizon, up and down) and
 every seam (overlap, baseline across the line of sight, the error at the join by distance, where a standing object
-is seen whole). The study takes about a second: it runs by itself when the page shows and after edits."""
+is seen whole). The study takes about a second: it runs by itself when the page shows and after edits.
+
+The centre's second tab, "Stitched preview" (ui.stitchview), stitches camera images into the panorama (or a view of
+the 3D bowl, or the bird's-eye view) with the live stitcher's tables: the synthetic parking scene, the installation
+check's captures or the live streams. It builds only while it shows; the study's figures do not depend on it."""
 from __future__ import annotations
 
 import numpy as np
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QImage, QPainter, QPen
-from PyQt6.QtWidgets import QCheckBox, QLineEdit, QSplitter, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QCheckBox, QLineEdit, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from ...core import stitch360 as SC
 from ..pagebase import PageBase, Section as S, study
+from ..stitchview import StitchViewWidget
+from ..stitchview_sources import live_feed
 from ..theme import THEME, mono
 from ..widgets import ROW_H, Note, ScrubSpinBox, Section, SegmentedControl, ToggleSwitch, label
 from .common18 import Findings, fill, table
@@ -208,7 +214,20 @@ class Stitch360Page(PageBase):
         return e
 
     def build_main(self):
-        return [self._centre(), self._right()]
+        # the study (the coverage map and the findings) and, in a second tab, the panorama stitched from images
+        self.tabs = QTabWidget()
+        self.tabs.setMinimumWidth(380)
+        self.tabs.addTab(self._centre(), 'Study')
+        # the parking scene, the installation captures, or the project's live streams (read only while it shows)
+        self.preview = StitchViewWidget(self.ctx, live_frames=live_feed(self.ctx))
+        self.tabs.addTab(self.preview, 'Stitched preview')
+        self.tabs.setTabToolTip(1, 'The panorama and the bowl views stitched from camera images with the live '
+                                   'stitcher\'s tables (built while this tab shows)')
+        return [self.tabs, self._right()]
+
+    def shutdown(self):
+        self.preview.shutdown()                  # its timers, its stitch worker and its jobs
+        super().shutdown()
 
     def _centre(self):
         w = QWidget()
@@ -243,7 +262,9 @@ class Stitch360Page(PageBase):
             al = QVBoxLayout(a)
             al.setContentsMargins(8, 6, 8, 6)
             al.addWidget(label(title, bold=True))
-            t = table(cols, stretch=0)
+            # the last column takes the spare room: with the first one stretching (as before) the figures squeezed
+            # the camera and seam names to '…' in a pane narrower than the table
+            t = table(cols, stretch=len(cols) - 1)
             t.setMinimumSize(420, ROW_H * 4)
             setattr(self, attr, t)
             al.addWidget(t, 1)

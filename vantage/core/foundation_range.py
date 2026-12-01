@@ -340,7 +340,8 @@ class FoundationSettings:
             s.recordings = _strs(recs, MAX_RECORDINGS, 4096)
         dets = d.get('detectors')
         if isinstance(dets, (list, tuple)):
-            s.detectors = [m for m in dict.fromkeys(dets) if m in DT.MODELS or m in FM.DETECTORS][:6]
+            s.detectors = [m for m in dict.fromkeys(x for x in dets if isinstance(x, str))     # (a list: no hash)
+                           if m in DT.MODELS or m in FM.DETECTORS][:6]
         if d.get('depth_model') in FM.DEPTH_MODELS or d.get('depth_model') == '':
             s.depth_model = d['depth_model']
         for k in ('opt_in',):

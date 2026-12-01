@@ -191,8 +191,16 @@ class Client:
     def models(self) -> list[str]:
         """Chat models this key may use, most capable first."""
         with self._request('/models') as r:
-            doc = json.loads(r.read().decode('utf-8'))
-        ids = [m.get('id', '') for m in doc.get('data', []) if m.get('id') and m.get('active', True) is not False]
+            body = r.read()
+        try:
+            doc = json.loads(body.decode('utf-8', 'replace'))
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict) or not isinstance(doc.get('data', []), list):     # a proxy's page, say
+            raise ApiError('server', f'{self.url.split("/")[2]} answered the model list with something that is not '
+                                     'one. Check the address, or try again in a moment.')
+        ids = [m.get('id', '') for m in doc.get('data', []) if isinstance(m, dict) and isinstance(m.get('id'), str)
+               and m.get('id') and m.get('active', True) is not False]
         ids = [i for i in ids if is_chat_model(i)]
         return sorted(ids, key=lambda i: (model_info(i).rank, i))
 
@@ -214,9 +222,13 @@ class Client:
                     chunk = json.loads(data)
                 except ValueError:
                     continue
+                if not isinstance(chunk, dict):         # not a completion chunk: nothing in it to read
+                    continue
                 if 'error' in chunk:
                     err = chunk['error'] if isinstance(chunk['error'], dict) else {'message': str(chunk['error'])}
-                    raise _error_from(int(err.get('status') or 400), json.dumps({'error': err}).encode(), None)
+                    st = err.get('status')
+                    st = int(st) if isinstance(st, int) or (isinstance(st, str) and st.isdigit()) else 400
+                    raise _error_from(st, json.dumps({'error': err}, default=str).encode(), None)
                 usage = chunk.get('usage') or (chunk.get('x_groq') or {}).get('usage')
                 for ch in chunk.get('choices') or [{}]:
                     d = ch.get('delta') or {}

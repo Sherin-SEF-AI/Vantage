@@ -312,8 +312,11 @@ class FileSession:
             if open_in:
                 return {'error': f'{os.path.basename(path)} is open in a Vantage window (pid {open_in[0]["pid"]}): Claude '
                                  'works on it there'}
+            import zipfile
             try:
                 p = Project.load(path)
+            except zipfile.BadZipFile:                  # a damaged or foreign file named .vantage
+                return {'error': f'cannot open {path}: not a Vantage project (not a zip file)'}
             except (OSError, ValueError, KeyError) as e:
                 return {'error': f'cannot open {path}: {e}'}
             self._mtime = PD.mtime(path)

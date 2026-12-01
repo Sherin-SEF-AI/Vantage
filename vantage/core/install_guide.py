@@ -99,8 +99,22 @@ class GuideSettings:
 
     @staticmethod
     def from_dict(d):
-        d = d or {}
-        return GuideSettings(**{k: v for k, v in d.items() if k in GuideSettings.__dataclass_fields__})
+        """From a project file (untrusted): unknown keys, values of the wrong type, and numbers that are not finite and
+        positive keep their defaults (a string or NaN used to reach the solve); check_boards a list of names."""
+        st = GuideSettings()
+        for k, v in (d.items() if isinstance(d, dict) else ()):
+            if k not in GuideSettings.__dataclass_fields__:
+                continue
+            if k == 'check_boards':
+                if isinstance(v, (list, tuple)):
+                    st.check_boards = [str(x)[:120] for x in v if isinstance(x, str)]
+                continue
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+                continue
+            if (k == 'chi2_alpha' and v >= 1) or (k == 'nominal_fraction' and v > 1):     # shares
+                continue
+            setattr(st, k, int(round(v)) if isinstance(getattr(st, k), int) else float(v))
+        return st
 
 
 # =========================================================================== BLAS threads

@@ -1003,12 +1003,55 @@ def read(out_dir) -> dict | None:
     try:
         with open(path, encoding='utf-8') as fh:
             doc = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):        # (RecursionError: nested past the JSON parser's stack)
         return None
     if not isinstance(doc, dict) or doc.get('schema') != SCHEMA:
         return None
+    _clean_index(doc)
     doc['_root'] = os.path.abspath(str(out_dir))
     return doc
+
+
+def _num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _box_ok(b) -> bool:
+    return b is None or (isinstance(b, list) and len(b) == 4 and all(_num(x) for x in b))
+
+
+def _clean_index(doc: dict) -> None:
+    """A drive opened from disk is outside input: cameras and lidars that are not records, frames, sweeps and objects
+    that are not lists of records, and boxes that are not numbers, are dropped (a box set to None), so the viewer and
+    the studies reading the index never meet a list where a record goes. An index the bridge wrote is left exactly as
+    it is."""
+    for key, rows in (('cameras', 'frames'), ('lidars', 'sweeps')):
+        got = doc.get(key)
+        if key in doc and not isinstance(got, dict):
+            doc[key] = {}
+            continue
+        for tag in [t for t, v in (got or {}).items() if not isinstance(v, dict)]:
+            del got[tag]
+        for v in (got or {}).values():
+            if rows in v and not (isinstance(v[rows], list) and all(isinstance(r, dict) for r in v[rows])):
+                v[rows] = [r for r in v[rows] if isinstance(r, dict)] if isinstance(v[rows], list) else []
+    for c in (doc.get('cameras') or {}).values():
+        for f in c.get('frames', []):
+            if 'objects' not in f:
+                continue
+            if not (isinstance(f['objects'], list) and all(isinstance(o, dict) for o in f['objects'])):
+                f['objects'] = [o for o in f['objects'] if isinstance(o, dict)] if isinstance(f['objects'], list) \
+                    else []
+            for o in f['objects']:
+                for k in ('bbox', 'bbox_full'):
+                    if k in o and not _box_ok(o[k]):
+                        o[k] = None
+                b = o.get('box3d')
+                if b is not None and not (isinstance(b, dict) and isinstance(b.get('center'), list) and
+                                          len(b['center']) >= 2 and all(_num(x) for x in b['center']) and
+                                          isinstance(b.get('size'), list) and len(b['size']) >= 2 and
+                                          all(_num(x) for x in b['size']) and _num(b.get('yaw_deg', 0.0))):
+                    o['box3d'] = None
 
 
 def path_of(doc: dict, rel: str) -> str:
@@ -1062,7 +1105,7 @@ def summary(doc: dict) -> dict:
     objs = [o for c in cams.values() for f in c.get('frames', []) for o in f.get('objects', [])]
     by_class = {}
     for o in objs:
-        by_class[o['class']] = by_class.get(o['class'], 0) + 1
+        by_class[o.get('class', '?')] = by_class.get(o.get('class', '?'), 0) + 1
     return {'cameras': {t: len(c.get('frames', [])) for t, c in cams.items()},
             'lidars': {t: len(L.get('sweeps', [])) for t, L in doc.get('lidars', {}).items()},
             'objects': len(objs), 'objects_by_class': by_class,

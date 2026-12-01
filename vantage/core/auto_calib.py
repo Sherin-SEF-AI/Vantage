@@ -73,6 +73,7 @@ EXPOSURE = (25.0, 235.0)               # mean grey level a useful frame lies wit
 BLUR_SHARE = 0.4                       # a frame sharper than this share of the recent frames' median is kept
 ROTATION_SHARE = 0.7                   # a pan: one rotation explains at least this share of the moving features
 LABEL_EVERY = 15                       # look for the camera's label QR in every n-th frame until it is read
+LIVE_RECONNECTS = 3                    # a live stream that drops mid-collection is opened again this often
 OFF_LINK_NOTE = 'skipped: a consumer 360 camera, its maker\'s stitcher calibrates it'
 
 
@@ -332,10 +333,12 @@ class Source:
         self.kind = 'frames' if frames is not None else source_kind(self.spec)
         self.error = ''
         self._live = None
+        self._size = None
         self._it = None
         self._t0 = time.monotonic()
         self._stamp = None
         self.read = 0
+        self.reconnects = 0                 # a live stream that dropped after delivering and was opened again
         if frames is not None:
             self._it = iter(frames)
         elif self.kind == 'synthetic':
@@ -351,11 +354,17 @@ class Source:
             from .pan_calib import frames_from
             self._it = frames_from(self.spec, max_frames=st.max_frames)
         elif self.kind == 'live':
-            from .capture import LiveSource
-            self._live = LiveSource(self.spec)
-            self._live.start()
+            self._size = (module.width_px, module.height_px) if module is not None else None
+            self._live = self._open_live()
         else:
             self.error = f'{shown_source(self.spec)} is not a source of frames'
+
+    def _open_live(self):
+        """A started LiveSource of the spec, asking a V4L2 device for the camera's frame size (capture._open)."""
+        from .capture import LiveSource
+        live = LiveSource(self.spec, size=self._size) if self._size else LiveSource(self.spec)
+        live.start()
+        return live
 
     def _still(self, project, cam, engine):
         from .rig_health import synthetic_render
@@ -387,6 +396,19 @@ class Source:
             if time.monotonic() - self._t0 > self.st.seconds:
                 return None
             if self._live.error:
+                # a stream that delivered and then dropped (a GMSL link, a Wi-Fi camera) is opened again while the
+                # time limit allows, as the Live rig page does; one that never delivered is an error at once
+                if self.read and self.reconnects < LIVE_RECONNECTS and \
+                        self.st.seconds - (time.monotonic() - self._t0) > 2.0:
+                    self.reconnects += 1
+                    self._live.stop(wait=False)
+                    t_open = time.monotonic() + 0.5 * self.reconnects          # 0.5, 1, 1.5 s: the link settles
+                    while time.monotonic() < t_open:
+                        if stop is not None and stop():
+                            return None
+                        time.sleep(0.05)
+                    self._live = self._open_live()
+                    continue
                 self.error = self._live.error
                 return None
             if self._live.stamp and self._live.stamp != self._stamp:

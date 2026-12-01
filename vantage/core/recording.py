@@ -15,7 +15,8 @@ all of it.
 Links: a camera's GMSL2 link carries its raw pixels whatever is recorded (rules.camera_gbps against the link rate of
 the deserializer its port is on, core.platforms; rules.link_budget raises the issues for those). A lidar or radar
 sends its packets over the link its interface names (1000BASE-T1 …, the fastest of 'A / B'), and every recorded lidar
-and radar shares the uplink from the switch to the recorder.
+and radar on an Ethernet link shares the uplink from the switch to the recorder (a CAN or serial one has its own
+interface on the recorder).
 
 The recorder's sustained write is the compute platform's (core.platforms: every unit's NVMe slots × the write rate
 per drive; 1500 MB/s on the default platform) until one is typed in the settings.
@@ -114,6 +115,24 @@ def settings_of(project) -> RecordingSettings:
             lo, hi = LIMITS['write_mb_s']
             st.write_mb_s = min(max(w, lo), hi)
     return st
+
+
+def write_source(project) -> str:
+    """Where the recorder's sustained write comes from: 'set' (typed in the settings), else the compute units' drives
+    as core.platforms states them ('datasheet: …' or 'assumed: …'; the first assumed one when several units differ),
+    or 'assumed: …' when no unit states one (the default 1500 MB/s)."""
+    d = getattr(getattr(project, 'analysis', None), 'recording', None)
+    if isinstance(d, dict) and 'write_mb_s' in d:
+        return 'set'
+    from . import platforms
+    try:
+        units = platforms.layout(project).units
+    except Exception:                                            # noqa: BLE001 — an unreadable platform: say assumed
+        units = []
+    bases = [str(u.platform.basis.get('nvme_write_mb_s') or 'assumed') for u in units if u.platform.write_mb_s > 0]
+    if not bases:
+        return 'assumed: no compute unit states its drives\' sustained write (the default 1500 MB/s)'
+    return next((b for b in bases if b.startswith('assumed')), bases[0])
 
 
 @dataclass
@@ -264,6 +283,16 @@ def _row(uid, tag, kind, model, slot, fmt, recorded, mbps, link, port, link_mbps
             'link_severity': sev}
 
 
+_ETH = re.compile(r'BASE-?[TSLK]', re.I)          # an Ethernet link (1000BASE-T1, 100BASE-TX …), as core.platforms
+
+
+def _on_switch(r) -> bool:
+    """A recorded lidar, radar or IMU row whose link is Ethernet, so it reaches the recorder through the switch's
+    uplink. A CAN or serial sensor does not (its bus goes to the recorder's own interface): counting it put the
+    sample's CAN radar's 0.5 Mbit/s on the uplink, where Compute and links did not."""
+    return r['kind'] != 'camera' and r['recorded'] and bool(_ETH.search(str(r['link'] or '')))
+
+
 def _totals(st: RecordingSettings, rows) -> dict:
     by_kind = {k: sum(r['mbps'] for r in rows if r['kind'] == k) for k in KINDS}
     sensors = sum(by_kind.values())
@@ -274,7 +303,7 @@ def _totals(st: RecordingSettings, rows) -> dict:
     gb_h = mb_s * 3600.0 / 1000.0
     tb_shift = gb_h * st.shift_hours / 1000.0
     hours = st.storage_tb * 1e6 / mb_s / 3600.0 if mb_s > 0 else math.inf
-    net = [r for r in rows if r['kind'] != 'camera' and r['recorded']]
+    net = [r for r in rows if _on_switch(r)]
     uplink = sum(r['link_mbps'] for r in net)
     up_cap = st.uplink_gbps * 1000.0
     need = mb_s * st.write_headroom
@@ -324,7 +353,7 @@ def _findings(res: RecordingResult, ecu) -> list:
     # ---- the uplink from the switch to the recorder
     if t['networked']:
         load = t['uplink_load']
-        net = [r for r in rows if r['kind'] != 'camera' and r['recorded']]
+        net = [r for r in rows if _on_switch(r)]
         what = f'The lidars and radars send {t["uplink_mbps"]:,.1f} Mbit/s to the recorder'
         cap = f'{st.uplink_gbps:g} Gbit/s uplink'
         if load > 1.0 + 1e-9:
@@ -444,6 +473,7 @@ def to_doc(res: RecordingResult, project=None) -> dict:
                    'hours_per_disk_set': _r(t['hours_per_set']), 'disk_set_tb': st.storage_tb,
                    'disk_sets_per_shift': t['sets_per_shift'],
                    'write_needed_mb_s': _r(t['write_needed_mb_s']), 'write_available_mb_s': st.write_mb_s,
+                   'write_available_source': write_source(project) if project is not None else '',
                    'write_load_pct': _r(t['write_load'] * 100, 2),
                    'uplink_mbit_s': _r(t['uplink_mbps']), 'uplink_capacity_mbit_s': _r(t['uplink_capacity_mbps']),
                    'uplink_load_pct': _r(t['uplink_load'] * 100, 2)},

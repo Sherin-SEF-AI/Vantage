@@ -349,6 +349,12 @@ class TrafficPage(PageBase):
 
     def compute(self, snapshot, engine, progress, cancel):
         res = TO.run(snapshot, engine, settings=TO.settings_of(snapshot), progress=progress, cancel=cancel)
+        if res is None and not cancel():         # not cancelled: nothing to test (the page would say "Cancelled")
+            if not any(c.visible for c in snapshot.variant.cameras):
+                raise ValueError('Nothing to test: the variant has no visible camera.')
+            mesh = getattr(snapshot.vehicle, 'mesh', None)
+            if mesh is None or mesh.n_tris == 0:
+                raise ValueError('Nothing to test: the project has no vehicle body.')
         vg = engine.vehicle_geom(snapshot, snapshot.variant) if res is not None and engine is not None else None
         if vg is not None:                       # the car's box on the map (no vehicle model: the map has none)
             lo, hi = vg.bbox

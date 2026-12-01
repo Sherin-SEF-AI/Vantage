@@ -117,7 +117,8 @@ class CoverageSettings:
     def from_dict(d: dict | None) -> 'CoverageSettings':
         s = CoverageSettings()
         d = d if isinstance(d, dict) else {}
-        cls = [o for o in map(clean_class, d.get('classes') or []) if o is not None]
+        raw = d.get('classes')                           # a damaged file may hold anything here: only a list counts
+        cls = [o for o in map(clean_class, raw if isinstance(raw, (list, tuple)) else []) if o is not None]
         seen = set()
         for o in cls:                    # names match the perception classes and key the verdicts: keep them unique
             base, n = o['name'], 2

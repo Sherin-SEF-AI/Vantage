@@ -39,8 +39,8 @@ set): fog, rain, snow and night show in the camera images, the lidar loses far r
 radar's reach and RCS shrink with the rain's loss (core.drivescene). 'Clear' writes exactly what it wrote before weather
 existed; another condition is named in dataset.json (scene.weather) and the README.
 
-Limits: see core.drivescene (synthetic geometry, simple materials, no weather): the scene is for testing a pipeline,
-not for training.
+Limits: see core.drivescene (synthetic geometry, simple materials, weather only as core.weather's typical models):
+the scene is for testing a pipeline, not for training.
 """
 from __future__ import annotations
 
@@ -81,8 +81,8 @@ LIMITS = {'duration_s': (0.5, 30.0), 'speed_kmh': (0.0, 130.0), 'seed': (0, 9999
           'origin_lat': (-85.0, 85.0), 'origin_lon': (-180.0, 180.0), 'origin_alt': (-500.0, 9000.0)}
 INTS = ('seed', 'jpeg_quality')
 BOOLS = ('nuscenes', 'rosbag', 'rolling_shutter', 'drop_self_hits', 'undistort')
-ASSUMPTIONS = ('Synthetic geometry (boxes, cylinders, spheres), simple materials, one fixed sun, no weather, flat '
-               'road, '
+ASSUMPTIONS = ('Synthetic geometry (boxes, cylinders, spheres), simple materials, one fixed sun, weather only as '
+               'the chosen condition\'s typical models (none in clear weather), flat road, '
                'no suspension motion; actors at constant speeds. Lidar: one return per beam, typical material '
                'reflectivities, R_max(ρ) = range_m·√(ρ/0.10) with ρ scaled by the incidence cosine, Gaussian range '
                'noise. Radar: one detection per object at its nearest point, typical noise. IMU: white noise from '

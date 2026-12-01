@@ -324,6 +324,8 @@ def complete(ref: dict, argument: dict, lookup) -> list:
 
 def complete_all(ref: dict, argument: dict, lookup) -> list:
     """Every value that matches, in a fixed order (the server reports the count and whether complete() cut it)."""
+    if not isinstance(ref, dict) or not isinstance(argument, dict):       # a malformed request: nothing completes
+        return []
     name, typed = argument.get('name', ''), str(argument.get('value', ''))
     kind = ref.get('type')
     vals = []

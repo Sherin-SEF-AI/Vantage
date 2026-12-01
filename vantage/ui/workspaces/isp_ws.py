@@ -46,16 +46,16 @@ FIELDS = (
      'A camera whose unmasked metering the body, rig and housings fill above this share is a finding'),
 )
 CAM_COLS = (('Camera', 'The camera'),
-            ('Removed', 'Share of the camera\'s metering the mask removes (body, rig, housings, sky, outside the image '
-                        'circle), %'),
-            ('Body', 'Share of the unmasked (whole-frame) metering on the body, rig and housings, %'),
+            ('Removed %', 'Share of the camera\'s metering the mask removes (body, rig, housings, sky, outside the '
+                          'image circle), %'),
+            ('Body %', 'Share of the unmasked (whole-frame) metering on the body, rig and housings, %'),
             ('EV', 'Exposure value at ISO 100 the masked AE settles on in the scene shown (campaign: the median)'),
             ('Unmasked Δ', 'How far the whole-frame metering would move the exposure, EV (+: the ground darker). '
                            'Campaign: the mean'),
             ('Exposure', 'Exposure time, ms, in the scene shown (campaign: the range of EV)'),
-            ('Gain', 'Sensor gain, dB, in the scene shown'),
-            ('Veil', 'Veiling glare over the metered ground as a share of mid-grey, % (campaign: the worst)'),
-            ('HDR', 'Share of the image within ½ EV of an HDR sub-exposure transition (the SNR dip), %'))
+            ('Gain dB', 'Sensor gain, dB, in the scene shown'),
+            ('Veil %', 'Veiling glare over the metered ground as a share of mid-grey, % (campaign: the worst)'),
+            ('HDR %', 'Share of the image within ½ EV of an HDR sub-exposure transition (the SNR dip), %'))
 VIEWS = (('after', 'After balancing'), ('before', 'Before'))
 TINT_BODY = STATUS['serious']
 TINT_SKY = SEQ[4]

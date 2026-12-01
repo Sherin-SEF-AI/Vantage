@@ -242,7 +242,8 @@ class CamViewsPage(QWidget):
         self.bowl_src.currentIndexChanged.connect(lambda _=0: ctl.set_source(self.bowl_src.currentData()))
         g.addWidget(self.bowl_src, 0, 1, 1, 2)
         self.bowl_views = QComboBox()
-        for k in ('Rear left', 'Rear right', 'Front left', 'Front right', 'Behind', 'Ahead', 'Top'):
+        from ..bowlview import VIEWPOINTS
+        for k in VIEWPOINTS:                         # the stitched bowl views' presets (one side, one angle for both)
             self.bowl_views.addItem(k)
         self.bowl_views.setToolTip('Typical in-car display viewpoints')
         self.bowl_views.activated.connect(lambda i: self.bowl_view(self.bowl_views.itemText(i)))
@@ -287,15 +288,12 @@ class CamViewsPage(QWidget):
                 f.set_value(getattr(sh, key))
 
     def bowl_view(self, name):
-        """Orbit the bowl camera to a typical display viewpoint (eye behind and above the car, looking at it)."""
-        az, el, d = {'Rear left': (205.0, 28.0, 1.0), 'Rear right': (155.0, 28.0, 1.0), 'Front left': (-25.0, 28.0, 1.0),
-                     'Front right': (25.0, 28.0, 1.0), 'Behind': (180.0, 22.0, 0.9), 'Ahead': (0.0, 22.0, 0.9),
-                     'Top': (-90.0, 89.0, 1.3)}[name]
-        res = self.ctx.analysis.result
-        tgt = None
-        if res is not None:
-            tgt = (res.centre[0], res.centre[1], 0.4)
-        self.bowl.animate_to(az=az, el=el, dist=7.5 * d, target=tgt, ortho=False)
+        """Orbit the bowl camera to a typical display viewpoint (eye above the car on that side, looking at it): the
+        stitched bowl view's preset of the same name (bowlview.orbit), so "Rear left" looks from the rear left in both
+        (it looked from the rear right before round 20)."""
+        from ..bowlview import orbit
+        o = orbit(name, self.ctx.analysis.result)
+        self.bowl.animate_to(az=o['az'], el=o['el'], dist=o['dist'], target=o['target'], ortho=False)
 
     def export_bowl(self, out_dir=None):
         from PyQt6.QtWidgets import QFileDialog

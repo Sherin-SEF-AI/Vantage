@@ -265,7 +265,7 @@ class CriticalCarlaSettings:
             for x in sp:
                 try:
                     k = int(float(x))
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):     # inf in a hand-edited file
                     continue
                 k = min(max(k, -1), 100000)
                 if k not in out:
@@ -613,7 +613,7 @@ def _load_json(path):
     try:
         with open(path, encoding='utf-8') as fh:
             return json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):        # (nested past the JSON parser's stack)
         return None
 
 

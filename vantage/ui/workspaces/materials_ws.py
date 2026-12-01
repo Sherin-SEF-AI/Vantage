@@ -581,6 +581,8 @@ class MaterialsPage(QWidget):
         self.drive.setToolTip('Left- or right-hand drive: the driver\'s wiper sweeps the driver\'s side')
         self.drive.changed.connect(lambda k: self._set_wipers(W.DRIVE_LABEL[k].lower(), drive=k))
         ll.addWidget(self.drive)
+        self.drive_note = label('', muted=True, small=True, wrap=True)     # where the drive side comes from
+        ll.addWidget(self.drive_note)
         g2 = QGridLayout()
         g2.setHorizontalSpacing(6)
         self.min_wiped = ScrubSpinBox('', 'plain', 0, '%', step=1.0, width=110)
@@ -762,10 +764,13 @@ class MaterialsPage(QWidget):
 
     def _set_wipers(self, text, **kw) -> bool:
         st = self.settings
-        ws = W.WiperSettings.from_dict(st.wipers)
+        ws, _src = W.settings_for(self.ctx.store.project, st.wipers)
         for k, v in kw.items():
             setattr(ws, k, v)
+        keep_default = 'drive' not in kw and not (isinstance(st.wipers, dict) and st.wipers.get('drive') in W.DRIVES)
         st.wipers = ws.to_dict()
+        if keep_default:                     # no drive side chosen: it stays unsaved and follows the traffic side
+            del st.wipers['drive']
         return self._store(st, text)
 
     def _layout(self, k):
@@ -886,12 +891,13 @@ class MaterialsPage(QWidget):
                 sw.blockSignals(True)
                 sw.setChecked(on)
                 sw.blockSignals(False)
-            ws = W.WiperSettings.from_dict(st.wipers)
+            ws, src = W.settings_for(self.ctx.store.project, st.wipers)
             self.w_on.blockSignals(True)
             self.w_on.setChecked(ws.enabled)
             self.w_on.blockSignals(False)
             self.layout_seg.set_value(ws.layout)
             self.drive.set_value(ws.drive)
+            self.drive_note.setText('' if src == 'set' else src[0].upper() + src[1:] + '.')
             self.min_wiped.set_value(ws.min_wiped * 100)
         finally:
             self._syncing = was

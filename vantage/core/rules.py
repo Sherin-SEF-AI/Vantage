@@ -185,6 +185,15 @@ def collect_issues(project: Project, result, vg, mounts: dict | None = None, eng
             share = 100 - result.metrics['min_ok_pct']
             out.append(Issue('warning', f'Minimum density {mind:.1f} px/cm is below {project.analysis.min_density:.1f} px/cm on '
                                         f'{share:.1f} % of the ROI.', v.name))
+    # a module or lens the library does not have (an imported layout, a hand-edited file, a deleted custom entry):
+    # module_for / lens_for fall back to the library's first one, which no figure should silently stand on
+    for c in v.cameras:
+        for what, cid, lib in (('module', c.module_id, project.modules), ('lens', c.lens_id, project.lenses)):
+            if cid not in lib and lib:
+                used = project.module_for(c) if what == 'module' else project.nominal_lens_for(c)
+                out.append(Issue('serious', f'{c.tag}: {what} {cid!r} is not in the library, so its figures are '
+                                            f'those of the {used.name}. Choose its {what} in the Inspector.',
+                                 c.tag, [c.uid]))
     # ports
     ports = {}
     for c in cams:
@@ -240,40 +249,62 @@ def collect_issues(project: Project, result, vg, mounts: dict | None = None, eng
             worst = min(mi.edge_mm for _, mi in edge_cams)
             out.append(Issue('warning', f'Camera sits {worst:.0f} mm from the body edge; the clearance rule is {EDGE_RULE_MM:.0f} mm.',
                              ', '.join(c.tag for c, _ in edge_cams), [c.uid for c, _ in edge_cams]))
-    out += sensor_issues(project, vg)
+    out += _guarded('sensors', lambda: sensor_issues(project, vg))
     from . import (asbuilt, automation, clock_tree, critical, exposure, fleet, gnss,   # they import
                    harness, housings, materials, observability, power, recording,       # this module
                    requirements, suspension, terrain, thermo_vib, timing)
-    out += housings.issues(project, vg)
-    out += recording.issues(project)
-    out += power.issues(project)
-    out += gnss.issues(project, vg)
-    out += exposure.issues(project, vg)
-    out += fleet.issues(project)
-    out += requirements.issues(project)
-    out += suspension.issues(project, vg)
-    out += asbuilt.issues(project)
-    out += materials.issues(project, vg)          # radars through the fascia, cameras behind glass, the wipers
-    out += thermo_vib.issues(project, vg)         # a mount resonating on the road, drift in full sun past the tolerance
-    out += critical.issues(project, vg)           # critical targets no camera resolves, mounts tighter than the install
-    out += terrain.issues(project, vg)            # on the road: a wheel lifting, the body or a sensor touching it
-    out += harness.issues(project, vg)            # cables over their link's limit, GNSS RF margin, entry points
-    out += timing.issues(project, vg)             # stereo pairs and trigger lines split over two deserializers
-    out += clock_tree.issues(project, vg)         # grandmaster holdover, free-running FSYNC, timestamp error in pixels
+    out += _guarded('housings', lambda: housings.issues(project, vg))
+    out += _guarded('recording', lambda: recording.issues(project))
+    out += _guarded('power', lambda: power.issues(project))
+    out += _guarded('gnss', lambda: gnss.issues(project, vg))
+    out += _guarded('exposure', lambda: exposure.issues(project, vg))
+    out += _guarded('fleet', lambda: fleet.issues(project))
+    out += _guarded('requirements', lambda: requirements.issues(project))
+    out += _guarded('suspension', lambda: suspension.issues(project, vg))
+    out += _guarded('asbuilt', lambda: asbuilt.issues(project))
+    # radars through the fascia, cameras behind glass, the wipers
+    out += _guarded('materials', lambda: materials.issues(project, vg))
+    # a mount resonating on the road, drift in full sun past the tolerance
+    out += _guarded('thermo_vib', lambda: thermo_vib.issues(project, vg))
+    # critical targets no camera resolves, mounts tighter than the install
+    out += _guarded('critical', lambda: critical.issues(project, vg))
+    # on the road: a wheel lifting, the body or a sensor touching it
+    out += _guarded('terrain', lambda: terrain.issues(project, vg))
+    # cables over their link's limit, GNSS RF margin, entry points
+    out += _guarded('harness', lambda: harness.issues(project, vg))
+    # stereo pairs and trigger lines split over two deserializers
+    out += _guarded('timing', lambda: timing.issues(project, vg))
+    # grandmaster holdover, free-running FSYNC, timestamp error in pixels
+    out += _guarded('clock_tree', lambda: clock_tree.issues(project, vg))
     if engine is not None:                        # (its occlusion cube maps): the body filling a camera's AE metering
         from . import isp_photometrics
         out += [Issue(i['severity'], i['message'], ', '.join(c.tag for c in project.variant.cameras
                                                              if c.uid in i['uids']), list(i['uids']))
-                for i in isp_photometrics.issues(project, engine)]
-    out += observability.issues(project, vg, result)   # cameras the planned boards cannot pin, radars short of reflectors
-    out += automation.issues(project, vg)         # dropped automation settings, the last automated run failing
+                for i in _guarded('isp_photometrics', lambda: isp_photometrics.issues(project, engine))]
+    # cameras the planned boards cannot pin, radars short of reflectors
+    out += _guarded('observability', lambda: observability.issues(project, vg, result))
+    # dropped automation settings, the last automated run failing
+    out += _guarded('automation', lambda: automation.issues(project, vg))
     from . import fleet_twin
-    out += fleet_twin.issues(project, vg)         # sensors beyond, due or soon, knocks, outliers (its cached result only)
+    # sensors beyond, due or soon, knocks, outliers (its cached result only)
+    out += _guarded('fleet_twin', lambda: fleet_twin.issues(project, vg))
     from . import risk_coverage
-    out += risk_coverage.issues(project, vg)      # a road user's pre-crash exposure covered below its threshold (cached)
+    # a road user's pre-crash exposure covered below its threshold (cached)
+    out += _guarded('risk_coverage', lambda: risk_coverage.issues(project, vg))
     out += _round17_issues(project, vg)           # round 17's studies (ISSUES17)
     out.sort(key=lambda i: SEVERITY_ORDER.get(i.severity, 9))
     return out
+
+
+def _guarded(name, fn) -> list:
+    """One study's checks for the Issues list: a study that fails is logged and leaves the others' issues standing (a
+    bug in one check, or a project it cannot read, never empties the whole list), as _round17_issues does."""
+    try:
+        return list(fn())
+    except Exception as e:                        # noqa: BLE001 — one study's check never hides the others
+        import logging
+        logging.getLogger(__name__).warning('issues of %s: %s: %s', name, type(e).__name__, e, exc_info=True)
+        return []
 
 
 def _inside(mesh, p) -> bool:

@@ -1110,7 +1110,10 @@ def read_ply(path) -> np.ndarray:
 
 
 def read_npy(path) -> np.ndarray:
-    a = np.load(path, allow_pickle=False)
+    try:
+        a = np.load(path, allow_pickle=False)
+    except EOFError:                                   # an empty or cut-off file: what is wrong, not a crash
+        raise ValueError(f'{os.path.basename(path)}: an empty or truncated .npy file.') from None
     if a.dtype.names:
         return _columns(a.dtype.names, {nm: a[nm] for nm in a.dtype.names}, path)
     if a.ndim != 2 or a.shape[1] < 3:

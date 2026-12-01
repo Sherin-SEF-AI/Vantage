@@ -169,6 +169,7 @@ HINTS = {
     'plan_screen_board': 'R',          # a ChArUco board for a screen: square size, distances, warnings
     'pan_calibrate': 'R',              # a lens calibration from a pan video (a confined path); the camera is unchanged
     'auto_calibrate': 'R',             # automatic calibration from files (confined paths, no stream); cameras unchanged
+    'stitch_views': 'R',               # builds a view's remap tables and stitches the synthetic world; writes nothing
 }
 
 
@@ -396,11 +397,20 @@ def _export(s, formats=None, folder=None, **_):
     os.makedirs(folder, exist_ok=True)
     opts = X.ExportOptions(out_dir=folder, frame=p.frame, units=p.units, issues=tc.issues, engine=tc.engine,
                            worst_single=tc.worst)
-    try:
-        paths = X.export(list(formats), p, tc.result, opts)
-    except ValueError as e:
-        return {'error': str(e)}
-    return {'folder': folder, 'files': [os.path.relpath(x, folder) for x in paths]}
+    # one format at a time: one that cannot be written here (a window's image, a format with nothing to write) is
+    # said beside the files the others wrote, not as an error that hides them
+    paths, failed = [], {}
+    for fid in dict.fromkeys(formats):
+        try:
+            paths += X.export([fid], p, tc.result, opts)
+        except ValueError as e:
+            failed[fid] = str(e)
+    if failed and not paths:
+        return {'error': '; '.join(f'{k}: {v}' for k, v in failed.items())}
+    out = {'folder': folder, 'files': [os.path.relpath(x, folder) for x in paths]}
+    if failed:
+        out['not_written'] = failed
+    return out
 
 
 def _batch(s, args=None, help=False, timeout_s=600, _cancel=None, **_):

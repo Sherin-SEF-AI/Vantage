@@ -1083,8 +1083,9 @@ class TerrainPage(QWidget):
         t.setRowCount(len(cases))
         for r, c in enumerate(cases):
             name = c['name'] if c['name'] != 'Sliders' else f'Sliders {c["long_g"]:+.2f} g, {c["lat_g"]:+.2f} g'
-            _cell(t, r, 0, name, tip=f'{c["long_g"]:+g} g longitudinal (+ accelerating), {c["lat_g"]:+g} g lateral '
-                                     '(+ turning left)'
+            # (the name first: the column is narrow beside eight figures and elides it)
+            _cell(t, r, 0, name, tip=f'{name}: {c["long_g"]:+g} g longitudinal (+ accelerating), {c["lat_g"]:+g} g '
+                                     'lateral (+ turning left)'
                   + (f'; the {", ".join(c["lifted"])} wheel would lift' if c['lifted'] else '')
                   + (f'; on the bump stops: {", ".join(c["bump_stops"])}' if c['bump_stops'] else ''))
             _cell(t, r, 1, f'{c["rel"]["pitch_deg"]:+.2f}', True)

@@ -1041,6 +1041,8 @@ class FleetTwinPage(PageBase):
         res = self.result
         for b in (self.b_sched, self.b_tol):
             b.setEnabled(res is not None)
+        if res is not None and not res.cells:          # nothing measured: no spread to make a tolerance of
+            self.b_tol.setEnabled(False)
         if not self.status_text:
             empty = not FL.vehicles(self.ctx.store.project)
             self.status.setText('Add vehicles and their records on the Fleet page (Calibrate ▸ Fleet…), or import '

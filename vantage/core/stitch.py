@@ -35,6 +35,8 @@ class StitchLUT:
     body: np.ndarray                   # (ny, nx) bool, under the vehicle
     covered: np.ndarray                # (ny, nx) bool
     poses: dict = field(default_factory=dict)   # uid -> (yaw, pitch, roll, x, y, z) used
+    kind: str = 'bev'                  # 'bev' (the ground), 'pano' or 'bowl' (core.stitch_views), 'bowl_texture'
+    meta: dict = field(default_factory=dict)    # the view's conventions and parameters (core.stitch_views)
 
     def world_xy(self):
         xs = self.x0 + (np.arange(self.nx) + 0.5) * self.res
@@ -316,10 +318,12 @@ def _multiband(lut: StitchLUT, warped: dict, valid: dict, bands: int) -> np.ndar
 
 
 def stitch(lut: StitchLUT, images: dict, body_rgb=(38, 38, 36), empty_rgb=(20, 20, 20), gains=None, blend='linear',
-           bands=5) -> np.ndarray:
+           bands=5, paint_body=None) -> np.ndarray:
     """images: uid -> uint8 image (grey or RGB, any resolution with the sensor's aspect). Returns RGB uint8.
     gains: {uid: scalar or (3,)} exposure gains, 'auto' to estimate them from the overlaps, None for none.
-    blend: 'linear' (the remap tables' weights) or 'multiband'."""
+    blend: 'linear' (the remap tables' weights) or 'multiband'. paint_body: paint the body pixels body_rgb; None
+    takes the tables' default (meta['paint_body']; else paint unless the tables show the body as a camera sees it,
+    meta['body_shown']: a panorama's roof). Body pixels no camera is weighted at are painted either way."""
     warped, valid = warp(lut, images)
     if isinstance(gains, str):
         gains = estimate_gains(lut, warped=(warped, valid))
@@ -341,7 +345,12 @@ def stitch(lut: StitchLUT, images: dict, body_rgb=(38, 38, 36), empty_rgb=(20, 2
             out /= np.where(wsum > 1e-6, wsum, 1.0)[..., None]
             covered = wsum > 1e-6
     out[~covered] = empty_rgb
-    out[lut.body] = body_rgb
+    out[lut.body & ~covered] = body_rgb
+    if paint_body is None:
+        m = lut.meta or {}
+        paint_body = m.get('paint_body', not m.get('body_shown', False))
+    if paint_body:
+        out[lut.body] = body_rgb
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
@@ -416,7 +425,8 @@ def lut_files(lut: StitchLUT, project: Project | None = None, variant=None) -> l
     return files
 
 
-RUNTIME_FILES = ('bev_stitch.cpp', 'CMakeLists.txt', 'bev_stitch.py', 'README.md', 'LICENSE')   # Apache-2.0
+# Apache-2.0. view_stitch.py (round 20) stitches any table folder: these, a panorama's or a bowl view's
+RUNTIME_FILES = ('bev_stitch.cpp', 'CMakeLists.txt', 'bev_stitch.py', 'README.md', 'LICENSE', 'view_stitch.py')
 
 
 def runtime_files() -> list[tuple[str, bytes]]:

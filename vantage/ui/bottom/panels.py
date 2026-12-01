@@ -727,12 +727,24 @@ class HistoryTab(QListWidget):
         self.stack.indexChanged.connect(self._on_index)
         self.itemClicked.connect(self._jump)
         self.setUniformItemSizes(True)
+        self._dirty = False
         self.refresh()
 
     def _on_index(self, *_):
+        # every step of a drag (each merged into one undo step) announces the index: the whole history was listed
+        # again on each, shown or not. Hidden (another tab, the panel closed, another page), it is listed when shown
+        if not self.isVisible():
+            self._dirty = True
+            return
         self.refresh()
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self._dirty:
+            self.refresh()
+
     def refresh(self):
+        self._dirty = False
         self.clear()
         st = self.stack
         n = st.count()
@@ -766,7 +778,7 @@ class LogTab(QPlainTextEdit):
         self.ctx = ctx
         self.setReadOnly(True)
         self.setFont(mono(11))
-        self._n = 0
+        self._n = None
         t = QTimer(self)
         t.setInterval(700)
         t.timeout.connect(self.refresh)
@@ -774,14 +786,17 @@ class LogTab(QPlainTextEdit):
         ctx.store.project_replaced.connect(self._replaced)
 
     def _replaced(self, *_):
-        self._n = 0
+        self._n = None
         self.refresh()
 
     def refresh(self):
         log = self.ctx.store.project.log
-        if len(log) == self._n:
+        # the length and the newest entry: the log is cut from 2000 entries to 1500, so a length alone can come
+        # round to the one last shown while the entries are new
+        key = (len(log), id(log[-1]) if log else None)
+        if key == self._n:
             return
-        self._n = len(log)
+        self._n = key
         lines = []
         for e in reversed(log[-300:]):
             ms = int((e.t % 1) * 1000)

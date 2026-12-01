@@ -346,10 +346,13 @@ def _validate(args, project, eng=None) -> int:
 def rig_health_doc(project, eng, spec) -> dict:
     """--rig-health SECONDS [OUT.json]: watch every camera's stream (project.streams) and report its health."""
     from .core import rig_health as rh
+    import math
     try:
         seconds = float(spec[0])
     except ValueError:
         raise SystemExit(f'--rig-health needs the seconds to measure first, not {spec[0]!r}.')
+    if not math.isfinite(seconds) or seconds <= 0:        # inf would watch for ever, 0 or less measures nothing
+        raise SystemExit(f'--rig-health needs a positive number of seconds to measure, not {spec[0]!r}.')
     if len(spec) > 2 or (len(spec) == 2 and spec[1].lower().endswith('.vantage')):
         raise SystemExit('--rig-health takes SECONDS and at most one OUT.json (put the project before it).')
     cams = [c for c in project.variant.cameras if c.visible]

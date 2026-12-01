@@ -268,6 +268,17 @@ class MainScene(QObject):
             self._ground_key = key
         return self._ground
 
+    def _origin(self):
+        """The display origin for the floor grid, worked out once per state of the project: origin_offset() measures
+        the body each time (~1.7 ms), and the style is asked for three times a frame."""
+        p = self.project
+        key = (id(p), getattr(self.ctx.store, 'revision', None), p.frame, tuple(p.custom_origin), id(p.vehicle),
+               id(p.vehicle.mesh))
+        hit = getattr(self, '_origin_memo', None)
+        if hit is None or hit[0] != key:
+            hit = self._origin_memo = (key, p.origin_offset())
+        return hit[1]
+
     def render_style(self, vp):
         from .render_gl import Style
         dark = THEME.name != 'light'
@@ -278,7 +289,7 @@ class MainScene(QObject):
         # the floor and the backdrop stay with lighting off: it only drops the shadow and sky-occlusion maps
         plane = self.mode == 'scene' and not photo and self._road() is None
         grid = self._shader_grid(vp)
-        o = self.project.origin_offset()
+        o = self._origin()
         return Style(shadows=lit and self.mode == 'scene', ao=lit and self.mode == 'scene',
                      ground_plane=plane,
                      ground_rgb=tuple(bg * 0.9 + ink * 0.1), sky_rgb=(0.62, 0.66, 0.72) if dark else (0.86, 0.88, 0.91),
@@ -1347,7 +1358,19 @@ class MainScene(QObject):
                                                           ' · updates on release') if base is not None else ''),
                      False)]
         legend = self.hud_legend() if is_open else []
-        h = pad * 2 + lh + (len(rows) * lh + 6 if rows else 0) + (len(legend) * lh + 8 if legend else 0)
+
+        def height():
+            return pad * 2 + lh + (len(rows) * lh + 6 if rows else 0) + (len(legend) * lh + 8 if legend else 0)
+        # a short view (a pane of the 2 × 2 layout): the card grew up over the view bar along the top edge and its
+        # title was cut off. What does not fit goes, the legend first, then the figures; the title always stays
+        room = vp.height() - 48.0 - 40.0                     # between the axis triad and the view bar
+        if height() > room:
+            legend = []
+        if height() > room:
+            rows = []
+        if height() > room:
+            return                                           # not even the title fits: no card
+        h = height()
         x0, y0 = 10.0, vp.height() - h - 48.0                # above the axis triad
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)

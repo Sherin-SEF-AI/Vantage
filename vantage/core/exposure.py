@@ -852,6 +852,34 @@ def _project_for(project, variant):
     return q
 
 
+def dirt_scores(project, engine=None, settings: ExposureSettings | None = None, variant=None) -> dict:
+    """{uid: dirt score} of a variant's visible cameras and lidars (the active variant by default): run()'s dirt
+    figures, worked out the same way on the same geometry, without the sun's campaign (milliseconds where run() takes
+    tenths of a second to seconds: the cleaning study needs only these)."""
+    p = _project_for(project, variant)
+    v = p.variant
+    st = settings or ExposureSettings.from_dict(getattr(p.analysis, 'exposure', None))
+    vg = engine.vehicle_geom(p) if engine is not None else None
+    mesh = vg.mesh if vg is not None else p.vehicle.mesh
+    wheels, _ = wheel_centres(p, mesh)
+    body = _body_info(p.vehicle.mesh if p.vehicle.mesh is not None else mesh)
+    rec = set(st.recessed)
+    out = {}
+    for cam in v.cameras:
+        if cam.visible and _finite_pose(cam):
+            _, W2O = camera_frames(cam)
+            axis = (W2O.T @ np.array([0.0, 0.0, 1.0]))[None, :]
+            normals = [axis, _mount_normal(mesh, cam.pos())[None, :]]
+            out[cam.uid] = float(_dirt_entry('camera', cam.pos()[None, :], normals, axis, wheels, body,
+                                             cam.uid in rec)['score'])
+    for s in v.sensors:
+        if s.visible and _finite_pose(s) and s.kind == 'lidar':
+            m = p.sensor_model_for(s)
+            if m.is_lidar:
+                out[s.uid] = float(_sensor_dirt(s, m, mesh, wheels, body, s.uid in rec)['score'])
+    return out
+
+
 def run(project, engine=None, settings: ExposureSettings | None = None, variant=None, progress=None,
         cancel=None) -> ExposureResult | None:
     """Sun glare and dirt exposure of a variant's visible cameras, lidars and radars (the active variant by default).

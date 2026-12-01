@@ -1250,7 +1250,8 @@ _G = [
                                   'these classes).', 'b_from'),)),
     Guide('rig', 'Live rig',
           'Stream every camera at once with its health (frame rate, drops, exposure, sharpness, sync), check each '
-          'still looks where the plan says, and coach a board calibration live.', needs=(NEED_CAMERAS,),
+          'still looks where the plan says, coach a board calibration live, and see the streams stitched (360 panorama, 3D '
+          'bowl or bird\'s-eye).', needs=(NEED_CAMERAS,),
           rules=True, result_fn=_r_rig, busy='running', run='b_start', run_text='Start', export='b_save',
           after=(Next('install', 'Check the installation from the live frames.', 'b_check', here=True),
                  Next('fleet_twin', 'Follow each sensor\'s drift over time.'))),

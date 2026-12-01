@@ -308,6 +308,8 @@ class OptimiserPage(QWidget):
                                                                 'stays)')
         self.b_three.clicked.connect(self._three_clicked)
         self.b_three.setEnabled(False)
+        self.b_prev.setEnabled(False)               # both act on the selected candidate: none until a search ends
+        self.b_apply.setEnabled(False)
         fl.addWidget(self.b_prev)
         fl.addWidget(self.b_three)
         fl.addWidget(self.b_apply)
@@ -386,6 +388,8 @@ class OptimiserPage(QWidget):
         self.sel_result = self.base_result = self.sel_cams = None
         self.table.setRowCount(0)
         self.b_three.setEnabled(False)
+        self.b_prev.setEnabled(False)
+        self.b_apply.setEnabled(False)
         self.scatter.set_data([], [], [], None, None)
         self.summary.setText('')
         for v in self.s.values():
@@ -622,6 +626,8 @@ class OptimiserPage(QWidget):
         self.table.selectRow(i)
         self.scatter.selected = i
         self.scatter.update()
+        self.b_prev.setEnabled(True)
+        self.b_apply.setEnabled(True)
 
     def preview3d(self):
         if self.sel_cams is None:

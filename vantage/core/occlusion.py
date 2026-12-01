@@ -89,24 +89,24 @@ class HousedOccluder:
         return getattr(self.base, name)
 
 
+# each face's right and up vectors are ± a world axis: (the axis, its sign), so a direction's coordinates on its face
+# are picked out of it, not multiplied out face by face (the same numbers: the other two terms of each dot were 0)
+_RT_AXIS = np.array([int(np.flatnonzero(f[1])[0]) for f in FACES])
+_RT_SIGN = np.array([f[1][_RT_AXIS[k]] for k, f in enumerate(FACES)])
+_UP_AXIS = np.array([int(np.flatnonzero(f[2])[0]) for f in FACES])
+_UP_SIGN = np.array([f[2][_UP_AXIS[k]] for k, f in enumerate(FACES)])
+
+
 def texel_index(dirs: np.ndarray, n: int):
     """(face, row, column) of the texel each world direction (K, 3) falls in."""
     d = np.asarray(dirs, float)
-    ad = np.abs(d)
-    ax = np.argmax(ad, axis=1)
-    sign = np.take_along_axis(d, ax[:, None], 1)[:, 0] >= 0
-    face = ax * 2 + (~sign).astype(int)
-    u = np.empty(len(d))
-    v = np.empty(len(d))
-    for f in range(6):
-        m = face == f
-        if not m.any():
-            continue
-        fw, rt, up = FACES[f]
-        dd = d[m]
-        z = dd @ fw
-        u[m] = (dd @ rt) / z
-        v[m] = (dd @ up) / z
+    ax = np.argmax(np.abs(d), axis=1)
+    k = np.arange(len(d))
+    lead = d[k, ax]
+    face = ax * 2 + (lead < 0)
+    z = np.abs(lead)                                         # the direction along the face's forward axis
+    u = _RT_SIGN[face] * d[k, _RT_AXIS[face]] / z
+    v = _UP_SIGN[face] * d[k, _UP_AXIS[face]] / z
     px = np.clip(((u + 1) * 0.5 * n).astype(int), 0, n - 1)
     py = np.clip(((1 - v) * 0.5 * n).astype(int), 0, n - 1)
     return face, py, px

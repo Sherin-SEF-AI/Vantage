@@ -101,6 +101,10 @@ def store_place(project, store) -> str:
     return 'in your data folder'
 
 
+TRAIN_TIP = ('Fit the model on the records and cross-validate it (a background job; it is saved for the design '
+             'agent)')
+
+
 # ============================================================================ the polar region map
 class RegionMap(ChartBase):
     """The regions around the car as a polar map: sectors around, range bins outwards (equal ring widths, labelled),
@@ -146,11 +150,6 @@ class RegionMap(ChartBase):
         r_in = R * 0.12
         dr = (R - r_in) / nr
         self._cells = []
-        if not self.values:
-            p.setPen(THEME.color('muted'))
-            p.setFont(sans(11))
-            p.drawText(QRectF(0, top, self.width(), side), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                       self.empty)
         w = 360.0 / g.sectors
         for s, r, rid, _ in g.regions():
             a0 = s * w - w / 2              # degrees from straight ahead, positive left; up on the screen is ahead
@@ -184,6 +183,11 @@ class RegionMap(ChartBase):
         for k, e_m in enumerate(edges[1:], 1):
             p.drawText(QPointF(cx + 3, cy - (r_in + k * dr) + 10), f'{e_m:g}')
         p.drawText(QRectF(0, cy - R - 16, self.width(), 14), Qt.AlignmentFlag.AlignHCenter, 'ahead')
+        if not self.values:                 # over the empty rings, below the car: drawn first, the rings and the car
+            p.setPen(THEME.color('muted'))  # covered it ("del…e i" was all that showed)
+            p.setFont(sans(11))
+            p.drawText(QRectF(cx - R * 0.8, cy + r_in * 0.9, R * 1.6, max(R * 0.6, 30.0)),
+                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, self.empty)
         self.paint_tip(p)
 
     def mouseMoveEvent(self, e):
@@ -432,8 +436,7 @@ class PerfModelPage(QWidget):
         ll.addLayout(g)
         ll.addWidget(hline())
         bl = QHBoxLayout()
-        self.b_train = button('Train', 'primary', 'sparkle', 'Fit the model on the records and cross-validate it (a '
-                                                             'background job; it is saved for the design agent)')
+        self.b_train = button('Train', 'primary', 'sparkle', TRAIN_TIP)
         self.b_train.clicked.connect(lambda: self.train())
         bl.addWidget(self.b_train)
         self.b_cancel = button('Cancel', 'ghost', 'stop', 'Stop training or the campaign')
@@ -922,7 +925,9 @@ class PerfModelPage(QWidget):
                                '; '.join(f'{c}: {t}' for c, t in m.status.items() if t.startswith('trained')))
                               if trained else (m.reason() if m is not None else 'Not trained yet.'))
         self.status.setText(self.status_text)
-        self.b_train.setEnabled(not self.busy)
+        self.b_train.setEnabled(not self.busy and summ['records'] > 0)     # nothing to fit on without records
+        self.b_train.setToolTip(TRAIN_TIP if summ['records'] > 0 else 'No perception records yet: run Simulate ▸ '
+                                'Perception in the loop on a few rig variants, or import records, then train.')
         self.b_campaign.setEnabled(not self.busy)
         self.b_propose.setEnabled(trained and not self.busy)
         self.b_cancel.setEnabled(self.busy)

@@ -1083,17 +1083,30 @@ NUS_TYPE = {'camera': 'sensor_msgs/msg/CompressedImage', 'lidar': 'sensor_msgs/m
 
 
 def _nus_tables(ver, names):
+    """The nuScenes tables named, each a list of records. A recorded drive is outside input: a table that is not a
+    JSON list is a ValueError that names the file, and rows that are not records (or lack the fields every reader
+    here needs: a token, and a numeric timestamp in sample_data and ego_pose) are left out."""
     out = {}
     for n in names:
         q = os.path.join(ver, f'{n}.json')
         with open(q, encoding='utf-8') as fh:
-            out[n] = json.load(fh)
+            try:
+                rows = json.load(fh)
+            except RecursionError:                      # nested deeper than the parser's stack
+                raise ValueError(f'{n}.json in {ver} is not a nuScenes table (nested too deeply)') from None
+        if not isinstance(rows, list):
+            raise ValueError(f'{n}.json in {ver} is not a nuScenes table (a JSON list of records)')
+        rows = [r for r in rows if isinstance(r, dict) and isinstance(r.get('token'), str)]
+        if n in ('sample_data', 'ego_pose'):
+            rows = [r for r in rows if isinstance(r.get('timestamp'), (int, float)) and
+                    not isinstance(r['timestamp'], bool) and math.isfinite(r['timestamp'])]
+        out[n] = rows
     return out
 
 
 def _nus_channels(tables):
     """calibrated_sensor token -> (channel, modality)."""
-    sens = {s['token']: (s.get('channel', ''), s.get('modality', '')) for s in tables['sensor']}
+    sens = {s['token']: (str(s.get('channel', '')), str(s.get('modality', ''))) for s in tables['sensor']}
     return {c['token']: sens.get(c.get('sensor_token'), ('', '')) for c in tables['calibrated_sensor']}
 
 

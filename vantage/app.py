@@ -116,6 +116,8 @@ def main(argv=None):
     if args.software_3d:
         os.environ['VANTAGE_SOFTWARE_3D'] = '1'
     app, settings = make_app(args.theme, args.scale)
+    if settings.value('render/software', False, type=bool):
+        os.environ['VANTAGE_SOFTWARE_3D'] = '1'     # Preferences ▸ Renderer (applies on restart: this is the restart)
     app.processEvents()                             # macOS delivers the launch's open-document event here
     if not args.path and app.pending:
         args.path = app.pending.pop()
@@ -123,7 +125,7 @@ def main(argv=None):
 
     from .core import samples
     from .core.project import Project
-    from .ui.mainwindow import MainWindow
+    from .ui.mainwindow import MainWindow, install_excepthook, new_project_prefs
     soft = not gl_available()
 
     project = None
@@ -131,10 +133,17 @@ def main(argv=None):
     if args.sample:
         project = samples.tigor_sample_project()
     elif args.template:
-        project = samples.template_project(args.template)
+        project = new_project_prefs(samples.template_project(args.template), settings)
     elif args.path:
-        if args.path.lower().endswith('.vantage'):
-            project = Project.load(args.path)
+        if args.path.lower().endswith('.vantage') or os.path.isdir(args.path):
+            # a project file (or a project folder, name.vantage.d) that cannot be read: say why in a message and
+            # start on a blank project, as the start window does, instead of ending with a traceback
+            try:
+                project = Project.load(args.path)
+            except Exception as e:                  # noqa: BLE001 — shown to the user
+                from PyQt6.QtWidgets import QMessageBox
+                QMessageBox.critical(None, 'Could not open project', f'{os.path.basename(args.path)}: {e}')
+                project = samples.blank_project()
         else:
             project = samples.blank_project()
             model_path = args.path
@@ -152,15 +161,16 @@ def main(argv=None):
                 QMessageBox.critical(None, 'Could not open project', str(e))
                 project = samples.blank_project()
         elif kind == 'template':
-            project = samples.template_project(val)
+            project = new_project_prefs(samples.template_project(val), settings)
         elif kind == 'model':
-            project = samples.blank_project()
+            project = new_project_prefs(samples.blank_project(), settings)
             model_path = val
         else:
-            project = samples.blank_project()
+            project = new_project_prefs(samples.blank_project(), settings)
     if project is None:
         project = samples.tigor_sample_project()
     w = MainWindow(project, soft_3d=soft)
+    install_excepthook(w)                           # an error a slot did not catch: logged and said, the window goes on
     st = settings.value('window/state')
     w.show()
     if not args.install_guide:

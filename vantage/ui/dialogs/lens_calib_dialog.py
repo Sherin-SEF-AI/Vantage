@@ -740,7 +740,11 @@ class LensCalibDialog(VDialog):
         if self.live is not None:
             self.stop_live()
             return
-        self.live = cap.LiveSource(self.live_spec.text().strip())
+        c = self._camera()
+        m = self.ctx.store.project.module_for(c) if c is not None else None
+        # a V4L2 device is asked for the camera's frame size (capture._open), not OpenCV's 640 × 480
+        self.live = cap.LiveSource(self.live_spec.text().strip(),
+                                   size=(m.width_px, m.height_px) if m is not None else None)
         self.live.start()
         self.live_timer.start()
         self.b_live.setText('Stop')

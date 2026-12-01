@@ -552,8 +552,11 @@ def build(project, settings: TerrainSettings | None = None, features=None) -> Te
 def _key(project, feats) -> str:
     veh = project.vehicle
     m = veh.mesh
+    # (the parts' roles too: setting a part to 'ignored' on the shared mesh changes the underside the stance and
+    # the clearances read, without a new mesh)
     return json.dumps([feats, veh.wheel_centres, id(m), getattr(m, 'n_tris', 0),
-                       getattr(project.analysis, 'suspension', None)], sort_keys=True, default=str)
+                       getattr(project.analysis, 'suspension', None),
+                       [p.role for p in getattr(m, 'parts', ())]], sort_keys=True, default=str)
 
 
 _CACHE = ResultCache(16, 'terrain')
@@ -583,7 +586,7 @@ def underside(mesh, cell=0.04, top=0.6) -> np.ndarray:
     from triangles sampled densely enough (wheels and ignored parts left out). Cached per mesh."""
     if mesh is None or getattr(mesh, 'n_tris', 0) == 0:
         return np.zeros((0, 3))
-    key = (id(mesh), mesh.n_tris, cell, top)
+    key = (id(mesh), mesh.n_tris, cell, top, tuple(p.role for p in mesh.parts))     # roles: edited in place
     hit = _UNDER.get(key)
     if hit is not None:
         return hit
@@ -1146,9 +1149,9 @@ def issues(project, vg=None) -> list:
     if not st.active or project.vehicle.mesh is None:
         return []
     v = project.variant
-    key = _key(project, st.features) + json.dumps(
-        [[c.uid, c.visible, c.x, c.y, c.z] for c in v.cameras] + [[s.uid, s.visible, s.x, s.y, s.z]
-                                                                   for s in v.sensors], default=str)
+    key = _key(project, st.features) + json.dumps(      # (the tags too: the messages name the devices)
+        [[c.uid, c.tag, c.visible, c.x, c.y, c.z] for c in v.cameras] + [[s.uid, s.tag, s.visible, s.x, s.y, s.z]
+                                                                          for s in v.sensors] + [v.name], default=str)
     hit = _ISSUES.get(key)
     if hit is not None:
         return list(hit)

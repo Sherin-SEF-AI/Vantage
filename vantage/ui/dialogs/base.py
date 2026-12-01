@@ -9,6 +9,16 @@ from ..theme import THEME, sans
 from ..widgets import label, tool_button, hline
 
 
+def run_modal(d) -> int:
+    """d.exec(), then d deleted. A dialog made with the window as its parent belongs to the window in Qt, so it was
+    never freed when the Python name went out of scope: every Ctrl+K left a command palette behind, and every import
+    or export a dialog holding its loaded mesh, its renders and its bird's-eye table, until the window closed."""
+    try:
+        return d.exec()
+    finally:
+        d.deleteLater()
+
+
 class VDialog(QDialog):
     def __init__(self, parent=None, title='', subtitle='', size=(880, 600), resizable=True):
         super().__init__(parent)

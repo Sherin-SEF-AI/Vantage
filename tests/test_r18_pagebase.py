@@ -465,7 +465,7 @@ def test_page_runs_are_ordered_cancelled_and_dropped(app, store):
     pg.compute = boom
     assert pg.run()
     assert wait(app, lambda: not pg.busy)
-    assert pg.status.text() == 'Failed: RuntimeError: the lidar model is missing' and pg.result is kept
+    assert pg.status.text() == 'Failed: the lidar model is missing' and pg.result is kept     # (r20: no class)
     # shutdown: nothing of the store reaches the page any more, and a run in flight is let go
     del pg.compute
     pg.gate.clear()
@@ -1271,8 +1271,8 @@ def test_a_failure_is_shown_and_the_badge_goes_after_an_undo(app, store):
     cam = store.variant.cameras[0]
     store.set_cam(cam.uid, x=cam.x + 0.01)
     assert pg.result is held and pg.stale and pg.badge_shown() and not _held_unmarked(pg)
-    assert pg.status.text() == 'Failed: ValueError: no such lens'
-    assert not pg.fail_row.isHidden() and pg.fail_line.text.text() == 'ValueError: no such lens'
+    assert pg.status.text() == 'Failed: no such lens'                  # (round 20: a plain sentence, no class)
+    assert not pg.fail_row.isHidden() and pg.fail_line.text.text() == 'no such lens'
     assert 'Traceback' in pg.error                                # the whole of it, for Copy
     pg.b_copy_error.click()
     assert QApplication.clipboard().text() == pg.error and ctx.msgs[-1] == 'Copied the error message'
@@ -1290,9 +1290,9 @@ def test_a_failure_is_shown_and_the_badge_goes_after_an_undo(app, store):
     dp.compute = boom
     assert dp.run()
     assert wait(app, lambda: not dp.busy)
-    assert not dp.fail_row.isHidden() and dp.fail_line.text.text() == 'RuntimeError: the lidar model is missing'
-    assert dp.status.text() == 'Failed: RuntimeError: the lidar model is missing' and dp.b_run.isEnabled()
-    assert ctx.msgs[-1] == 'Demo study failed: RuntimeError: the lidar model is missing'
+    assert not dp.fail_row.isHidden() and dp.fail_line.text.text() == 'the lidar model is missing'
+    assert dp.status.text() == 'Failed: the lidar model is missing' and dp.b_run.isEnabled()
+    assert ctx.msgs[-1] == 'Demo study failed: the lidar model is missing'          # (round 20: no class)
     n = len(ctx.msgs)
     assert dp.run(quiet=True)                                     # the page's own run: no status-bar message
     assert dp.fail_row.isHidden()                                 # (gone while the next run goes)
@@ -1386,7 +1386,7 @@ def test_run_now_and_take_result(app, store):
     def boom(snapshot, engine, progress, cancel):
         raise RuntimeError('no body')
     pg.compute = boom
-    assert pg.run_now() is False and pg.status.text() == 'Failed: RuntimeError: no body' and not pg.busy
+    assert pg.run_now() is False and pg.status.text() == 'Failed: no body' and not pg.busy
     assert not pg.fail_row.isHidden() and 'Traceback' in pg.error
     del pg.compute
     # ---- take_result: a result made elsewhere for the design as it is, shown as the page's own

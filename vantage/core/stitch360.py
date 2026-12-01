@@ -286,17 +286,26 @@ def join_error(across, d, inv_d, ppd) -> dict:
 
 
 class _Cam:
-    """One stitched camera: its pose, lens model and (with blocking) its occlusion cube map."""
+    """One stitched camera: its pose, lens model and (with blocking) its occlusion cube map. pose: (R body to world,
+    position) to use instead of the planned one (a measured pose: core.stitch_views)."""
 
-    def __init__(self, project, cam, cube=None):
+    def __init__(self, project, cam, cube=None, pose=None):
         from .analysis import camera_frames
         from .lens import resolve
+        from .mathutil import BODY_TO_OPTICAL
         self.cam, self.tag, self.uid = cam, cam.tag, cam.uid
         self.module, self.lens = project.module_for(cam), project.lens_for(cam)
         self.intr = resolve(self.module, self.lens)
-        _, self.W2O = camera_frames(cam)
-        self.pos = np.asarray(cam.pos(), float)
-        self.axis = axis_azimuth(cam)
+        if pose is None:
+            self.R, self.W2O = camera_frames(cam)
+            self.pos = np.asarray(cam.pos(), float)
+            self.axis = axis_azimuth(cam)
+        else:
+            self.R, self.pos = np.asarray(pose[0], float), np.asarray(pose[1], float)
+            self.W2O = BODY_TO_OPTICAL @ self.R.T
+            a = self.R[:, 0]
+            self.axis = (float(math.degrees(math.atan2(a[1], a[0]))) if math.hypot(a[0], a[1]) >= 1e-6
+                         else axis_azimuth(cam))
         self.cube = cube
         th = np.linspace(0.0, max(self.intr.max_theta, 1e-3), 2048)
         rad, tan = sampling(self.intr, th)
@@ -326,6 +335,30 @@ class _Cam:
 
     def ppd(self, th):
         return np.interp(th, self.th_tab, self.ppd_tab)
+
+
+def stitch_cameras(project, engine=None, variant=None, settings: Stitch360Settings | None = None,
+                   poses=None) -> tuple:
+    """(cameras, vehicle geometry or None, blocking on) as the study models them, for the live panorama stitcher
+    (core.stitch_views): the settings' cameras, each with its occlusion cube map when blocking is on and there is a
+    vehicle model. poses: uid -> (R body to world, position) to use instead of the planned ones (measured poses)."""
+    v = _variant_of(project, variant)
+    st = settings or settings_of(project)
+    sel = cameras_of(project, v, st)
+    vg, block = None, bool(st.blocking)
+    if sel and getattr(getattr(project, 'vehicle', None), 'mesh', None) is not None:
+        from .analysis import Engine
+        engine = engine or Engine()
+        vg = engine.vehicle_geom(project, v)
+    if vg is None:
+        block = False
+    poses = poses or {}
+    cams = []
+    for c in sel:
+        pose = poses.get(c.uid)
+        pos = np.asarray(pose[1], float) if pose is not None else c.pos()
+        cams.append(_Cam(project, c, engine.cube(pos, vg) if block else None, pose=pose))
+    return cams, vg, block
 
 
 def _seen(cams, D, block) -> tuple:
@@ -665,11 +698,56 @@ def _sampling_figures(out: Stitch360Result):
 
 
 # =========================================================================== seams
+def seam_order(cams) -> list:
+    """The cameras' indices round the car by the azimuth of their axes (anticlockwise from behind): seam k joins
+    order[k] and order[k + 1]."""
+    return sorted(range(len(cams)), key=lambda k: cams[k].axis)
+
+
+def _seam_row(cams, hz, ia, ib) -> tuple:
+    """(row, arc): where the seam between cameras ia and ib (ib next anticlockwise) goes on the horizon (the middle
+    of their overlap, else of the gap between them) and the arc from ia's axis to ib's."""
+    az = hz['az']
+    A, B = cams[ia], cams[ib]
+    arc = (B.axis - A.axis) % 360.0
+    if arc < 1e-6:
+        arc = 360.0
+    rel = (az - A.axis) % 360.0
+    inarc = rel <= arc
+    sa, sb = hz['free'][ia] & inarc, hz['free'][ib] & inarc
+    both = sa & sb
+    row = {'pair': f'{A.tag}–{B.tag}', 'cameras': [A.tag, B.tag]}
+    if both.any():
+        lo, hi = float(rel[both].min()), float(rel[both].max())
+        row.update(azimuth=float(wrap(A.axis + (lo + hi) / 2.0)), overlap_deg=float(both.sum() * HORIZON_STEP),
+                   overlap_from_az=float(wrap(A.axis + lo)), overlap_to_az=float(wrap(A.axis + hi)), gap_deg=0.0)
+    else:
+        ea = float(rel[sa].max()) if sa.any() else 0.0
+        eb = float(rel[sb].min()) if sb.any() else arc
+        row.update(azimuth=float(wrap(A.axis + (ea + eb) / 2.0)), overlap_deg=0.0, overlap_from_az=None,
+                   overlap_to_az=None, gap_deg=max(0.0, eb - ea - HORIZON_STEP))
+    row['overlap_blocked_deg'] = float((hz['blocked'][ia] & hz['blocked'][ib] & inarc).sum() * HORIZON_STEP)
+    return row, arc
+
+
+def seam_azimuths(cams, hz) -> list:
+    """[(ia, ib, azimuth deg, pair)] of every seam round the car, in seam_order: the same seams the study reports
+    (from its horizon pass, hz = _horizon(...)), which the live panorama stitcher (core.stitch_views) blends across."""
+    if len(cams) < 2:
+        return []
+    order = seam_order(cams)
+    out = []
+    for i in range(len(order)):
+        ia, ib = order[i], order[(i + 1) % len(order)]
+        row, _ = _seam_row(cams, hz, ia, ib)
+        out.append((ia, ib, row['azimuth'], row['pair']))
+    return out
+
+
 def _seams(cams, hz, C, st: Stitch360Settings, block, vg, stop) -> list | None:
     if len(cams) < 2:
         return []
-    order = sorted(range(len(cams)), key=lambda k: cams[k].axis)
-    az = hz['az']
+    order = seam_order(cams)
     ppd = st.pano_ppd
     cases = [st.stitch_m] + ([st.near_stitch_m] if st.near_stitch_m != st.stitch_m else [])
     out = []
@@ -678,24 +756,7 @@ def _seams(cams, hz, C, st: Stitch360Settings, block, vg, stop) -> list | None:
             return None
         ia, ib = order[i], order[(i + 1) % len(order)]
         A, B = cams[ia], cams[ib]
-        arc = (B.axis - A.axis) % 360.0
-        if arc < 1e-6:
-            arc = 360.0
-        rel = (az - A.axis) % 360.0
-        inarc = rel <= arc
-        sa, sb = hz['free'][ia] & inarc, hz['free'][ib] & inarc
-        both = sa & sb
-        row = {'pair': f'{A.tag}–{B.tag}', 'cameras': [A.tag, B.tag]}
-        if both.any():
-            lo, hi = float(rel[both].min()), float(rel[both].max())
-            row.update(azimuth=float(wrap(A.axis + (lo + hi) / 2.0)), overlap_deg=float(both.sum() * HORIZON_STEP),
-                       overlap_from_az=float(wrap(A.axis + lo)), overlap_to_az=float(wrap(A.axis + hi)), gap_deg=0.0)
-        else:
-            ea = float(rel[sa].max()) if sa.any() else 0.0
-            eb = float(rel[sb].min()) if sb.any() else arc
-            row.update(azimuth=float(wrap(A.axis + (ea + eb) / 2.0)), overlap_deg=0.0, overlap_from_az=None,
-                       overlap_to_az=None, gap_deg=max(0.0, eb - ea - HORIZON_STEP))
-        row['overlap_blocked_deg'] = float((hz['blocked'][ia] & hz['blocked'][ib] & inarc).sum() * HORIZON_STEP)
+        row, arc = _seam_row(cams, hz, ia, ib)
         u = dirs(row['azimuth'], 0.0)
         Bv = A.pos - B.pos
         across = float(np.linalg.norm(Bv - (Bv @ u) * u))

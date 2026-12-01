@@ -1426,7 +1426,7 @@ class FmcwSettings:
         d = d if isinstance(d, dict) else {}
         if d.get('source') in SOURCES:
             s.source = d['source']
-        if d.get('scene') in SCENES:
+        if isinstance(d.get('scene'), str) and d['scene'] in SCENES:     # a list or dict would not hash
             s.scene = d['scene']
         if d.get('tof_reference') in REFS:
             s.tof_reference = d['tof_reference']

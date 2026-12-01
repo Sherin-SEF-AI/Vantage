@@ -128,7 +128,7 @@ import io
 import json
 import math
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, astuple, dataclass, field
 
 import numpy as np
 
@@ -997,6 +997,10 @@ def build(project, settings: SimSettings | None = None, variant=None, progress=N
     sensor_tab, cal_tab, tfs = [], [], []
     gt = dict(st.ground_truth)
     gt_kinds = CB.gt_camera_kinds(gt)
+    # cameras of one module and lens at one image size have the same rays, views and remap tables in their own optical
+    # frame (a rig of four wide and two narrow cameras plans two, not six): worked out once per build. The arrays are
+    # only read after this (the export, the bridge, the live rig), so the cameras may share them.
+    memo = {}
     for i, c in enumerate(cams):
         if stopped():
             return None
@@ -1008,17 +1012,24 @@ def build(project, settings: SimSettings | None = None, variant=None, progress=N
         # rectified images are an exact pinhole through K: a fisheye's, and a rectilinear lens's when it has radial
         # or tangential terms (without them its own image is that pinhole already)
         rectify = bool(st.undistort and (intr.projection != 'rectilinear' or intr.distorted))
-        d, ok = output_rays(intr, w, h, K if rectify else None)
         f_out = float(intr.f_px) * w / intr.width
-        views = plan_views(d, ok, f_out, st.face_oversample)
+        mkey = (repr(astuple(intr)), w, h, np.asarray(K, float).tobytes() if rectify else None)
+        if mkey not in memo:
+            d, ok = output_rays(intr, w, h, K if rectify else None)
+            memo[mkey] = {'d': d, 'ok': ok, 'views': plan_views(d, ok, f_out, st.face_oversample)}
+        mm = memo[mkey]
+        d, ok, views = mm['d'], mm['ok'], mm['views']
         key = ctags[c.uid]
         offs = list(np.cumsum([0] + [vw.height for vw in views[:-1]]).astype(int).tolist()) if views else []
         blend = None
         if tables:
-            mx, my, offs = remap_tables(d, ok, views)
+            if 'tables' not in mm:
+                mx, my, offs = remap_tables(d, ok, views)
+                mm['tables'] = (mx, my, offs, blend_tables(d, ok, views, offs))
+            mx, my, offs, blend = mm['tables']
+            offs = list(offs)
             remaps[f'{key}__map_x'] = mx
             remaps[f'{key}__map_y'] = my
-            blend = blend_tables(d, ok, views, offs)
             if blend is not None:
                 for name, arr in zip(('idx', 'x', 'y', 'w'), blend):
                     remaps[f'{key}__blend_{name}'] = arr

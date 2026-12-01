@@ -785,7 +785,8 @@ class ExperimentSettings:
         if d.get('design') in DESIGNS:
             s.design = d['design']
         taken = []
-        for raw in (d.get('factors') or [])[:MAX_FACTORS]:
+        facs = d.get('factors') if isinstance(d.get('factors'), (list, tuple)) else []   # junk is no factors
+        for raw in facs[:MAX_FACTORS]:
             f = Factor.from_dict(raw)
             if f is None:
                 continue
@@ -794,7 +795,7 @@ class ExperimentSettings:
             taken.append(f.id)
             s.factors.append(f.to_dict())
         seen = set()
-        for raw in (d.get('responses') or []):
+        for raw in (d.get('responses') if isinstance(d.get('responses'), (list, tuple)) else []):
             r = clean_response(raw)
             if r is None or response_key(r) in seen or len(s.responses) >= MAX_RESPONSES:
                 continue
@@ -1115,16 +1116,20 @@ def _mesh_key(m) -> str:
     """A hash of the vehicle mesh's contents (stable across sessions, unlike its id)."""
     if m is None:
         return ''
+    # the parts' roles and the zones are edited on the shared mesh in place (the inspector, Clear zones: a new
+    # face_zone array each time), so the remembered key holds only while they are as they were hashed
+    parts = json.dumps([[p.name, p.role, getattr(p, 'material', '')] for p in m.parts], default=str)
+    zones = json.dumps([z.to_dict() for z in getattr(m, 'zones', [])], default=str)
     hit = _MESH_KEYS.get(id(m), touch=False)
-    if hit is not None and hit[0] is m:
+    if hit is not None and hit[0] is m and len(hit) > 2 and hit[2] is m.face_zone and hit[3] == (parts, zones):
         return hit[1]
     h = hashlib.sha1()
     for a in (m.vertices, m.faces, m.face_part, m.face_zone):
         h.update(np.ascontiguousarray(a).tobytes())
-    h.update(json.dumps([[p.name, p.role, getattr(p, 'material', '')] for p in m.parts], default=str).encode())
-    h.update(json.dumps([z.to_dict() for z in getattr(m, 'zones', [])], default=str).encode())
+    h.update(parts.encode())
+    h.update(zones.encode())
     key = h.hexdigest()[:16]
-    _MESH_KEYS.put(id(m), (m, key))
+    _MESH_KEYS.put(id(m), (m, key, m.face_zone, (parts, zones)))
     return key
 
 
@@ -2140,11 +2145,14 @@ def load_spec(doc, project=None) -> ExperimentSettings:
     uid is not in the project's variant, its tag is used (a spec from a copy of the project). Raises ValueError for
     something that is not a spec."""
     if isinstance(doc, str):
-        if os.path.exists(doc):
-            with open(doc, encoding='utf-8') as fh:
-                doc = json.load(fh)
-        else:
-            doc = json.loads(doc)
+        try:
+            if os.path.exists(doc):
+                with open(doc, encoding='utf-8') as fh:
+                    doc = json.load(fh)
+            else:
+                doc = json.loads(doc)
+        except RecursionError:                          # JSON nested past the parser's stack
+            raise ValueError('Not an experiment spec (nested too deeply).') from None
     if not isinstance(doc, dict):
         raise ValueError('Not an experiment spec.')
     if doc.get('schema') not in (None, SPEC_SCHEMA) and 'settings' not in doc:
@@ -2156,7 +2164,8 @@ def load_spec(doc, project=None) -> ExperimentSettings:
         v = project.variant_by_uid(raw.get('variant', '')) or \
             next((x for x in project.variants if vname and x.name == vname), None) or project.variant
         raw['variant'] = v.uid
-        for f in raw.get('factors') or []:
+        facs = raw.get('factors')
+        for f in facs if isinstance(facs, list) else []:        # junk here is no factor (from_dict says so)
             if not isinstance(f, dict) or f.get('kind') not in ('camera', 'sensor'):
                 continue
             obj = v.cam(f.get('target')) if f['kind'] == 'camera' else v.sensor(f.get('target'))

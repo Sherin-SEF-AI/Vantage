@@ -224,6 +224,13 @@ def test_command_palette_runs_action(app, win):
 def test_export_everything(app, win, tmp_path):
     from vantage.ui.dialogs.export_dialog import ExportDialog
     from vantage.core import exporters as ex
+    from vantage.core import stitch_views as SV
+    # the live stitcher's views at their smallest: the defaults (a 3840-wide panorama and five bowl views) write about
+    # 600 MB of remap tables per variant, which filled the test machine's /tmp when several runs were left behind
+    win.store.project.analysis.stitch_views = SV.settings_doc([
+        SV.ViewSpec.from_dict({'kind': 'pano', 'name': 'pano', 'width': SV.PANO_MIN}),
+        SV.ViewSpec.from_dict({'kind': 'bowl', 'name': 'bowl_top', 'width': 320, 'height': 180,
+                               'params': {'preset': 'top'}})])
     d = ExportDialog(win.ctx, win)
     d.out.setText(str(tmp_path))
     d.open_after.setChecked(False)
@@ -236,6 +243,8 @@ def test_export_everything(app, win, tmp_path):
     for n in ('mount-sheet.pdf', 'report.html', 'extrinsics.json', 'vantage_cameras.urdf', 'jetson_cameras.json',
               'mount-points.dxf', 'mount-points.step', 'birds-eye.png', 'viewport.png', 'bev_lut.json', 'F_map.bin'):
         assert n in names, n
+    # the small views above, not the full-size defaults (the rectification maps alone are about 370 MB)
+    assert sum(os.path.getsize(f) for f in files) < 700e6
 
 
 def test_import_wizard_obj(app, win, tmp_path):

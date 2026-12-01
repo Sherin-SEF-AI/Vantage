@@ -129,7 +129,8 @@ def test_export_writes_every_file(sample, exported):
     out, paths, steps = exported
     n = len(_cams(p))
     # 11 single-file formats + N opencv + 2 ros + N views + (json, npz, txt, 2N bin, body mask) remap tables
-    # + 4 reference stitcher sources and their Apache licence + 5 bowl files (obj, mtl, png, npz, json)
+    # + 5 reference stitcher sources (round 20: view_stitch.py) and their Apache licence + 5 bowl files (obj, mtl, png,
+    # npz, json)
     # + 2 blind volume files (json, obj) + N guideline tables and N previews + 2 stitched-objects files (json, png) + 2 perception range files (json, png)
     # + datasets: 3 nuScenes, 3 KITTI, N camera_info, 1 Kalibr
     # + 2 each for the lidar and radar coverage (json, png), the sync plan (json, png) and the recording budget (json, csv)
@@ -148,7 +149,7 @@ def test_export_writes_every_file(sample, exported):
     # schedule (csv) and its tolerance inputs (json), the learned model's and the perception records' notes (no model
     # saved, no record: NOT_WRITTEN.txt each); rig perception, re-drive, foundation models, robust perception and the
     # design agent write nothing (no recording, no drive, no accepted requirement)
-    assert len(paths) == (11 + 2 * n + 2 + (2 * n + 4) + 5 + 5 + 2 + 2 * n + 2 + 2 + 3 + 3 + n + 1 + 2 + 2 + 2
+    assert len(paths) == (11 + 2 * n + 2 + (2 * n + 4) + 6 + 5 + 2 + 2 * n + 2 + 2 + 3 + 3 + n + 1 + 2 + 2 + 2
                           + 3 + 3 + 2 + 3 + 3 + 4 + 2 + 4 + 3 + 3 + 2 + 5 + 4 + 4 + 3 + 0 + 2 + 4 + (4 + n) + 2 + 3 + 6 + 0
                           + 7 + 3 + 1 + 1 + 1 + 1)
     for path in paths:

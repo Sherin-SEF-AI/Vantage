@@ -29,7 +29,7 @@ from .recording_ws import Tile
 
 JOB = 'campaign'
 EMPTY = ('Pick a template (Fault detectability, Weather sweep, Rig A vs B), check the cost, then Run. CARLA must be '
-         'running on the port below (Simulate ▸ CARLA ▸ Start), or choose "Start its own".')
+         'running on the port set above (Simulate ▸ CARLA ▸ Start), or choose "Start its own".')
 BASE_FIELDS = (
     # key, label, unit, decimals, step, tip, default
     ('duration_s', 'Drive', 's', 1, 1.0, 'Seconds recorded per drive', 10.0),
@@ -363,14 +363,14 @@ class CampaignPage(PageBase):
                                                                                'params': {}}))
         g.addWidget(self.scen, 2, 1)
         ll.addLayout(g)
-        ll.addWidget(label('Rig variants', ink2=True))
+        ll.addWidget(label('Rig variants (none ticked: the active one)', ink2=True))
         self.var_list = QListWidget()
         self.var_list.setMaximumHeight(80)
         self.var_list.setToolTip('The variants driven (none ticked: the active one); the first is the reference of '
                                  'a rig comparison')
         self.var_list.itemChanged.connect(lambda _it: self._lists_changed('variants'))
         ll.addWidget(self.var_list)
-        ll.addWidget(label('Weathers', ink2=True))
+        ll.addWidget(label('Weathers (none ticked: the CARLA page\'s)', ink2=True))
         self.wx_list = QListWidget()
         self.wx_list.setMaximumHeight(110)
         self.wx_list.setToolTip('Vantage conditions (mapped to CARLA\'s weather: fog by a measured calibration, light '

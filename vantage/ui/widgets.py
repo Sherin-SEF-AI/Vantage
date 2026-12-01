@@ -47,7 +47,9 @@ class _FitWidth(QObject):
         if w is None:
             return
         bar = sc.style().pixelMetric(sc.style().PixelMetric.PM_ScrollBarExtent)
-        need = w.minimumSizeHint().width() + bar + 2 * sc.frameWidth()
+        # the content's own minimum when it sets one (the scroll area keeps the widget at least that wide; the hint
+        # alone let the area be squeezed narrower, and the content was cut off on the right)
+        need = max(w.minimumSizeHint().width(), w.minimumWidth()) + bar + 2 * sc.frameWidth()
         sc.setMinimumWidth(max(self.base, min(need, self.cap)))
 
 
@@ -765,12 +767,14 @@ class ImageCircleDiagram(QWidget):
         if not self.data:
             return
         sw, sh, cr, mh, wp, hp = self.data
+        span = max(2 * cr, math.hypot(sw, sh)) * 1.08
+        if not math.isfinite(span) or span <= 0:
+            return              # a module still being typed in (no sensor size yet): nothing to draw, no ZeroDivision
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self.detailed:
             p.fillRect(self.rect(), THEME.color('raised'))
         W, H = self.width(), self.height()
-        span = max(2 * cr, math.hypot(sw, sh)) * 1.08
         s = min(W, H) / span
         cx, cy = W / 2, H / 2
         pen = QPen(THEME.color('ink2'), 1, Qt.PenStyle.DashLine)

@@ -73,7 +73,7 @@ class TimingSettings:
     @staticmethod
     def from_dict(d: dict | None) -> 'TimingSettings':
         s = TimingSettings()
-        d = d or {}
+        d = d if isinstance(d, dict) else {}                 # a damaged or hand-edited file: the defaults
         for k, (lo, hi) in LIMITS.items():
             if k in d:
                 try:

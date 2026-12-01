@@ -188,6 +188,17 @@ class RadialLens:
         return (np.nan_to_num(th, nan=99.0) <= lim).reshape(h, w)
 
 
+def _section(doc: dict, key: str) -> dict:
+    """A section of the configuration that must be an object: {} when absent, ValueError naming it when it is a
+    list, a number or text (a hand-edited file), not an AttributeError from deep inside."""
+    v = doc.get(key)
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ValueError(f'{key}: an object of settings, not {type(v).__name__}')
+    return v
+
+
 def load(path_or_doc) -> dict:
     """A configuration with every default filled in, from a path or a dict. Raises ValueError with the reason when
     the file cannot be used (no cameras, a camera without a tag)."""
@@ -205,12 +216,12 @@ def load(path_or_doc) -> dict:
     out['schema'] = SCHEMA
     out['rig'] = str(doc.get('rig') or doc.get('project') or 'rig')
     knock = dict(KNOCK_DEFAULTS)
-    for k, v in (doc.get('knock') or {}).items():
+    for k, v in _section(doc, 'knock').items():
         if k in knock:
             knock[k] = bool(v) if isinstance(knock[k], bool) else type(knock[k])(_num(v, knock[k], 0.0))
     out['knock'] = knock
     al = json.loads(json.dumps(ALERT_DEFAULTS))
-    for k, v in (doc.get('alerts') or {}).items():
+    for k, v in _section(doc, 'alerts').items():
         if isinstance(al.get(k), dict) and isinstance(v, dict):
             for kk, vv in v.items():
                 if kk in al[k]:
@@ -220,8 +231,10 @@ def load(path_or_doc) -> dict:
         elif k in ('raise_s', 'clear_s', 'grace_s'):
             al[k] = _num(v, al[k], 0.0, 3600.0)
     out['alerts'] = al
-    out['health'] = dict(doc.get('health') or {})
+    out['health'] = dict(_section(doc, 'health'))
     cams = []
+    if not isinstance(doc.get('cameras') or [], list):
+        raise ValueError('cameras: a list of cameras, each with a tag')
     for c in doc.get('cameras') or []:
         if not isinstance(c, dict) or not str(c.get('tag', '')).strip():
             raise ValueError('every camera needs a tag')
@@ -238,7 +251,7 @@ def load(path_or_doc) -> dict:
         raise ValueError('camera tags must be unique')
     out['cameras'] = cams
     po = {}
-    for k, v in (doc.get('planned_offsets') or {}).items():
+    for k, v in _section(doc, 'planned_offsets').items():
         try:
             po[str(k)] = (float(v[0]), float(v[1]))
         except (TypeError, ValueError, IndexError):

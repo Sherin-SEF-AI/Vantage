@@ -333,6 +333,10 @@ class OnlineCalibPage(PageBase):
         self.plot_lay = QVBoxLayout(tl)
         self.plot_lay.setContentsMargins(0, 0, 0, 0)
         self.plot_lay.setSpacing(8)
+        # the empty state (no run yet): what will show here, as the as-built page says it
+        self.plots_empty = label('Run the calibration to see each sensor\'s correction over the drive: yaw, pitch and '
+                                 'roll with their σ band, knocks and flex.', muted=True, wrap=True)
+        self.plot_lay.addWidget(self.plots_empty)
         self.plot_lay.addStretch(1)
         sc = QScrollArea()
         sc.setWidgetResizable(True)
@@ -533,6 +537,7 @@ class OnlineCalibPage(PageBase):
             w.hide()
             w.deleteLater()
         self.plots = []
+        self.plots_empty.setVisible(res is None)
         if res is None:
             self.headline.setText('')
             return

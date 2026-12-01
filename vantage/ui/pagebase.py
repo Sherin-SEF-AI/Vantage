@@ -57,9 +57,22 @@ from .store import Section, _frozen, is_study, study
 from .theme import THEME
 from .widgets import Note, StatusLine, button, fit_width, hline, hscroll, label
 
-__all__ = ['PageBase', 'SyncPage', 'Section', 'study', 'scrolling', 'settings_panel']
+__all__ = ['PageBase', 'SyncPage', 'Section', 'study', 'scrolling', 'settings_panel', 'first_line']
 
 SIDE_CAP = 560                  # px: a side panel grows to what its settings need up to this; past it, it scrolls
+PLAIN_ERRORS = ('ValueError: ', 'RuntimeError: ')   # errors whose message is written for the user: shown without the class
+
+
+def first_line(msg) -> str:
+    """A failure as a page shows it: the first line of the error, without the class name of the errors that carry
+    a message written for the user ('Nothing to simulate: …', not 'ValueError: Nothing to simulate: …'; the rule of
+    the CARLA page, sim_ws.first_line). Other errors keep their class (a bare "'F'" says nothing without KeyError).
+    The whole message and traceback stay in `error`, the tooltip and Copy."""
+    first = str(msg).splitlines()[0] if msg and str(msg).strip() else 'unknown error'
+    for k in PLAIN_ERRORS:
+        if first.startswith(k) and len(first) > len(k):
+            return first[len(k):]
+    return first
 RESERVED: tuple = ()            # the base's method names (filled in below): a page attribute must not take one
 
 
@@ -472,8 +485,24 @@ class PageBase(QWidget):
         self.b_export.clicked.connect(self._export_clicked)
         self.b_export.setVisible(self.has_export)
         row.addWidget(self.b_export)
-        fl.addWidget(hscroll(bar))                  # more buttons than the panel is wide: they scroll, never overlap
+        self._foot_scroll = hscroll(bar)            # more buttons than the panel can be wide: they scroll, never overlap
+        fl.addWidget(self._foot_scroll)
+        self._fit_foot_scroll()
         return self.footer
+
+    def _fit_foot_scroll(self):
+        """The side panel is at least as wide as its button row (up to SIDE_CAP, past which the row scrolls): a page
+        with a long footer (Run, Cancel, Apply accepted, Export…: 460 px in a 290 px panel) had its last buttons
+        behind a scroll bar."""
+        sc = getattr(self, '_foot_scroll', None)
+        if sc is None:
+            return
+        need = self._foot_bar.minimumWidth()
+        if self.has_run and self.b_cancel.isHidden():    # room for Cancel too: the panel keeps its width during a run
+            need += self.b_cancel.sizeHint().width() + self._foot_bar.layout().spacing()
+        want = min(need + 2 * sc.frameWidth(), SIDE_CAP)
+        if sc.minimumWidth() != want:
+            sc.setMinimumWidth(want)
 
     def fit_footer(self):
         """The button row's minimum width follows the buttons that show now (hscroll fixes it once, when Cancel is
@@ -484,6 +513,7 @@ class PageBase(QWidget):
         need = lay.minimumSize().width()
         if self._foot_bar.minimumWidth() != need:
             self._foot_bar.setMinimumWidth(need)
+        self._fit_foot_scroll()
 
     def sizeHint(self):
         # a modest hint: the window's layout (the docks beside the page stack) must not follow the widest hidden page
@@ -652,7 +682,7 @@ class PageBase(QWidget):
         self.status.setText(text)
         failed = bool(self.error) and not self.busy
         if failed:
-            self.fail_line.set('critical', self.error.splitlines()[0])
+            self.fail_line.set('critical', first_line(self.error))
             self.fail_line.setToolTip(self.error)
         self.fail_row.setVisible(failed)
         self.b_export.setEnabled(self.result is not None)
@@ -682,7 +712,14 @@ class PageBase(QWidget):
         self.cancel()
 
     def _export_clicked(self, *_):
-        self.export()
+        try:
+            self.export()
+        except Exception as e:                                   # noqa: BLE001 — shown on the page, not lost
+            # a folder that cannot be written (permissions, a full disk): the click did nothing before, the error went
+            # to the terminal only. The page's error line says it (with Copy) and so does the status bar
+            self.error = f'Export failed: {first_line(f"{type(e).__name__}: {e}")}\n{traceback.format_exc()}'
+            self.refresh_status()
+            self.ctx.msg(f'Export failed: {e}', 8000)
 
     def _auto_run(self):
         if self._shut:
@@ -832,7 +869,7 @@ class PageBase(QWidget):
                 on_failed(msg)
             else:
                 page.error = msg or 'unknown error'
-                page.status_text = 'Failed: ' + page.error.splitlines()[0]
+                page.status_text = 'Failed: ' + first_line(page.error)
             page.refresh_status()
         job = self.jobs.start(title, fn, done, failed, kind=kind, owner=self, on_progress=on_progress, lane=lane,
                               bound=bound, quiet=quiet)
@@ -931,12 +968,20 @@ class PageBase(QWidget):
     def _failed(self, gen, msg):
         if gen != self._gen or self._gone():
             return
+        job = self._job
+        if job is not None and job.cancelled:
+            # cancelled from the job list or the status bar, and the study raised on its way out (some stop that way):
+            # a cancelled run, not a red failure line
+            self.busy, self._running_key, self._job = False, None, None
+            self.status_text = 'Cancelled'
+            self.refresh_status()
+            return
         self.busy, self._running_key, self._job = False, None, None
         self.error = msg or 'unknown error'
-        self.status_text = 'Failed: ' + self.error.splitlines()[0]
+        self.status_text = 'Failed: ' + first_line(self.error)
         self.refresh_status()
         if not self._quiet_run:                      # asked for by hand: said in the window's status bar too
-            self.ctx.msg(f'{self.job_title or self.title or "The study"} failed: {self.error.splitlines()[0]}', 8000)
+            self.ctx.msg(f'{self.job_title or self.title or "The study"} failed: {first_line(self.error)}', 8000)
 
     # ================================================================== export
     def export(self, folder=None) -> list:
@@ -978,7 +1023,7 @@ class SyncPage(PageBase):
             res = self.compute(store.project, self.engine_for(store.project), lambda f, text='': None, lambda: False)
         except Exception as e:                                   # noqa: BLE001 — shown, like a failed run
             self.error = f'{type(e).__name__}: {e}\n{traceback.format_exc()}'
-            self.status_text = f'Failed: {type(e).__name__}: {e}'
+            self.status_text = f'Failed: {first_line(self.error)}'
             self.refresh_status()
             return False
         self.last_run_s = time.time() - t0

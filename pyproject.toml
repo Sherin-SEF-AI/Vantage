@@ -69,6 +69,7 @@ vantage = [
     "resources/icons/*.png",
     "runtime/CMakeLists.txt",
     "runtime/*.cpp",
+    "runtime/*.py",
     "runtime/README.md",
     "runtime/LICENSE",
     "resources/firmware/*/*",

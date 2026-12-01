@@ -36,8 +36,9 @@ evaluated without telling them apart (a pickup boxed as a truck still counts).
 
 Speed (measured here, 2026-10-27, 24 CPU threads, cv2.dnn's own CPU backend; the forward pass only): YOLOX-S at
 640 × 640 93 ms with OpenCV 4.13, 40 ms with OpenCV 5.0; at 960 × 960 227 / 102 ms. YOLOX-Tiny at 416 × 416 32 /
-11 ms; YOLOX-M at 640 × 640 184 ms (4.13). The OpenCL target is offered when OpenCV has OpenCL; PyPI's OpenCV has no
-CUDA backend.
+11 ms; YOLOX-M at 640 × 640 184 ms (4.13). The OpenCL target is offered when OpenCV has OpenCL and VANTAGE_OPENCL=1
+is set (Vantage keeps OpenCV's OpenCL off otherwise, so no process holds GPU memory: vantage/__init__.py); PyPI's OpenCV
+has no CUDA backend.
 """
 from __future__ import annotations
 
@@ -160,7 +161,7 @@ class DetectorSettings:
     def from_dict(d) -> 'DetectorSettings':
         s = DetectorSettings()
         d = d if isinstance(d, dict) else {}
-        if d.get('model') in MODELS:
+        if isinstance(d.get('model'), str) and d['model'] in MODELS:      # a list or dict here would not hash
             s.model = d['model']
         if d.get('backend') in BACKENDS:
             s.backend = d['backend']

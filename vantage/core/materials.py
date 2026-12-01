@@ -222,7 +222,7 @@ class MaterialSettings:
     def from_dict(d: dict | None) -> 'MaterialSettings':
         s = MaterialSettings()
         d = d if isinstance(d, dict) else {}
-        if d.get('paint') in FINISHES:
+        if isinstance(d.get('paint'), str) and d['paint'] in FINISHES:     # a list or dict would not hash
             s.paint = d['paint']
         for k, (lo, hi) in LIMITS.items():
             if k in d:
@@ -1146,7 +1146,10 @@ def run(project, engine=None, settings: MaterialSettings | None = None, variant=
     prog(0.75)
     if stop():
         return None
-    wr = W.analyse(p, mesh, fm, W.WiperSettings.from_dict(st.wipers), cams)
+    wst, drive_src = W.settings_for(p, st.wipers)      # no saved drive side: the traffic side's, else assumed
+    wr = W.analyse(p, mesh, fm, wst, cams)
+    if wr is not None:
+        wr.drive_source = drive_src
     prog(1.0)
     res = MaterialsResult(st, fm.parts, dict(fm.regions), radars, cams, wr, [],
                           {'seconds': time.perf_counter() - t0, 'faces': int(mesh.n_tris), 'radars': len(radars),
@@ -1272,6 +1275,7 @@ ISSUE_KINDS = ('radar_blocked', 'radar_loss', 'radar_multipath', 'glass_transmis
 
 
 def _key(project, vg=None):
+    from .wipers import drive_default
     v = project.variant
     m = project.vehicle.mesh
     try:
@@ -1279,6 +1283,7 @@ def _key(project, vg=None):
                            [(p.name, p.material, p.role, getattr(p, 'surface', ''), getattr(p, 'surface_mm', 0.0))
                             for p in (m.parts if m is not None else [])],
                            [r.to_dict() for r in project.rig if r.visible], project.analysis.materials,
+                           drive_default(project)[0],            # the wipers' drive side when none is saved
                            [(s.uid, s.tag, s.kind, s.visible, s.x, s.y, s.z, s.yaw, s.pitch, s.roll, s.model_id,
                              project.sensor_model_for(s).zones) for s in v.sensors if s.kind == 'radar'],
                            [(c.uid, c.tag, c.slot, c.visible, c.x, c.y, c.z, c.yaw, c.pitch, c.roll, c.module_id,

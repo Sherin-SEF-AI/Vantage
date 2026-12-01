@@ -226,7 +226,7 @@ FORMATS: list[ExportFormat] = [
     ExportFormat('bev_stitcher', 'Surround view', 'Reference stitcher', 'C++, PY',
                  lambda p, v: ['bev_lut/stitcher/bev_stitch.cpp', 'bev_lut/stitcher/CMakeLists.txt',
                                'bev_lut/stitcher/bev_stitch.py', 'bev_lut/stitcher/README.md',
-                               'bev_lut/stitcher/LICENSE'], 'text', multi=True),
+                               'bev_lut/stitcher/LICENSE', 'bev_lut/stitcher/view_stitch.py'], 'text', multi=True),
     ExportFormat('viewport_png', 'Images', 'Viewport', 'PNG', lambda p, v: 'viewport.png', 'binary'),
     ExportFormat('bev_png', 'Images', "Bird's-eye", 'PNG', lambda p, v: 'birds-eye.png', 'binary'),
     ExportFormat('camera_views_png', 'Images', 'All camera views', 'PNG ×N',
@@ -722,6 +722,29 @@ def _size_text(n: int) -> str:
     return f'{n / 1024 / 1024:.1f} MB'
 
 
+PREVIEW_CHARS = 60_000          # characters of a file shown in the preview of a format of several files
+_PREVIEW_TEXT = ('.json', '.txt', '.csv', '.yaml', '.yml', '.md', '.py', '.xml', '.urdf', '.launch', '.sh', '.toml')
+
+
+def _files_preview(files: list, base: str) -> tuple[str, str, int]:
+    """The preview of a format that writes several files, not all of them text (a study's JSON, CSV and figures, the
+    brackets' STLs, a research bridge's arrays): every file it writes with the total size, then the first JSON or
+    text file as written (what the others are figures and tables of). The path is that file's; the size is all of
+    them, as the text formats' preview counts it."""
+    total = sum(len(d) for _, d in files)
+    shown = ', '.join(n.rsplit('/', 1)[-1] for n, _ in files[:12]) + \
+        (f' and {len(files) - 12} more' if len(files) > 12 else '')
+    head = f'{len(files)} file{"s" * (len(files) != 1)} · {_size_text(total)}: {shown}'
+    doc = next(((n, d) for n, d in files if n.lower().endswith('.json')), None) or \
+        next(((n, d) for n, d in files if n.lower().endswith(_PREVIEW_TEXT)), None)
+    if doc is None:
+        return f'{base}/{files[0][0]}', head, total
+    text = doc[1].decode('utf-8', 'replace')
+    if len(text) > PREVIEW_CHARS:
+        text = text[:PREVIEW_CHARS] + f'\n… ({len(text) - PREVIEW_CHARS:,} more characters in the file)'
+    return f'{base}/{doc[0]}', f'{head}\n\n{doc[0].rsplit("/", 1)[-1]}:\n{text}', total
+
+
 def preview(fmt_id: str, project: Project, result, opts: ExportOptions) -> tuple[str, str, int]:
     """(relative path of the first file, exact text or a short description, size in bytes)."""
     fmt = format_by_id(fmt_id)
@@ -914,6 +937,13 @@ def preview(fmt_id: str, project: Project, result, opts: ExportOptions) -> tuple
         return (f'{base}/bev_lut/bev_lut.json',
                 f'{len(files)} files · {lut.nx} × {lut.ny} px at {lut.res * 1000:.0f} mm/px · {len(lut.uids)} cameras · '
                 f'{_size_text(total)}\n\n' + files[0][1].decode('utf-8'), total)
+    if fmt_id not in ('mount_sheet_pdf', 'report_pdf'):
+        # every other format of several files (studies, brackets, research bridges): what is written, not the
+        # PDF report's description below
+        files = _render(fmt_id, ctx)
+        if not files:
+            return first, 'Nothing to export in this variant.', 0
+        return _files_preview(files, base)
     data = _render(fmt_id, ctx)[0][1]
     pages = ctx.meta.get(fmt_id, {}).get('pages', 1)
     issues, _ = ctx.issues()

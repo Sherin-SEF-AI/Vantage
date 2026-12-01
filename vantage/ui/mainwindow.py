@@ -31,6 +31,7 @@ from .viewarea import ViewArea
 from .outliner import Outliner, LibraryPanel
 from .inspector import Inspector
 from .bottom.panels import CameraDock, BottomPanel
+from .dialogs.base import run_modal
 
 
 class JobSignals(QObject):
@@ -469,7 +470,7 @@ class MainWindow(QMainWindow):
             else:
                 a.triggered.connect(self.custom_frame)
         for k, t in (('dark', 'Dark'), ('light', 'Light'), ('system', 'System')):
-            A(f'theme_{k}', t, None, None, None, True, 'View ▸ Theme', checked=k == THEME.name)
+            A(f'theme_{k}', t, None, None, None, True, 'View ▸ Theme', checked=k == self._theme_choice())
         g7 = QActionGroup(self)
         for k in ('dark', 'light', 'system'):
             a = self.actions_by_id[f'theme_{k}']
@@ -1358,6 +1359,10 @@ class MainWindow(QMainWindow):
             self.set_page('optimiser')
             return
         if e.key() == Qt.Key.Key_Escape and self.page_name() != 'viewports':
+            fw = QApplication.focusWidget()
+            if fw is not None and self.isAncestorOf(fw) and _text_field(fw):
+                fw.clearFocus()             # Esc in a page's field leaves the field (it left the page, mid-typing)
+                return
             self.set_page('viewports')
             return
         if e.key() == Qt.Key.Key_0 and e.modifiers() & Qt.KeyboardModifier.KeypadModifier:
@@ -1396,6 +1401,10 @@ class MainWindow(QMainWindow):
             return
         self._torn_down = True
         del self._last_rites[:]                     # all of it is done here
+        import sys
+        hook = getattr(self, '_excepthook', None)
+        if hook is not None and sys.excepthook is hook:
+            sys.excepthook = hook.previous          # the error hook goes with the window it reports to
         steps = [self._window_parts_shutdown,
                  self.jobman.shutdown,
                  self.ctx.automation.shutdown,      # never leave the user's command running
@@ -1710,7 +1719,8 @@ class MainWindow(QMainWindow):
         cb.clear()
         p = self.store.project
         for v in p.variants:
-            cb.addItem(f'Variant  {v.name}', v.uid)
+            # "Variant  Variant 1" on every new project: the word once
+            cb.addItem(v.name if v.name.lower().startswith('variant') else f'Variant  {v.name}', v.uid)
         cb.setCurrentIndex(max(0, cb.findData(p.active_uid)))
         cb.blockSignals(False)
 
@@ -1728,7 +1738,16 @@ class MainWindow(QMainWindow):
         self.store.select_cams([cams[0].uid] if cams else [])
         self._fill_variant_combo()
 
+    def _theme_choice(self) -> str:
+        """The theme the user chose: 'system' stays 'system' (THEME.name is then the dark or light it resolved to, so
+        View ▸ Theme ticked Dark or Light instead of System)."""
+        k = str(self.ctx.settings.value('ui/theme', THEME.name) or THEME.name)
+        return k if k in ('dark', 'light', 'system') else THEME.name
+
     def _retheme(self):
+        a = self.actions_by_id.get(f'theme_{self._theme_choice()}')
+        if a is not None and not a.isChecked():         # a theme set in Preferences: View ▸ Theme follows
+            a.setChecked(True)
         for key, act in self.actions_by_id.items():
             d = act.data() or {}
             if d.get('icon'):
@@ -1743,6 +1762,17 @@ class MainWindow(QMainWindow):
             self.tour.card.restyle()
         self._update_state()
         self.update()
+
+    def report_unhandled(self, etype, value, text):
+        """An error that escaped a slot (install_excepthook): said in the status bar and the Log tab, without a
+        dialog; the window goes on. The whole traceback is in last_unhandled (and the log)."""
+        if self._torn_down or sip.isdeleted(self):
+            return
+        from .pagebase import first_line
+        line = first_line(f'{getattr(etype, "__name__", "Error")}: {value}')
+        self.last_unhandled = text
+        self.store.project.add_log('error', f'Unexpected error: {line}')
+        self.msg(f'Unexpected error: {line} · the window carries on (Window ▸ Log)', 12000)
 
     def msg(self, text, ms=3000):
         self.msg_label.setText(text)
@@ -2209,13 +2239,13 @@ class MainWindow(QMainWindow):
         from ..core.project import Target
         p = self.store.project
         st = p.target_settings
-        n = len(p.targets) + 1
+        name = ops.free_target_name(p)
         x, y = (at[0], at[1]) if at is not None else (p.vehicle.measured().get('front_x', 3) + 1.0, 0.0)
 
         def fn(pj):
-            pj.targets.append(Target(name=f'T{n}', x=round(float(x), 3), y=round(float(y), 3), pattern=kind, rows=st.rows,
+            pj.targets.append(Target(name=name, x=round(float(x), 3), y=round(float(y), 3), pattern=kind, rows=st.rows,
                                      cols=st.cols, square_mm=st.square_mm))
-        self.store.edit('targets', fn, f'Added target T{n}')
+        self.store.edit('targets', fn, f'Added target {name}')
         self.ctx.set_overlay('targets', True)
 
     def add_pole(self, at=None):
@@ -2376,13 +2406,13 @@ class MainWindow(QMainWindow):
     def new_project(self):
         if not self._maybe_save():
             return
-        self.store.set_project(samples.blank_project())
+        self.store.set_project(new_project_prefs(samples.blank_project(), self.ctx.settings))
         self.msg('New project. Import a vehicle model (Ctrl+I) or start from a template.', 6000)
 
     def new_from_template(self, key):
         if not self._maybe_save():
             return
-        self.store.set_project(samples.template_project(key))
+        self.store.set_project(new_project_prefs(samples.template_project(key), self.ctx.settings))
 
     def open_project(self, path=None):
         if not self._maybe_save():          # every route here (dialog, recent menu, start window, drop) replaces the project
@@ -2433,10 +2463,15 @@ class MainWindow(QMainWindow):
         if why:
             QMessageBox.warning(self, 'Cannot use that folder', why)
             return False
+        was = (p.path, p.name)
         p.path = path
         p.name = PD.name_from_path(path)
         self.ctx.settings.setValue('dir/projects', os.path.dirname(path))
-        return self.save()
+        if self.save():
+            return True
+        p.path, p.name = was                    # the folder was not written: the project stays on its file
+        self.set_project_meta()
+        return False
 
     def open_neural_replay(self):
         """Simulate ▸ Neural replay…: the Log replay page on its Neural replay tab."""
@@ -2539,10 +2574,15 @@ class MainWindow(QMainWindow):
             path = PD.default_dir_for(path[:-len('.vantage')] if path.endswith('.vantage') else path)
         elif not path.endswith('.vantage'):
             path += '.vantage'
+        was = (p.path, p.name)
         p.path = path
         p.name = PD.name_from_path(path)
         self.ctx.settings.setValue('dir/projects', os.path.dirname(path))
-        return self.save()
+        if self.save():
+            return True
+        p.path, p.name = was                    # nothing was written there: Save keeps going to the file it had
+        self.set_project_meta()
+        return False
 
     def import_layout(self):
         path, _ = QFileDialog.getOpenFileName(self, 'Import layout', os.path.expanduser('~'), 'Layouts (*.csv *.json)')
@@ -2566,7 +2606,7 @@ class MainWindow(QMainWindow):
 
     def project_settings(self):
         from .dialogs.misc import ProjectSettingsDialog
-        ProjectSettingsDialog(self.ctx, self).exec()
+        run_modal(ProjectSettingsDialog(self.ctx, self))
 
     def toggle_assistant(self):
         d = self.docks['assistant']
@@ -2603,12 +2643,12 @@ class MainWindow(QMainWindow):
 
     def preferences(self):
         from .dialogs.misc import PreferencesDialog
-        PreferencesDialog(self.ctx, self).exec()
+        run_modal(PreferencesDialog(self.ctx, self))
 
     def show_start(self):
         from .dialogs.start import StartWindow
         w = StartWindow(self.ctx.settings, parent=self)
-        if w.exec() and w.choice:
+        if run_modal(w) and w.choice:
             kind, val = w.choice
             if kind == 'open':
                 self.open_project(val)
@@ -2617,14 +2657,16 @@ class MainWindow(QMainWindow):
             elif kind == 'new':
                 self.new_project()
             elif kind == 'model':
+                gen = self.store.generation
                 self.new_project()
-                self.import_vehicle(path=val)
+                if self.store.generation != gen:        # Cancel at "Save changes first?" keeps the project as it was
+                    self.import_vehicle(path=val)
 
     # ------------------------------------------------------------------ vehicle / modules / dialogs
     def import_vehicle(self, path=None, step=0, reuse=False, paint=None, library=None):
         from .dialogs.import_wizard import ImportWizard
         wiz = ImportWizard(self.ctx, self, path=path, step=step, reuse=reuse, paint=paint, library=library)
-        wiz.exec()
+        run_modal(wiz)                              # (a loaded mesh is large: the wizard goes with it)
 
     def download_vehicle_model(self, key, ask=True, done=None):
         """Download a library vehicle's 3D model from its publisher (after the user agrees to its licence and the
@@ -2666,14 +2708,14 @@ class MainWindow(QMainWindow):
 
     def spec_check(self):
         from .dialogs.misc import SpecDialog
-        SpecDialog(self.ctx, self).exec()
+        run_modal(SpecDialog(self.ctx, self))
 
     def edit_module(self, mid, lid):
         if not mid or not lid:
             self.msg('Select a camera or a library lens first.')
             return
         from .dialogs.module_editor import ModuleEditor
-        ModuleEditor(self.ctx, mid, lid, self).exec()
+        run_modal(ModuleEditor(self.ctx, mid, lid, self))
 
     # ------------------------------------------------------------------ renders
     def _render_target(self):
@@ -2826,7 +2868,7 @@ class MainWindow(QMainWindow):
         mid = next(iter(p.modules))
         lid = next(iter(p.lenses))
         dlg = ModuleEditor(self.ctx, mid, lid, self, start_import=True)
-        dlg.exec()
+        run_modal(dlg)
 
     def delete_lens(self, lid):
         p = self.store.project
@@ -2838,11 +2880,11 @@ class MainWindow(QMainWindow):
 
     def edit_route(self, uid):
         from .dialogs.misc import RouteDialog
-        RouteDialog(self.ctx, uid, self).exec()
+        run_modal(RouteDialog(self.ctx, uid, self))
 
     def custom_frame(self):
         from .dialogs.misc import CustomFrameDialog
-        CustomFrameDialog(self.ctx, self).exec()
+        run_modal(CustomFrameDialog(self.ctx, self))
 
     def new_hardware(self, kind=None, spec=None):
         """Vehicle ▸ New custom hardware… (Camera ▸ New custom camera module…): the spec-sheet dialog."""
@@ -2851,7 +2893,7 @@ class MainWindow(QMainWindow):
 
     def compare_rigs(self):
         from .dialogs.rig_gap_dialog import RigGapDialog
-        RigGapDialog(self.ctx, self).exec()
+        run_modal(RigGapDialog(self.ctx, self))
 
     def stream_foxglove(self, path=None):
         """Export ▸ Stream to Rerun / Foxglove ▸ Save the scene for Foxglove (MCAP)."""
@@ -2890,7 +2932,7 @@ class MainWindow(QMainWindow):
 
     def export_dialog(self, preselect=None):
         from .dialogs.export_dialog import ExportDialog
-        ExportDialog(self.ctx, self, preselect=preselect).exec()
+        run_modal(ExportDialog(self.ctx, self, preselect=preselect))
 
     def open_carla_live(self):
         """Simulate ▸ CARLA live rig: the CARLA page, its live panel in view."""
@@ -2923,19 +2965,19 @@ class MainWindow(QMainWindow):
 
     def command_palette(self, prefix=''):
         from .dialogs.palette import CommandPalette
-        CommandPalette(self.ctx, self, prefix).exec()
+        run_modal(CommandPalette(self.ctx, self, prefix))
 
     def shortcuts(self):
         from .dialogs.misc import ShortcutsDialog
-        ShortcutsDialog(self, self).exec()
+        run_modal(ShortcutsDialog(self, self))
 
     def help_topic(self, topic):
         from .dialogs.misc import HelpDialog
-        HelpDialog(topic, self).exec()
+        run_modal(HelpDialog(topic, self))
 
     def about(self):
         from .dialogs.misc import AboutDialog
-        AboutDialog(self).exec()
+        run_modal(AboutDialog(self))
 
     def validate_models(self, folder=None, open_report=True, quick=False, models=()):
         """Help ▸ Validate the models: the validation suite (vantage.validation) in the background on a copy of the
@@ -3190,6 +3232,55 @@ class MainWindow(QMainWindow):
 
     def cancel_jobs(self):
         self.jobman.cancel_all()
+
+
+def install_excepthook(window):
+    """The window keeps running after an error nobody caught (a slot or an event handler that raised): the whole
+    traceback goes to the log (stderr), a line to the project's Log tab and the status bar, and nothing is asked.
+    KeyboardInterrupt and SystemExit keep the behaviour they had (the hook that was there before). Returns the hook;
+    the window puts the previous one back when it closes."""
+    import sys
+    import threading
+    import weakref
+    prev = sys.excepthook
+    ref = weakref.ref(window)
+
+    def hook(etype, value, tb):
+        if etype is not None and issubclass(etype, (KeyboardInterrupt, SystemExit)):
+            return prev(etype, value, tb)
+        text = ''.join(traceback.format_exception(etype, value, tb))
+        logging.getLogger('vantage').error('Unexpected error (the window keeps running):\n%s', text.rstrip())
+        w = ref()
+        if w is not None and threading.current_thread() is threading.main_thread():
+            try:
+                w.report_unhandled(etype, value, text)
+            except Exception:                       # noqa: BLE001 — the hook itself must never raise
+                pass
+        return None
+    hook.previous = prev
+    sys.excepthook = hook
+    window._excepthook = hook
+    return hook
+
+
+def _text_field(w) -> bool:
+    """A widget the user types into: Esc there means "leave the field", not "leave the page"."""
+    from PyQt6.QtWidgets import QAbstractSpinBox, QPlainTextEdit, QTextEdit
+    if isinstance(w, (QLineEdit, QAbstractSpinBox)):
+        return True
+    if isinstance(w, (QTextEdit, QPlainTextEdit)):
+        return not w.isReadOnly()
+    return isinstance(w, QComboBox) and w.isEditable()
+
+
+def new_project_prefs(project, settings):
+    """A new project (blank, or from a template) with what Preferences says new projects get: the default units
+    (Preferences ▸ Default units, saved as units/default, was never applied). A project opened from a file keeps its
+    own."""
+    u = str(settings.value('units/default', 'm') or 'm') if settings is not None else 'm'
+    if u in ('m', 'mm'):
+        project.units = u
+    return project
 
 
 def _teardown_of(steps):

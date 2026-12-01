@@ -209,8 +209,8 @@ class FramingPage(SyncPage):
         cw.setObjectName('panel')
         cl = QVBoxLayout(cw)
         cl.setContentsMargins(8, 6, 8, 8)
-        self.view = FrameView(lambda: self._layers, 'Nothing on the roof to frame: fit a roof rack or a mast '
-                                                    '(Rig) or place a sensor above the roof.')
+        self.view = FrameView(lambda: self._layers, 'Nothing on the roof needs a frame: fit a roof rack or a mast '
+                                                    '(Rig), or raise a sensor above the roof.')
         self.view.setMinimumSize(max(self.view.minimumWidth(), 320), max(self.view.minimumHeight(), 240))
         cl.addWidget(self.view, 1)
         self.totals = label('', ink2=True, wrap=True)
@@ -247,9 +247,7 @@ class FramingPage(SyncPage):
         ll = QVBoxLayout(w)
         ll.setContentsMargins(8, 2, 8, 8)
         ll.setSpacing(4)
-        ll.addWidget(label('Profiles', bold=True))
-        ll.addSpacing(6)
-        ll.addWidget(label('Profiles', bold=True))
+        ll.addWidget(label('Profiles', bold=True))          # (it was there twice, one under the other)
         self.combos = {}
         g = QGridLayout()
         for i, (key, text, tip) in enumerate((('main_profile', 'Members', 'Crossbars, rails, cross members, arms'),

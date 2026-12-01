@@ -28,8 +28,9 @@ What the phone can do: read the cameras, their current calibrations, the sources
 source (the project's stream, a synthetic board or pan, or a video / folder in --sources DIR) and method; change
 the automatic calibration's settings (clamped as the desktop page clamps them); start, stop collecting and cancel;
 apply accepted results to the project (one undo step, saved at once, the file backed up the first time) and undo
-that; download the results (JSON, OpenCV / ROS camera_info YAML, a Kalibr camchain) as a zip. Nothing commands the
-cameras or any other hardware: the server only reads frames.
+that; download the results (JSON, OpenCV / ROS camera_info YAML, a Kalibr camchain) as a zip; watch the live streams
+stitched into the 360 panorama, a bowl view or the bird's-eye view to check the seams. Nothing commands the cameras or
+any other hardware: the server only reads frames.
 
 Endpoints (JSON unless said):
     GET  /                       the page; /app.js, /app.css, /sw.js, /manifest.webmanifest, /icons/…, /fonts/…
@@ -38,6 +39,9 @@ Endpoints (JSON unless said):
     GET  /api/events             the state as server-sent events, whenever it changes
     GET  /api/stream/TAG         the camera's live view, multipart JPEG (MJPEG) with the board corners found
     GET  /api/frame/TAG.jpg      one JPEG of it
+    GET  /api/stitch/VIEW.mjpg   the live streams stitched into a view (pano, bowl_top, bowl_front_left …, bev; see
+                                 coach/stitched.py), multipart JPEG at 5 frames a second at most; 409 while a
+                                 calibration runs; /api/stitch/VIEW.jpg: one JPEG of it
     GET  /api/board.png?w=&h=&diagonal_in=|pitch_mm=&measured_mm=&square_px=&tag=   a ChArUco board for a screen
                                  of w × h px; /api/board.json: what it means (the board for the settings, the ruler)
     GET  /api/results.zip        the results' files
@@ -60,7 +64,9 @@ import io
 import json
 import mimetypes
 import os
+import re
 import secrets
+import select
 import shutil
 import socket
 import ssl
@@ -83,7 +89,23 @@ PREVIEW_SIDE = 960                                    # the live view's long sid
 PREVIEW_IDLE_S = 12.0                                 # a preview with nobody watching stops after this
 VIDEO_EXTS = ('.mp4', '.mkv', '.avi', '.mov', '.webm')
 MAX_BODY = 64 * 1024
+MAX_BOARD_PX = 8192                                   # a board for a screen up to this many px a side
 SLOT_COLOURS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767']
+
+
+def _masked(text: str) -> str:
+    """Text for the phone with any password in a stream URL replaced by *** (core.credentials.mask)."""
+    from ..core.credentials import mask
+    return mask(str(text))
+
+
+def download_name(name: str) -> str:
+    """A Content-Disposition value for the results zip of a project called name: an ASCII filename (quotes, slashes
+    and control characters dropped, so a name cannot break the header) and the full name as RFC 5987 UTF-8."""
+    full = re.sub(r'[\x00-\x1f\x7f"\\/]', '', str(name or '')).strip() or 'project'
+    full = full[:120] + '-calibration.zip'
+    ascii_ = re.sub(r'[^\x20-\x7e]', '_', full)
+    return f'attachment; filename="{ascii_}"; filename*=UTF-8\'\'{quote(full, safe="")}'
 
 
 def _version() -> str:
@@ -129,8 +151,11 @@ class Coach:
         self.preview_tag = ''
         self._preview_stop = threading.Event()
         self._preview_seen = 0.0
-        self._watcher = threading.Thread(target=self._watch, daemon=True)
+        self._closed = threading.Event()
+        self._watcher = threading.Thread(target=self._watch, daemon=True, name='coach-watch')
         self._watcher.start()
+        from .stitched import Producer
+        self.stitch = Producer(self, idle_s=PREVIEW_IDLE_S)  # the stitched view of the live streams
 
     # ------------------------------------------------------------ helpers
     @property
@@ -227,7 +252,7 @@ class Coach:
                 'settings': self.st.to_dict(), 'limits': {k: list(v) for k, v in AC.AutoSettings.LIMITS.items()},
                 'run': run, 'summary': AC.summary(self.result) if self.result is not None else None,
                 'applied': list(self.applied), 'undo': undo, 'message': self.message,
-                'preview': self.preview_tag, 'pace': self.pace,
+                'preview': self.preview_tag, 'pace': self.pace, 'stitch': self.stitch.state(p),
             })
 
     # ------------------------------------------------------------ plans and settings
@@ -268,6 +293,7 @@ class Coach:
 
     def start(self, tags=None):
         AC = self.AC
+        self.stitch.stop(wait=True)               # (outside the lock: it takes it) the run reads the same cameras
         with self.lock:
             if self.busy():
                 raise RuntimeError('a run is going on already')
@@ -302,7 +328,7 @@ class Coach:
                     self.message = 'cancelled: nothing solved'
         except Exception as e:                               # noqa: BLE001 — the run's failure is shown, not raised
             with self.lock:
-                self.run_error = f'{type(e).__name__}: {str(e)[:300]}'
+                self.run_error = _masked(f'{type(e).__name__}: {e}')[:300]
         finally:
             with self.lock:
                 self.session = s if self.result is None else None
@@ -411,9 +437,14 @@ class Coach:
         ok, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 78])
         if not ok:
             return
+        self.publish(tag, jpg.tobytes(), w, h)
+
+    def publish(self, key, jpeg: bytes, w: int, h: int):
+        """Make a JPEG the newest view under key (a camera's tag): the views (/api/stream/KEY, /api/frame/KEY.jpg)
+        waiting on it send it at once. w, h: the size of the image it was made from."""
         with self.frame_cv:
-            prev = self.frames.get(tag)
-            self.frames[tag] = {'jpeg': jpg.tobytes(), 'seq': (prev['seq'] + 1) if prev else 1, 'w': w, 'h': h,
+            prev = self.frames.get(key)
+            self.frames[key] = {'jpeg': jpeg, 'seq': (prev['seq'] + 1) if prev else 1, 'w': w, 'h': h,
                                 't': time.time()}
             self.frame_cv.notify_all()
 
@@ -429,6 +460,7 @@ class Coach:
     def preview(self, tag):
         """Show the camera's source before a run (aiming it): read frames until nobody watches or a run starts."""
         AC = self.AC
+        self.stitch.stop(wait=True)               # the newest wish wins: the preview reads one of the same cameras
         with self.lock:
             if self.busy():
                 raise RuntimeError('a run is going on: its views are live already')
@@ -463,13 +495,15 @@ class Coach:
                     if f is None:
                         src.close()
                         if src.kind != 'synthetic':
+                            if src.error and not stop.is_set():          # the view ended for a reason: say it
+                                self.bump(_masked(f'{tag} preview: {src.error}')[:240])
                             break
                         src = AC.Source(spec, st, module, lens, p, c, None, seed=c.slot)   # loop the try-out
                         continue
                     self.put_frame(tag, f[0])
                     stop.wait(max(0.0, period - (time.monotonic() - t0)))
             except Exception as e:                           # noqa: BLE001 — shown on the page
-                self.bump(f'{tag} preview: {type(e).__name__}: {str(e)[:200]}')
+                self.bump(_masked(f'{tag} preview: {type(e).__name__}: {e}')[:240])
             finally:
                 if src is not None:
                     src.close()
@@ -484,6 +518,25 @@ class Coach:
         if tag == self.preview_tag:
             self._preview_seen = time.monotonic()
 
+    def stitch_start(self, view):
+        """Show the live streams stitched into `view` (coach/stitched.py VIEW_IDS; KeyError for another). A camera's
+        preview stops for it (the newest wish wins); during a calibration run it is refused (RuntimeError: both
+        would read the same cameras), as it is with fewer than two cameras that have a live stream."""
+        from .stitched import VIEW_IDS, live_tags
+        if view not in VIEW_IDS:
+            raise KeyError(f'no stitched view {view!r}')
+        with self.lock:
+            if self.busy():
+                raise RuntimeError('a calibration is running: the stitched view waits until it ends (both would read '
+                                   'the same cameras)')
+            if len(live_tags(self.project)) < 2:
+                raise RuntimeError('a stitched view needs at least two cameras with a live stream (set them in the '
+                                   'app: Calibrate ▸ Live rig)')
+            if self.preview_tag:
+                self._stop_preview()
+        self.stitch.start(view)
+        self.bump()
+
     def _stop_preview(self):
         self._preview_stop.set()
         self.preview_tag = ''
@@ -491,12 +544,20 @@ class Coach:
     def _watch(self):
         """A heartbeat for the state's figures that change without an event (a run thread ending by itself)."""
         alive = False
-        while True:
-            time.sleep(0.5)
+        while not self._closed.wait(0.5):
             now = self.busy()
             if now != alive:
                 alive = now
                 self.bump()
+
+    def close(self):
+        """Cancel any run and stop the preview, the stitched view and the heartbeat thread (the server is going
+        away)."""
+        self.cancel()
+        with self.lock:
+            self._stop_preview()
+        self.stitch.stop()
+        self._closed.set()
 
 
 # =========================================================================== HTTP
@@ -529,7 +590,8 @@ class CoachHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         if not self.server.quiet:
-            sys.stderr.write('coach: ' + (fmt % args) + '\n')
+            # the pairing link carries the token: it never goes into the log (a journal others may read)
+            sys.stderr.write('coach: ' + re.sub(r'([?&]t=)[^&\s"]*', r'\1***', fmt % args) + '\n')
 
     # ------------------------------------------------------------ answers
     def _send(self, status, body: bytes, ctype='application/json', headers=None):
@@ -593,12 +655,18 @@ class CoachHandler(BaseHTTPRequestHandler):
             return self._error(401, 'not paired: scan the QR code the server printed')
         c = self.server.coach
         try:
+            if self.command == 'HEAD' and (path == '/api/events' or path.startswith('/api/stream/') or
+                                           (path.startswith('/api/stitch/') and path.endswith('.mjpg'))):
+                return self._send(200, b'', 'text/event-stream' if path == '/api/events' else  # a stream's headers
+                                  'multipart/x-mixed-replace; boundary=vframe', {'Cache-Control': 'no-store'})
             if path == '/api/state':
                 return self._json(200, c.state())
             if path == '/api/events':
                 return self._events()
             if path.startswith('/api/stream/'):
                 return self._mjpeg(unquote(path[len('/api/stream/'):]))
+            if path.startswith('/api/stitch/') and path.endswith(('.mjpg', '.jpg')):
+                return self._stitched(path)
             if path.startswith('/api/frame/') and path.endswith('.jpg'):
                 f = c.frame(unquote(path[len('/api/frame/'):-4]))
                 if f is None:
@@ -608,27 +676,38 @@ class CoachHandler(BaseHTTPRequestHandler):
                 return self._board(q, path.endswith('.json'))
             if path == '/api/results.zip':
                 data = c.results_zip()
-                name = (c.project.name or 'project').replace('"', '') + '-calibration.zip'
-                return self._send(200, data, 'application/zip', {'Content-Disposition':
-                                                                  f'attachment; filename="{name}"'})
+                return self._send(200, data, 'application/zip',
+                                  {'Content-Disposition': download_name(c.project.name)})
             if path == '/api/health':
                 return self._json(200, {'service': SCHEMA, 'version': _version()})
         except ValueError as e:
-            return self._error(400, str(e))
+            return self._error(400, _masked(e))
+        except Exception as e:                               # noqa: BLE001 — an answer, not a dropped connection
+            self.log_error('%s', f'{type(e).__name__}: {e}')
+            return self._error(500, _masked(f'{type(e).__name__}: {e}')[:240])
         return self._error(404, 'no such thing')
 
     def do_POST(self):
         path = urlparse(self.path).path
+        # an answer given before the body is read closes the connection: the unread body would otherwise be taken
+        # for the next request on it (and answered as a second, bad one)
         if not path.startswith('/api/'):
+            self.close_connection = True
             return self._error(404, 'no such thing')
         if not self._authed():
+            self.close_connection = True
             return self._error(401, 'not paired: scan the QR code the server printed')
         # a page of another site cannot post here with the cookie (SameSite=Strict); a JSON body is required too
         if self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
+            self.close_connection = True
             return self._error(415, 'send JSON')
         c = self.server.coach
         try:
-            d = self._body()
+            try:
+                d = self._body()
+            except ValueError:
+                self.close_connection = True                 # a body too large is left unread
+                raise
             tags = d.get('tags')
             if tags is not None and not (isinstance(tags, list) and all(isinstance(t, str) for t in tags)):
                 raise ValueError('tags: a list of camera tags')
@@ -655,9 +734,12 @@ class CoachHandler(BaseHTTPRequestHandler):
         except KeyError as e:
             return self._error(404, str(e.args[0]) if e.args else 'no such camera')
         except (ValueError, json.JSONDecodeError) as e:
-            return self._error(400, str(e))
+            return self._error(400, _masked(e))
         except RuntimeError as e:                            # busy, or the file changed / is open in a window
-            return self._error(409, str(e))
+            return self._error(409, _masked(e))
+        except Exception as e:                               # noqa: BLE001 — an answer, not a dropped connection
+            self.log_error('%s', f'{type(e).__name__}: {e}')
+            return self._error(500, _masked(f'{type(e).__name__}: {e}')[:240])
         return self._json(200, {'ok': True, 'state': c.state()})
 
     # ------------------------------------------------------------ pages
@@ -722,10 +804,34 @@ class CoachHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError, ssl.SSLError):
             return
 
-    def _mjpeg(self, tag):
+    def _stitched(self, path):
+        """/api/stitch/VIEW.mjpg (the stream) or .jpg (one frame): 404 for a view not offered, 409 while it cannot
+        run (a calibration, fewer than two live streams)."""
+        from .stitched import KEY
         c = self.server.coach
-        if c.camera(tag) is None:
+        name, _, ext = path[len('/api/stitch/'):].rpartition('.')
+        view = unquote(name)
+        try:
+            c.stitch_start(view)
+        except KeyError:
+            return self._error(404, f'no stitched view {view!r}')
+        except RuntimeError as e:
+            return self._error(409, _masked(e))
+        if ext == 'mjpg':
+            return self._mjpeg(view, stitched=True)
+        f = c.frame(KEY + view)
+        if f is None or not c.stitch.frames:                # none yet, or one of an earlier run: wait for a new one
+            f = c.wait_frame(KEY + view, f['seq'] if f else 0, timeout=20.0)
+        if f is None:
+            return self._error(404, 'no view yet')
+        return self._send(200, f['jpeg'], 'image/jpeg', {'Cache-Control': 'no-store'})
+
+    def _mjpeg(self, tag, stitched=False):
+        c = self.server.coach
+        if not stitched and c.camera(tag) is None:
             return self._error(404, f'no visible camera {tag!r}')
+        from .stitched import KEY
+        key = KEY + tag if stitched else tag
         self.send_response(200)
         self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=vframe')
         self.send_header('Cache-Control', 'no-store')
@@ -735,9 +841,17 @@ class CoachHandler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(b'--vframe\r\n')
             while True:
-                c.watching(tag)
-                f = c.wait_frame(tag, seq, timeout=0.4 if again else 4.0)
+                if stitched:
+                    c.stitch.watching()
+                else:
+                    c.watching(tag)
+                f = c.wait_frame(key, seq, timeout=0.4 if again else 4.0)
                 if f is None:
+                    # nothing to send yet, so a phone that went away is not noticed by a failed write: a client of
+                    # this stream sends nothing after its request, so a readable socket means it closed (or broke
+                    # the protocol). Either way the view ends; a page still there opens it again.
+                    if self._client_gone():
+                        return
                     continue
                 if f['seq'] == seq:
                     # nothing new. A browser shows a part only once the next one starts, so the last frame is sent
@@ -755,6 +869,12 @@ class CoachHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError, ssl.SSLError):
             return
 
+    def _client_gone(self) -> bool:
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0])
+        except (OSError, ValueError):
+            return True
+
     def _board(self, q, as_json=False):
         """A ChArUco board for the phone's or tablet's own screen, every square a whole number of its pixels (PNG),
         or what it means (JSON: the board text for the settings, the ruler check, the distances, the warnings)."""
@@ -768,8 +888,10 @@ class CoachHandler(BaseHTTPRequestHandler):
             except ValueError:
                 raise ValueError(f'{k}: a number') from None
             return v if np.isfinite(v) else d
-        screen = SB.Screen(int(num('w')), int(num('h')), diagonal_in=num('diagonal_in'), pitch_mm=num('pitch_mm'),
-                           name='coach')
+        w, h = int(num('w')), int(num('h'))
+        if not (0 < w <= MAX_BOARD_PX and 0 < h <= MAX_BOARD_PX):
+            raise ValueError(f'w, h: the screen\'s size in pixels, 16 to {MAX_BOARD_PX} a side')
+        screen = SB.Screen(w, h, diagonal_in=num('diagonal_in'), pitch_mm=num('pitch_mm'), name='coach')
         cam = c.camera(q.get('tag', '')) if q.get('tag') else None
         module = lens = None
         if cam is not None:
@@ -1019,7 +1141,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        coach.cancel()
+        coach.close()
         srv.server_close()
         stop_child(child)
     return 0

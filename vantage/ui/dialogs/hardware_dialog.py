@@ -6,6 +6,7 @@ as one undo step (a rig item is selected for its role, so the studies use it at 
 from __future__ import annotations
 
 import json
+import os
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QScrollArea,
@@ -14,6 +15,9 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QHB
 from ...core import hardware as HW
 from ..widgets import button, label
 from .base import VDialog
+
+
+SHEET_MAX_BYTES = 2_000_000          # a spec sheet is a few kB: a larger file is not one
 
 
 def _fmt(v):
@@ -174,7 +178,9 @@ class HardwareDialog(VDialog):
                 continue
             t = ed.text().strip()
             if not t:
-                out[key] = None
+                # a required figure left empty takes the default its grey text shows: "Horizontal field * 360" was
+                # listed as missing (so were a compute unit's ports and link rates, a converter's output)
+                out[key] = f.default if f.required and f.default is not None else None
             elif f.type in ('float', 'int'):
                 try:
                     x = float(t.replace(',', ''))
@@ -215,9 +221,18 @@ class HardwareDialog(VDialog):
             path, _ = QFileDialog.getOpenFileName(self, 'Load spec sheet', '', 'JSON (*.json)')
         if not path:
             return
-        with open(path, encoding='utf-8') as fh:
-            data = json.load(fh)
-        kind, spec = HW.unwrap(data)
+        # the user's file: bounded, and a bad one said in the dialog (it raised out of the slot, unseen)
+        try:
+            if os.path.getsize(path) > SHEET_MAX_BYTES:
+                raise ValueError(f'over {SHEET_MAX_BYTES // 1_000_000} MB: not a spec sheet')
+            with open(path, encoding='utf-8') as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                raise ValueError('a spec sheet is a JSON object')
+            kind, spec = HW.unwrap(data)
+        except (OSError, ValueError, RecursionError) as e:
+            self.msg.setText(f'Could not read {os.path.basename(str(path))}: {e}')
+            return False
         if kind and kind != self.kind and kind in HW.kinds():
             self.set_kind(kind)
         self.set_values(spec)

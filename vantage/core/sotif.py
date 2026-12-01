@@ -329,11 +329,12 @@ class SotifSettings:
             s.classes = out[:16]
         odd = d.get('odd')
         if isinstance(odd, (list, tuple)):
-            keep = {t for t in odd if t in TRIGGER}
+            keep = {t for t in odd if isinstance(t, str) and t in TRIGGER}     # a list or dict would not hash
             s.odd = [t for t in TRIGGER_IDS if t in keep]
         roads = d.get('roads')
         if isinstance(roads, dict):
-            s.roads = {k: v for k, v in roads.items() if k in TRIGGER and v in ROADS and v != TRIGGER[k][4]}
+            s.roads = {k: v for k, v in roads.items() if k in TRIGGER and isinstance(v, str) and v in ROADS
+                       and v != TRIGGER[k][4]}
         for k, (lo, hi) in LIMITS.items():
             if k in d:
                 v = _num(d[k])

@@ -106,6 +106,71 @@ With this lens the radial sampling is under 16 px/deg (5760 px wide) from the ax
 panorama is a little wider than the cameras resolve (about 5590 px matches them). Past about 77° the fitted lens curve
 rises steeply; with no distortion table for the lens that corner is the model's, not a measurement.
 
+## Stitching the panorama live
+
+The study works out what the cameras give a panorama; `core/stitch_views.py` stitches it, live, from the same
+settings. The panorama is a remap table like the bird's-eye view's: for every pixel of the equirectangular image and
+every camera, the sensor pixel to sample and a weight. The runtime's `view_stitch.py` (Python, OpenCV) and
+`bev_stitch.cpp --tables` (C++) stitch frames into it on the car, and `core.stitch.stitch` does in Vantage, with the
+exposure gains and multi-band blending.
+
+- **Pixels to directions.** In the vehicle frame (x forward, y left, z up), column `u` of `W` is azimuth
+  `180 − 360·(u + 0.5)/W` degrees (forward in the middle, the car's left to the left, as a viewer turning left sees
+  it) and row `v` of `H = W/2` is elevation `90 − 180·(v + 0.5)/H`. The default size is 3840 × 1920; 1024 to 7680
+  wide is allowed. The convention is written into each export's `pano.json`.
+- **Centre, cameras and seams are the study's.** The cameras are the study's (`cameras`, else one lens's cameras whose
+  axes spread round the car), the centre is their centroid (or `centre_x/y/z`), and the seams are the study's: the
+  middle of each overlap on the horizon (`seam_azimuths`, from the study's horizon pass).
+- **What the panorama is projected onto** (`surface`). `bowl`, the default for a project with a vehicle body: each
+  direction from the centre is intersected with the project's bowl (the surround view's floor round the car, then its
+  wall; `analysis.bowl`) and every camera projects that point, so the ground near the car and anything at the wall's
+  distance join without parallax; above the bowl's rim the distance fades over 6° of elevation to the sphere's.
+  `sphere`: with `stitch_m` = 0 (far) each camera projects the pixel's direction; with a distance D it projects the
+  point centre + D along it, so objects at D join without parallax. On the sample's parking scene (960-wide frames,
+  a 1920-wide panorama) the mean difference between the two cameras' samples where they overlap below the horizon
+  falls from 21.3 to 5.4 grey levels for the six body cameras and from 30.3 to 17.6 for the roof rig, the bowl against
+  the sphere at infinity: the parking lines and the ground join. Objects standing inside the floor's reach (a car
+  parked 0.9 m alongside, a bollard by a corner) are drawn onto the floor and still double at a seam there; two of the
+  six body-camera seams are worse with the bowl for that reason. A smaller `floor_m` brings the wall nearer.
+- **Blocking and the body.** A camera's sample counts as hidden where its occlusion cube map has the body, a rig part
+  or a housing nearer than the point (nearer than 200 m for the far setting), as in the study. Where every camera
+  that has the direction in its image is hidden, the pixel is marked in `body_mask`. What a viewer sees there depends
+  on where the centre is (`centre_inside_body`: a ray up meets the roof and the sides are all round it):
+  - a roof rig's centre is over the roof: the panorama shows the roof as the best camera sees it, the way a real
+    stitcher does (`paint_body` false);
+  - a body-mounted rig's centre is inside the car: the cameras see only the car's flanks there, stretched, and
+    straight down is the floor under the car that no camera sees. That region (with the floor under the car) is the
+    body, and the tables say `paint_body` true: every stitcher paints it a flat dark grey by default.
+
+  `--paint-body` and `--no-paint-body` (view_stitch.py, bev_stitch.cpp) and `paint_body=` (core.stitch.stitch, the
+  live stitcher) override the tables. With blocking off nothing is hidden.
+- **Ownership and blend.** Each camera owns the azimuth sector from the seam before it to the seam after it; a linear
+  blend 4° wide (`blend_deg`) goes across each seam line. Wherever the owner cannot see, near the zenith and nadir
+  (past 80°, `pole_deg`, fading in over the 5° before it) and on the body, the cameras that see the direction share it
+  by their angular sampling (the smaller of the radial and tangential px/deg there) to the 8th power, each faded in
+  over 3 % of its image from the edge: the best camera takes nearly all of it, and where two are about as good they
+  blend instead of meeting at a hard edge (a left-right symmetric rig used to show one straight down the middle of
+  the nadir). The outermost 0.4 % of each image is not used, so a frame smaller than the sensor is never sampled past
+  its edge. The weights sum to 1 wherever a camera covers the panorama.
+- **On the owner's roof rig** (four STURDeCAM31 with the H05R2 lens on the roof frame at 1.58 m, front, left, rear and
+  right; the bowl surface, the parking scene): the panorama covers 71.6 % of the sky hemisphere (its top edge at
+  +35° to +55° of elevation, +45° in the median; above it is empty), the horizon all round and the ground from
+  about −36° up (median); the roof shows between −49° and −22° (6.9 % of the sphere); below about −50° nothing is
+  seen. 70.8 % of the sphere is covered. The ground within a metre or two of the car is hidden by the body from the
+  roof (the bowl views show it black).
+- **Proof.** The tests (`tests/test_r20_s1_views.py`) stitch a sphere of radius D about the centre painted with a
+  smooth texture, each camera's image rendered by ray–sphere intersection through its own lens model, and compare it
+  with the texture drawn straight into the panorama: the mean error is under 2 grey levels where covered, at a finite
+  D and at infinity, with no step across the seams (0.28 measured). Projected onto the bowl, the world is the textured
+  bowl itself, and the panorama matches it wherever a direction meets the bowl.
+- **Getting it.** File ▸ Export ▸ **360 panorama remap tables** (`pano_lut`: one folder per panorama view in
+  `analysis.stitch_views`, and the stitchers), `vantage project.vantage --stitch-frames captures/ --view pano --out
+  pano.png` for still frames, and the assistant's and MCP tool `stitch_views`. A 360 video needs spherical metadata for
+  players: see the runtime's README (Google's Spatial Media Metadata Injector).
+
+The study's parallax figures say what the live panorama will show at the seams: a point nearer or farther than D is
+lost or doubled across the blend by the join error the seam table gives.
+
 ## Limits
 
 - The error at the join is first order (small angle); a stitcher's blending, its seam finding (which moves a seam off

@@ -7,6 +7,8 @@ written out again here, and against the modules of the commit before platforms (
 from __future__ import annotations
 
 import copy
+import csv
+import io
 import json
 import math
 import os
@@ -216,11 +218,19 @@ def test_default_matches_the_modules_before_platforms(sample):
                      for i in rules.collect_issues(proj, None, None)]
                 assert a == b, v.name
                 assert old['power'].summary(old['power'].run(proj)) == power.summary(power.run(proj)), v.name
-                assert old['recording'].summary(old['recording'].budget(proj)) == \
-                    recording.summary(recording.budget(proj)), v.name
+                # round 20: a CAN or serial sensor is no longer counted on the switch's uplink (as Compute and links
+                # counts it); the uplink is the one recording figure that moved (the data rig's CAN radar: -0.5)
+                ra, rn = old['recording'].budget(proj), recording.budget(proj)
+                off = sum(r['link_mbps'] for r in rn.rows if r['kind'] != 'camera' and r['recorded']
+                          and not recording._on_switch(r))
+                sa, sn = old['recording'].summary(ra), recording.summary(rn)
+                assert sn.pop('uplink_mbit_s') == pytest.approx(sa.pop('uplink_mbit_s') - off, abs=0.06), v.name
+                assert sa == sn, v.name
                 assert old['power'].to_csv(old['power'].run(proj)) == power.to_csv(power.run(proj))
-                assert old['recording'].to_csv(old['recording'].budget(proj)) == \
-                    recording.to_csv(recording.budget(proj))
+                ca = list(csv.DictReader(io.StringIO(old['recording'].to_csv(ra))))
+                cn = list(csv.DictReader(io.StringIO(recording.to_csv(rn))))
+                up_a, up_n = float(ca[-1].pop('link_mbit_s')), float(cn[-1].pop('link_mbit_s'))
+                assert ca == cn and up_n == pytest.approx(up_a - off, abs=1e-3), v.name
     finally:
         for m in old.values():
             sys.modules.pop(m.__name__, None)
@@ -592,12 +602,19 @@ def test_a_project_of_the_wrong_shape_is_refused_with_the_field(tmp_path):
         with pytest.raises(ValueError, match=f'project.json: {says}'):
             Project.load(path_)
     # deeper damage than the shape check looks at is still a ValueError, never an AttributeError
-    for path, value in ((('roi', 'polygon'), 5), (('log',), [3]), (('vehicle', 'landmarks'), {'a': 1}),
-                        (('photos', 'frames'), [{}])):
+    for path, value in ((('vehicle', 'landmarks'), {'a': 1}), (('photos', 'frames'), [{}])):
         doc = copy.deepcopy(good)
         at(doc, path, value)
         with pytest.raises(ValueError, match='project.json is damaged: '):
             Project.from_data(doc)
+    # … except where round 20 heals a hand-edited setting: a ROI polygon that is not a list of corners is the default
+    # (none), and a design-log entry that is not a record is left out, so one bad line never refuses the whole project
+    doc = copy.deepcopy(good)
+    at(doc, ('roi', 'polygon'), 5)
+    assert not Project.from_data(doc).roi.polygon
+    doc = copy.deepcopy(good)
+    at(doc, ('log',), [3])
+    assert not (Project.from_data(doc).log or [])
     # null where the reader always took "none": still fine
     for k in ('modules', 'lenses', 'sensor_models', 'streams', 'fleet', 'hardware'):
         Project.from_data(dict(good, **{k: None}))
@@ -642,9 +659,13 @@ def test_compute_and_links_on_the_sample(sample):
     sm = PL.summary(res)
     json.dumps(sm, allow_nan=False)
     assert sm['units'][0]['deserializers'][1]['free_ports'] == [7, 8]
-    # (the one recorder's disks at 96 % of 1500 MB/s: said here, raised in the Issues list by the recording budget)
-    assert [f['severity'] for f in sm['findings']] == ['warning']
-    assert 'disks write at 96 %' in sm['findings'][0]['message']
+    # the one recorder's disks need 96 % of 1500 MB/s with the recording budget's 1.3× headroom: they keep up, as the
+    # Recording budget says (round 20: the links' 80 % margin no longer goes on top of the headroom)
+    assert sm['findings'] == []
+    disk = next(f for f in res.findings if f['kind'] == 'storage_total')
+    assert disk['severity'] == 'good' and 'keep up' in disk['message'] and '96 %' in disk['message']
+    rec = next(f for f in rb.findings if f['kind'] == 'write')
+    assert rec['severity'] == disk['severity'] == 'good'
     rows = PL.to_csv(res).splitlines()
     assert rows[0].split(',') == list(PL.CSV_COLUMNS) and len(rows) == 1 + 2 * 2 + 2
     assert [n for n, _b in PL.files(res, sample)] == list(PL.FILE_NAMES) == PL.export_names(sample)

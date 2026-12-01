@@ -437,7 +437,11 @@ class Optimiser:
         nom = self.evaluate(self.nominal())
         nom.label = 'current'
         self.nominal_cand = nom
-        pop = [nom] + [self.evaluate(self.mutate(nom, 1.5)) for _ in range(st.population - 1)]
+        pop = [nom]
+        for _ in range(st.population - 1):          # (Cancel is honoured here too: 60 layouts take seconds)
+            if cancel and cancel():
+                break
+            pop.append(self.evaluate(self.mutate(nom, 1.5)))
         self.evaluated += pop
         self.front = self._front(pop)
         for gen in range(st.generations):

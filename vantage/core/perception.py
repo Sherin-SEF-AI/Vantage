@@ -118,8 +118,9 @@ class PerceptionSettings:
     @staticmethod
     def from_dict(d: dict | None) -> 'PerceptionSettings':
         s = PerceptionSettings()
-        d = d or {}
-        cls = [o for o in map(clean_class, d.get('classes') or []) if o is not None]
+        d = d if isinstance(d, dict) else {}                 # a damaged or hand-edited file: the defaults
+        raw = d.get('classes')
+        cls = [o for o in map(clean_class, raw if isinstance(raw, (list, tuple)) else []) if o is not None]
         seen = set()
         for o in cls:                    # names key the verdicts: keep them unique
             base, n = o['name'], 2
@@ -130,7 +131,8 @@ class PerceptionSettings:
         if cls:
             s.classes = cls
         req = dict(DEFAULT_REQUIRED)
-        for k, v in (d.get('required') or {}).items():
+        raw = d.get('required')
+        for k, v in (raw if isinstance(raw, dict) else {}).items():
             if k in req:
                 try:
                     v = float(v)

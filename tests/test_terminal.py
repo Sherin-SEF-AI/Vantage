@@ -73,7 +73,7 @@ def test_a_real_shell_runs_and_is_drawn(tmp_path):
     assert _wait(app, lambda: (v.rows, v.cols) != (24, 80) or True)
     v.send(b'printf "hello \\033[31mred\\033[0m %s\\n" "$VANTAGE_MCP_PID"; pwd\r')
     assert _wait(app, lambda: 'hello red 4242' in v.screen_text()), v.screen_text()
-    assert str(tmp_path) in v.screen_text()                                           # it starts in the folder
+    assert str(tmp_path) in v.screen_text().replace('\n', '')                        # it starts in the folder (a long path wraps)
     row = next(r for r in range(v.rows) if 'hello red' in ''.join(v.screen.buffer[r][c].data for c in range(v.cols)))
     line = v.screen.buffer[row]
     text = ''.join(line[c].data for c in range(v.cols))

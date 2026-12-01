@@ -91,7 +91,8 @@ ALLOW = (
     '--stitch360', '--stitch360-width', '--stitch360-cameras', '--stitch360-stitch-m',
     '--mast360', '--mast360-heights', '--mast360-clearance', '--mast360-at',
     '--labels', '--import-stitcher',            # round 19: writes the label sheet / applies lenses to the copy
-    '--sensor-modes', '--sensor-modes-try')     # round 19: reads the cameras' modes (a try changes only a copy)
+    '--sensor-modes', '--sensor-modes-try',     # round 19: reads the cameras' modes (a try changes only a copy)
+    '--stitch-frames', '--view', '--out')       # round 20: stitches still frames into a view, writes one image
 EXIT = {0: 'done: fine',
         2: 'done: the plan has critical issues (or the job\'s own failure condition, e.g. a fuse over its rating, a '
            'cable too long, an antenna with no sky); see the Issues in the output',

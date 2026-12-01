@@ -33,6 +33,16 @@ def _free_port(variant, ports=8):
     return 0
 
 
+def free_target_name(project, prefix='T') -> str:
+    """The next calibration target name not in use: T<n> with the smallest free n (len + 1 named a second T8 after
+    T3 was deleted from T1 … T8)."""
+    used = {t.name for t in project.targets}
+    n = 1
+    while f'{prefix}{n}' in used:
+        n += 1
+    return f'{prefix}{n}'
+
+
 def location_tag(project, pos, normal):
     """Name a mount spot from where it sits on the body."""
     meas = project.vehicle.measured()
@@ -117,6 +127,20 @@ def add_camera(ctx, pos, normal, module_id=None, lens_id=None, pair=False, stand
     return uids
 
 
+def _movable(ctx, uids, what='moved') -> list:
+    """The cameras of uids whose pose may change: a locked camera (Lock transform) keeps its pose against every
+    command, as it does against a drag and the Inspector's fields. The status bar says which were left alone."""
+    out, kept = [], []
+    for u in uids:
+        c = ctx.store.cam(u)
+        if c is None:
+            continue
+        (kept if c.locked else out).append(c)
+    if kept:
+        ctx.msg(f'{", ".join(c.tag for c in kept)} locked: not {what}', 5000)
+    return [c.uid for c in out]
+
+
 def mirrored_copy(var: Variant, c: Camera, ports: int = 8) -> Camera:
     m = copy.deepcopy(c)
     m.uid = new_uid()
@@ -187,6 +211,13 @@ def duplicate_cameras(ctx, uids):
 
 
 def mirror_to_other_side(ctx, uids):
+    held = [ctx.store.cam(u) for u in uids if ctx.store.cam(u)]
+    locked = [p.tag for p in (ctx.store.cam(c.link_uid) for c in held if c.link_uid) if p is not None and p.locked]
+    if locked:
+        ctx.msg(f'{", ".join(locked)} locked: not mirrored', 5000)
+        if len(locked) == len(held):                # nothing would change: no empty undo step
+            return []
+
     def fn(project):
         var = project.variant
         out = []
@@ -196,6 +227,8 @@ def mirror_to_other_side(ctx, uids):
                 continue
             if c.link_uid and var.cam(c.link_uid):
                 partner = var.cam(c.link_uid)
+                if partner.locked:              # a locked camera keeps its pose (Lock transform)
+                    continue
                 partner.x, partner.y, partner.z = c.x, -c.y, c.z
                 partner.yaw, partner.pitch, partner.roll = -c.yaw, c.pitch, -c.roll
                 partner.lens_id, partner.module_id = c.lens_id, c.module_id
@@ -237,8 +270,10 @@ def toggle_link(ctx, uid):
     def fn(project):
         a, b = project.variant.cam(uid), project.variant.cam(best.uid)
         a.link_uid, b.link_uid = b.uid, a.uid
-        b.x, b.y, b.z, b.yaw, b.pitch, b.roll = a.x, -a.y, a.z, -a.yaw, a.pitch, -a.roll
-    ctx.store.edit('variant', fn, f'Linked {c.tag} and {best.tag}')
+        if not b.locked:                        # a locked camera keeps its pose: linked, not moved
+            b.x, b.y, b.z, b.yaw, b.pitch, b.roll = a.x, -a.y, a.z, -a.yaw, a.pitch, -a.roll
+    ctx.store.edit('variant', fn, f'Linked {c.tag} and {best.tag}' + (f' · {best.tag} locked, not moved'
+                                                                        if best.locked else ''))
 
 
 def set_lock(ctx, uids, locked=None):
@@ -268,6 +303,10 @@ def snap_to_surface(ctx, uids, keep_as_bracket=False):
     vg = ctx.analysis.engine.vehicle_geom(ctx.store.project)
     if vg is None:
         return
+    if not keep_as_bracket:                     # snapping moves the camera; keeping it as a bracket does not
+        uids = _movable(ctx, uids, 'snapped')
+        if not uids:
+            return
 
     def fn(project):
         from .store import mirror_props
@@ -282,7 +321,7 @@ def snap_to_surface(ctx, uids, keep_as_bracket=False):
                 p = q + n * c.standoff_mm / 1000.0
                 c.x, c.y, c.z = (round(float(v), 4) for v in p)
             partner = project.variant.cam(c.link_uid) if c.link_uid else None
-            if partner is not None and partner.uid not in uids:
+            if partner is not None and partner.uid not in uids and not (partner.locked and not keep_as_bracket):
                 # a linked pair stays a mirror image (snapping the partner on its own would not be exact)
                 mirror_props(c, partner, ['standoff_mm'] if keep_as_bracket else ['x', 'y', 'z'])
     ctx.store.edit('variant', fn, ('Kept as bracket ' if keep_as_bracket else 'Snapped to surface ') +
@@ -291,7 +330,7 @@ def snap_to_surface(ctx, uids, keep_as_bracket=False):
 
 def aim_at(ctx, uid, point):
     c = ctx.store.cam(uid)
-    if not c:
+    if not c or not _movable(ctx, [uid], 'aimed'):
         return
     d = np.asarray(point, float) - c.pos()
     yaw, pitch = yaw_pitch_from_dir(d)
@@ -301,7 +340,7 @@ def aim_at(ctx, uid, point):
 def aim_along_normal(ctx, uid):
     vg = ctx.analysis.engine.vehicle_geom(ctx.store.project)
     c = ctx.store.cam(uid)
-    if not c or vg is None:
+    if not c or vg is None or not _movable(ctx, [uid], 'aimed'):
         return
     q, n, _, _, _ = surface_frame(vg.occ_mesh, c.pos())
     yaw, pitch = yaw_pitch_from_dir(n)
@@ -309,7 +348,7 @@ def aim_along_normal(ctx, uid):
 
 
 def level_roll(ctx, uids):
-    for u in uids:
+    for u in _movable(ctx, uids, 'levelled'):
         ctx.store.set_cam(u, roll=0.0, text='Levelled roll')
 
 

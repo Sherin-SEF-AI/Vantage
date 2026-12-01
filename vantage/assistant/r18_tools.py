@@ -450,6 +450,18 @@ def auto_calibrate(tc, path=None, camera=None, sources=None, method=None, varian
     return out
 
 
+# =========================================================================== round 20: live stitched views
+def stitch_views(tc, view='pano', width=None, preset=None, variant=None, **_):
+    """A view's remap tables (core/stitch_views.py: the 360 panorama, a 3D bowl view or the bird's-eye view) built for
+    the snapshot and the synthetic parking world stitched into it: coverage, seams, body and empty pixels, times."""
+    from ..core import stitch_views as SV
+    try:
+        v = _variant(tc, variant)
+    except ValueError as e:
+        return {'error': str(e)}
+    return SV.tool(tc.project, tc.engine, view=view, width=width, preset_name=preset, variant=v, cancel=_cancel(tc))
+
+
 def _tools():
     T = _T()
     Tool = T.Tool
@@ -642,6 +654,20 @@ def _tools():
               'method': {**S, 'description': 'auto (default: decided from the frames), board, pan, pose, stitcher'},
               'variant': {**S, 'description': 'variant name (default the active one)'}},
              auto_calibrate, 'compute'),
+        Tool('stitch_views', 'Build a live stitched view',
+             'The remap tables of one live stitched view for the design, and the synthetic parking world (each '
+             'camera rendered through its lens model) stitched into it: view pano (the 360 equirectangular '
+             'panorama: the 360 stitch study\'s cameras, centre, seams and seam distance; default 1920 wide here), '
+             'bowl:PRESET (a virtual camera looking at the 3D bowl: top, front, rear, left, right, front_left, '
+             'front_right, rear_left, rear_right; 1280 x 720) or bev (the bird\'s-eye view). Returns the share '
+             'covered by the cameras, shown as the body (a panorama shows the roof as the best camera sees it) and '
+             'empty, each camera\'s share, the seams, the exposure gains on the scene, the build and stitch times. '
+             'Writes nothing: File > Export (pano_lut, bowl_view_lut) writes the tables. A few seconds.',
+             {'view': {**S, 'description': 'pano, pano:WIDTH, bev, or bowl:PRESET (default pano)'},
+              'width': {'type': 'integer', 'description': 'the view\'s width in pixels (panorama 1024-7680)'},
+              'preset': {**S, 'description': 'with view bowl: the bowl preset (default top)'},
+              'variant': {**S, 'description': 'variant name (default the active one)'}},
+             stitch_views, 'compute'),
     ]
 
 

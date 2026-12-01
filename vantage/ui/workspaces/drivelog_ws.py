@@ -109,8 +109,9 @@ class DriveLogPage(PageBase):
              'data they made against the budget, are the cameras triggered in step with the lidar sweep, and do the '
              'lidar points land on the right pixels (each camera\'s rotation relative to the lidar).')
     # what _inputs_key (the page's key) reads: the checked variant, the library, the timing plan, the recording
-    # budget and the ECU, beside the check's own settings
-    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, S.ECU, study('timing'), study('recording')}
+    # budget and the ECU, beside the check's own settings; and the vehicle and the rig parts, whose cube maps mask
+    # the body out of each camera's edges and the lidar's points in the extrinsics check
+    depends = {S.VARIANT, S.VARIANTS, S.LIBRARY, S.ECU, S.VEHICLE, S.RIG, study('timing'), study('recording')}
     settings_key = 'drivelog'
     auto = False                            # reading a log takes seconds to minutes: only from Run
     job_kind = JOB
@@ -182,6 +183,9 @@ class DriveLogPage(PageBase):
         self.topics.setShowGrid(False)
         self.topics.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.topics.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        # a topic's start names the sensor and its end the stream ('/f/camera_info', '/f/image_raw/compressed'):
+        # a narrow panel keeps both and drops the middle (elided at the right, the two read alike as '/f/…')
+        self.topics.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         hh = self.topics.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for c in (1, 2, 3):
@@ -518,7 +522,8 @@ class DriveLogPage(PageBase):
         st = DL.DriveLogSettings.from_dict(p.analysis.drivelog)
         var = (p.variant_by_uid(st.variant_uid) if st.variant_uid else None) or p.variant
         return json.dumps({'s': st.to_dict(), 'v': var.to_dict(), 'lib': p.section('library'),
-                           'timing': p.analysis.timing, 'rec': p.analysis.recording, 'ecu': p.ecu.to_dict()},
+                           'timing': p.analysis.timing, 'rec': p.analysis.recording, 'ecu': p.ecu.to_dict(),
+                           'body': self.ctx.store.design_key({S.VEHICLE, S.RIG})},
                           sort_keys=True, default=str)
 
     def key(self):
