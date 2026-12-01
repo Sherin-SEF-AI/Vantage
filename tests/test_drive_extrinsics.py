@@ -99,7 +99,12 @@ def test_a_drive_without_turns_says_so():
     res, _ = DE.solve_observations(obs, tr.tags, tr.uids, tr.plan, _start(tr), DE.Scale('length', pair=(0, 1, d)))
     kinds = {f['kind'] for f in res.findings}
     assert 'turns' in kinds
-    assert all(c.sigma_mm[0] > 30 for c in res.cameras)                              # x is not held: it says so
+    # x is not measured without turns: it is the plan's, with the plan's error, and the result says so
+    sx = np.array([c.sigma_mm[0] for c in res.cameras])
+    assert (sx >= 300).all(), sx
+    assert any('x is the plan' in n for n in res.notes), res.notes
+    ex = 1000 * np.abs(np.array([c.x for c in res.cameras]) - tr.cams[:, 0])
+    assert (ex < sx).all(), (ex, sx)
 
 
 def test_scale_specs():

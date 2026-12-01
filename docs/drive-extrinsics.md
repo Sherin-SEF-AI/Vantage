@@ -41,7 +41,15 @@ A weak pull towards the plan (0.3 m, 10°) keeps a figure the drive does not hol
 stated. Without turns, for example, x stays where the plan put it and its standard error reads decimetres. Where the
 drive holds a figure, the pull is negligible: a few thousandths of its weight.
 
+**x needs turns.** Only in a turn does the rear axle stand out as the one point that moves along the heading. A
+drive that turns less than 90° in all gives x as the plan's, with the plan's error (± 300 mm), and says so. Without
+turns, the solve's own standard error for x rests on the assumptions (the body level, the road flat) rather than on
+the drive. On a straight run it read 11 mm, while x was 73 mm off once the plan's pull was taken away.
+
 The standard errors come from the reduced system's inverse at the solution, scaled by the residuals' own spread.
+The inverse is taken on the system scaled to a unit diagonal, with points that hold nothing left out, so the
+figures do not depend on the numerics: two numpy versions gave the same errors to 0.1 mm, where a plain inverse
+gave them a factor of two apart.
 With `split_check`, the drive is solved again on its alternate frames, each set on its own, and the largest change
 of each camera's position and angles is reported beside them. It uses alternate frames, not the first and the
 second half: a figure of eight's halves turn opposite ways, so the body leans opposite ways in them, and the halves
@@ -58,7 +66,7 @@ built up to 30 mm and 1.5° off the plan. The solve starts from the plan.
 - **Every angle:** within 0.013°.
 - **The GNSS antenna's lever arm:** within 7 mm.
 - **Every scale source agrees:** GNSS, odometry, one length or one height.
-- **The stated standard errors:** 8 mm in x, 1 to 3 mm in y and z, 0.04 to 0.06°.
+- **The stated standard errors:** 8 mm in x, 1 to 2 mm in y and z, 0.02 to 0.06°.
 - **Time:** about a minute on a laptop.
 
 **From rendered images.** The images are 480 px wide, of textured road, parked cars, posts and building walls,
@@ -66,7 +74,6 @@ with the body in view. A rig built up to 28 mm and 1.5° off its plan was solved
 alone: features, matches, starting poses by visual odometry, and one measured length for the scale.
 - **The scene:** 26,490 points tracked, 4,032 of them on the road, 0.56 px RMS.
 - **Every camera:** within 3.1 mm and 0.045°.
-- **The stated standard errors:** 3.3 to 3.5 mm and 0.03°.
 - **The alternate-frame halves:** they agree within 7.4 mm and 0.072°.
 - **The body's lean:** found at 0.30° per m/s², as drawn.
 - **Time:** about 4 minutes on a laptop, after 3 minutes of rendering.

@@ -454,19 +454,33 @@ class Problem:
                 progress(it / iters, cost)
             if lam > 1e8 or rel < 1e-7:
                 break
-        # the frame parameters' covariance (points marginalised), from the undamped reduced system
-        Vi = np.linalg.inv(V + 1e-9 * np.eye(3)[None])
-        Vis = _block_diag_csr(Vi)
-        S = Hff - (E @ Vis @ E.T).toarray()
-        # a figure the data does not hold (x without turns) must come out with a huge error, not none: a pseudo-inverse
-        # would give its direction zero variance, a slightly regularised inverse gives it ~1e10 times the rest
-        try:
-            self.cov_f = np.linalg.inv(S + np.diag(np.maximum(np.abs(np.diag(S)), 1e-12) * 1e-10))
-        except np.linalg.LinAlgError:
-            self.cov_f = None
+        self.cov_f = self._covariance(Hff, V, E)
         self.f, self.X = f, X
         self.fun = np.concatenate([self.obs_res(f, X).ravel(), self.cons_res(f)])
         return f, X
+
+    @staticmethod
+    def _covariance(Hff, V, E):
+        """The frame parameters' covariance with the points marginalised, from the undamped reduced system. Computed so
+        it does not depend on the numerics' small print: points whose own 3 x 3 block is near singular (rays almost
+        parallel: they hold nothing) are left out of the Schur complement; the reduced matrix is scaled to a unit
+        diagonal before it is inverted (its entries span some 20 orders of magnitude: the gauge's 1e-5 rad against
+        decimetres of x); its eigenvalues are floored relative to the largest, so a figure the data does not hold
+        comes out with a large error rather than none (a pseudo-inverse would give it zero)."""
+        try:
+            ev = np.linalg.eigvalsh(V)                                       # (P, 3), ascending
+            ok = ev[:, 0] > 1e-9 * np.maximum(ev[:, 2], 1e-30)
+            Vi = np.zeros_like(V)
+            Vi[ok] = np.linalg.inv(V[ok])
+            S = Hff - (E @ _block_diag_csr(Vi) @ E.T).toarray()
+            S = 0.5 * (S + S.T)
+            d = 1.0 / np.sqrt(np.maximum(np.diag(S), 1e-300))
+            Ss = S * d[:, None] * d[None, :]
+            w, U = np.linalg.eigh(Ss)
+            w = np.maximum(w, max(float(w.max()), 1e-300) * 1e-12)
+            return ((U / w) @ U.T) * d[:, None] * d[None, :]
+        except (np.linalg.LinAlgError, ValueError):
+            return None
 
     def x(self):
         return np.concatenate([self.f, self.X.ravel()])
@@ -739,6 +753,13 @@ def solve_observations(obs: Obs, tags, uids, plan_cams, poses0, scale: Scale, st
                                rms_px=float(np.sqrt(np.mean(rpx[sel] ** 2))) if sel.any() else 0.0))
     fig = drive_figures(poses)
     gp = int(g3.sum())
+    # x needs turns: only in a turn does the rear axle stand out as the one point moving along the heading. Without
+    # them the solve still returns a standard error for x, but it rests on the assumptions (the body level, the
+    # road flat) rather than on the drive, and can be several times too small: x is the plan's, with the plan's error
+    unturned = fig['left_deg'] + fig['right_deg'] < 90.0
+    if unturned:
+        for f in fixes:
+            f.sigma_mm = (max(f.sigma_mm[0], round(1000 * st.sigma_plan_m, 1)),) + tuple(f.sigma_mm[1:])
     res = DriveResult(cameras=fixes, scale=scale.kind, rms_px=rms, figures=fig, ground_points=gp, slope_pct=slope,
                       points=int(o3.n_points), observations=int(len(o3.k)))
     if scale.kind == 'gnss':
@@ -752,6 +773,9 @@ def solve_observations(obs: Obs, tags, uids, plan_cams, poses0, scale: Scale, st
         res.notes.append(f'The body leans {abs(float(ext[-1])):.2f}° per m/s² sideways in the turns (solved with the '
                          'rig, so the drive\'s turns need not balance).')
     res.findings = advice(fig, gp, slope)
+    if unturned:
+        res.notes.append(f'x is the plan\'s (± {1000 * st.sigma_plan_m:.0f} mm): the drive turned '
+                         f'{fig["left_deg"] + fig["right_deg"]:.0f}° in all, and only turns tell where the rear axle is.')
     res.seconds = time.perf_counter() - t0
     return res, {'poses': poses, 'cams': cams, 'points': X, 'obs': o3, 'ground': g3, 'extras': ext,
                  'problem': pr3}
