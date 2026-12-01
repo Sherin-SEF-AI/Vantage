@@ -8,7 +8,7 @@
 # Raise a bound together with its pin in packaging/requirements-bundle.txt, after a CI run whose smoke test passes
 # (tests/test_r18_tooling.py checks the two files agree).
 PyQt6<=6.11.0
-PyQt6-Qt6<=6.11.2
+PyQt6-Qt6<=6.12.1
 PyQt6-sip<=13.13.0
 numpy<=2.5.4
 scipy<=1.18.1
