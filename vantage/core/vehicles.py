@@ -292,6 +292,17 @@ def library() -> list[VehicleModel]:
             note='Ground clearance 0.190 m unladen (Long Range; 0.205 m Medium Range). No track, overhangs or '
                  'kerb mass are stated.'),
         VehicleModel(
+            'mg_windsor_ev_2024', 'MG', 'Windsor EV', '2024 (38 and 52.9 kWh)', 'suv',
+            length=4.295, width=1.850, height=1.677, wheelbase=2.700, ground_clearance=0.186, tyre='215/55 R18',
+            used_by='electric ride-hailing and rental fleets in India',
+            sources=_s(('MG Motor India, Windsor EV page, specifications (read 2026-12-02)',
+                        'https://www.mgmotor.co.in/vehicles/windsor-ev-inspire'),
+                       ('Autocar India, MG Windsor specifications (ground clearance)',
+                        'https://www.autocarindia.com/cars/mg/windsor/specifications')),
+            note='MG states length, width, height and wheelbase, and 215/55 R18 tyres (215/60 R17 on the Excite). '
+                 'The 0.186 m unladen ground clearance is from Autocar India, not MG\'s page. No track, overhangs '
+                 'or kerb mass are stated.'),
+        VehicleModel(
             'freightliner_cascadia_126', 'Freightliner', 'Cascadia 126 day cab', '6×4 tractor (2024, Australia) '
             'with a 53 ft dry van', 'truck',
             height=3.030, wheelbase=4.425, tyre='11R22.5', kerb_kg=8200.0, cameras='8-cam',
