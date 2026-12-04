@@ -292,6 +292,90 @@ def library() -> list[VehicleModel]:
             note='Ground clearance 0.190 m unladen (Long Range; 0.205 m Medium Range). No track, overhangs or '
                  'kerb mass are stated.'),
         VehicleModel(
+            'mg_windsor_ev_2024', 'MG', 'Windsor EV', '2024 (38 and 52.9 kWh)', 'suv',
+            length=4.295, width=1.850, height=1.677, wheelbase=2.700, ground_clearance=0.186, tyre='215/55 R18',
+            used_by='electric ride-hailing and rental fleets in India',
+            sources=_s(('MG Motor India, Windsor EV page, specifications (read 2026-12-02)',
+                        'https://www.mgmotor.co.in/vehicles/windsor-ev-inspire'),
+                       ('Autocar India, MG Windsor specifications (ground clearance)',
+                        'https://www.autocarindia.com/cars/mg/windsor/specifications')),
+            note='MG states length, width, height and wheelbase, and 215/55 R18 tyres (215/60 R17 on the Excite). '
+                 'The 0.186 m unladen ground clearance is from Autocar India, not MG\'s page. No track, overhangs '
+                 'or kerb mass are stated.'),
+        VehicleModel(
+            'mg_comet_ev_2023', 'MG', 'Comet EV', '2023 (17.3 kWh)', 'hatch',
+            length=2.974, width=1.505, height=1.640, wheelbase=2.010, tyre='145/70 R12',
+            used_by='city fleets and rentals in India',
+            sources=_s(('MG Motor India, Comet EV page, technical specifications (read 2026-12-04)',
+                        'https://www.mgmotor.co.in/vehicles/comet-ev-electric-car-in-india'),
+                       ('Autocar India, MG Comet specifications (tyre size)',
+                        'https://www.autocarindia.com/cars/mg/comet/specifications')),
+            note='MG states length, width, height and wheelbase. The 145/70 R12 tyre size is from Autocar India, '
+                 'not MG\'s page. No ground clearance, track, overhangs or kerb mass are stated by MG.'),
+        VehicleModel(
+            'mg_zs_ev_2022', 'MG', 'ZS EV', '2022 facelift (50.3 kWh)', 'suv',
+            length=4.323, width=1.809, height=1.649, wheelbase=2.585, tyre='215/55 R17',
+            used_by='electric ride-hailing and corporate fleets in India',
+            sources=_s(('MG Motor India, ZS EV page, specifications (read 2026-12-04)',
+                        'https://www.mgmotor.co.in/vehicles/mgzsev'),),
+            note='No ground clearance, track, overhangs or kerb mass are stated on MG\'s page (third-party sites '
+                 'give 0.177 m ground clearance, and Autocar India a height of 1.625 m).'),
+        VehicleModel(
+            'tata_tiago_ev_2022', 'Tata', 'Tiago.ev', '2022 (19.2 and 24 kWh)', 'hatch',
+            length=3.769, width=1.677, height=1.536, wheelbase=2.400, tyre='175/65 R14',
+            used_by='electric fleets in India',
+            sources=_s(('Tata Motors, Tiago.ev brochure',
+                        'https://dealer-locator.cars.tatamotors.com/ev/assets/images/tiago-ev-brochure.pdf'),
+                       ('Team-BHP, Tata Tiago EV specifications (tyre size)',
+                        'https://www.team-bhp.com/new-cars/tata/tiago-ev/specifications/')),
+            note='Tata states length, width, height and wheelbase. The 175/65 R14 tyre size is from Team-BHP. '
+                 'Third-party sites give 0.165 or 0.166 m ground clearance; not entered. No track, overhangs or '
+                 'kerb mass.'),
+        VehicleModel(
+            'tata_punch_ev_2024', 'Tata', 'Punch.ev', '2024 (25 and 35 kWh)', 'suv',
+            length=3.857, width=1.742, height=1.633, wheelbase=2.445, ground_clearance=0.190, tyre='195/60 R16',
+            used_by='electric fleets in India',
+            sources=_s(('Tata Motors, Punch.ev brochure, January 2024',
+                        'https://www.tatamotors.com/wp-content/uploads/2024/01/Punch.ev-Brochure.pdf'),
+                       ('Tata Motors, Punch EV 2026 specifications (the facelift\'s figures)',
+                        'https://ev.tatamotors.com/punch/ev/specifications.html'),
+                       ('Team-BHP, Tata Punch EV 2024-2026 specifications (tyre size)',
+                        'https://www.team-bhp.com/new-cars/tata/punch-ev-2024-2026/specifications/')),
+            note='The 2024 brochure\'s figures. Tata\'s 2026 page gives the facelift as 3.880 × 1.742 × 1.622 m on '
+                 'the same wheelbase. The 195/60 R16 tyre size is from Team-BHP (185/70 R15 on lower variants). No '
+                 'track, overhangs or kerb mass.'),
+        VehicleModel(
+            'hyundai_creta_electric_2025', 'Hyundai', 'Creta Electric', '2025 (42 and 51.4 kWh)', 'suv',
+            length=4.340, width=1.790, height=1.655, wheelbase=2.610, tyre='215/60 R17',
+            used_by='electric fleets in India',
+            sources=_s(('Hyundai Motor India, Creta Electric specification page (read 2026-12-04)',
+                        'https://www.hyundai.com/in/en/find-a-car/creta-electric/specification'),
+                       ('Hyundai Motor India, Creta Electric brochure',
+                        'https://www.hyundai.com/content/dam/hyundai/in/en/data/brochure/creta-ev.pdf')),
+            note='Height 1.655 m with roof rails. Hyundai states no ground clearance (third-party sites give 0.190 '
+                 'and 0.200 m), track, overhangs or kerb mass.'),
+        VehicleModel(
+            'hyundai_aura_2023', 'Hyundai', 'Aura', '2023 facelift (1.2 petrol and CNG)', 'sedan',
+            length=3.995, width=1.680, height=1.520, wheelbase=2.450, tyre='175/60 R15',
+            used_by='ride-hailing and taxi fleets in India',
+            sources=_s(('Hyundai Motor India, Aura specification page and digital brochure',
+                        'https://www.hyundai.com/in/en/find-a-car/aura/specification'),
+                       ('Autocar India, Hyundai Aura specifications (tyre size)',
+                        'https://www.autocarindia.com/cars/hyundai/aura/specifications')),
+            note='Length, width, height and wheelbase as Hyundai\'s Aura brochure states them (read through a '
+                 'search index on 2026-12-04: the brochure\'s link had moved and the page\'s tables are filled by '
+                 'script). The 175/60 R15 tyre size is from Autocar India (165/70 R14 on the base variant). No '
+                 'ground clearance, track, overhangs or kerb mass from Hyundai.'),
+        VehicleModel(
+            'maruti_ertiga_2022', 'Maruti Suzuki', 'Ertiga', '2022 facelift (1.5 petrol and CNG)', 'van',
+            length=4.395, width=1.735, height=1.690, wheelbase=2.740, ground_clearance=0.185, tyre='185/65 R15',
+            cameras='6-cam', used_by='ride-hailing and taxi fleets in India',
+            sources=_s(('Maruti Suzuki, Ertiga page (read 2026-12-04)', 'https://www.marutisuzuki.com/ertiga'),
+                       ('ZigWheels, Maruti Suzuki Ertiga specifications (tyre size)',
+                        'https://www.zigwheels.com/maruti-suzuki-cars/ertiga/specifications')),
+            note='Maruti\'s page gives the ground clearance as about 0.185 m. The 185/65 R15 tyre size is from '
+                 'ZigWheels. No track, overhangs or kerb mass.'),
+        VehicleModel(
             'freightliner_cascadia_126', 'Freightliner', 'Cascadia 126 day cab', '6×4 tractor (2024, Australia) '
             'with a 53 ft dry van', 'truck',
             height=3.030, wheelbase=4.425, tyre='11R22.5', kerb_kg=8200.0, cameras='8-cam',
