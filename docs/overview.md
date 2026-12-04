@@ -172,7 +172,7 @@ narrow lenses.
 | 6-cam front-heavy | An extra pair on the front bumper corners |
 | Data rig · 6-cam + lidar + radars | Six cameras, a 128-channel roof lidar (Ouster OS1-128) and five radars (one long-range, four corner) |
 
-**Other templates** (`--template`): the vehicle library's 14 real vehicles (core/vehicles.py), by id. Each has its
+**Other templates** (`--template`): the vehicle library's 21 real vehicles (core/vehicles.py), by id. Each has its
 maker's stated dimensions and sources, and a body that lofts its family's profile to them. Three (Lincoln MKZ, Toyota
 Prius, Lexus RX 450h) have freely licensed 3D models that Vantage downloads on request and imports with the stated
 figures. The old names sedan, hatchback, suv, van and truck open the MKZ, ZOE, RX 450h, Sprinter and Cascadia; `tigor`

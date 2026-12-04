@@ -58,7 +58,7 @@ Vantage is released for Linux only (x86_64, and arm64 for NVIDIA Jetson). Detail
 <!-- site:section t-open | 1 · Open the sample -->
 ## Tutorial 1 · Open the sample
 
-Start Vantage. The start window lists recent projects, the **Tata Tigor EV** sample and the vehicle library's 14 real vehicles, from the nuScenes ZOE and the KITTI Passat to a Sprinter van and a Cascadia tractor. Open the sample, or from a terminal:
+Start Vantage. The start window lists recent projects, the **Tata Tigor EV** sample and the vehicle library's 21 real vehicles, from the nuScenes ZOE and the KITTI Passat to a Sprinter van and a Cascadia tractor. Open the sample, or from a terminal:
 
 ```bash
 vantage --sample
@@ -363,7 +363,7 @@ It also scores the domain gap between your rig and nuScenes, KITTI or Tesla's ca
 
 ### Vehicle library
 
-**Where:** the Library panel's **Vehicles** list; **File ▸ New from template**; the start window. There are 14 real vehicles with the dimensions their makers state and their sources: the nuScenes Renault ZOE, the KITTI Passat B6 Variant, the Lincoln MKZ, Toyota Prius and Sienna, Chrysler Pacifica Hybrid, Hyundai IONIQ 5, Kia e-Niro, Lexus RX 450h, Tesla Model 3, a Sprinter van, the Tata Nexon.ev, the MG Windsor EV and a Cascadia tractor with a 53 ft trailer. A new project gets its family's body at the stated length, width, height, wheelbase, overhangs, track and wheel size. The body is shaped, with glass, alloy rims, lamps, black trim and mirror pods. A figure not stated is drawn and named in the design log. **View ▸ Overlays ▸ Range rings** (<kbd>Alt</kbd>+<kbd>R</kbd>) marks 1, 2, 5 and 10 m from the body on the ground. Three vehicles (MKZ, Prius, RX 450h) have freely licensed 3D models that Vantage downloads from their publishers and opens in the import wizard, with the stated figures for the spec check.
+**Where:** the Library panel's **Vehicles** list; **File ▸ New from template**; the start window. There are 21 real vehicles with the dimensions their makers state and their sources: the nuScenes Renault ZOE, the KITTI Passat B6 Variant, the Lincoln MKZ, Toyota Prius and Sienna, Chrysler Pacifica Hybrid, Hyundai IONIQ 5, Kia e-Niro, Lexus RX 450h, Tesla Model 3, a Sprinter van, the Tata Nexon.ev, the MG Windsor EV, the MG Comet EV and ZS EV, the Tata Tiago.ev and Punch.ev, the Hyundai Creta Electric and Aura, the Maruti Suzuki Ertiga and a Cascadia tractor with a 53 ft trailer. A new project gets its family's body at the stated length, width, height, wheelbase, overhangs, track and wheel size. The body is shaped, with glass, alloy rims, lamps, black trim and mirror pods. A figure not stated is drawn and named in the design log. **View ▸ Overlays ▸ Range rings** (<kbd>Alt</kbd>+<kbd>R</kbd>) marks 1, 2, 5 and 10 m from the body on the ground. Three vehicles (MKZ, Prius, RX 450h) have freely licensed 3D models that Vantage downloads from their publishers and opens in the import wizard, with the stated figures for the spec check.
 
 > **Example.** Right-click **Toyota Prius** in the Library's Vehicles list and choose **Download its 3D model and import…**. Vantage asks first, downloads the Open Robotics model (CC0, 1.3 MB), and opens the wizard set to centimetres and +Z up, with Toyota's 4.539 × 1.760 × 1.476 m in the spec check. [Reference](https://sherin-sef-ai.github.io/Vantage/docs.html#vehicle-library)
 
